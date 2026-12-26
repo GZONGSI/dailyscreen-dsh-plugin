@@ -1175,10 +1175,10 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     return true
   })()`), `${label}：可选择 MA 主图指标`)
   assert(await evaluate(`(() => {
-    const apply = ${activeWorkbench}?.querySelector('.ds-chart-settings[open] button[type=submit]')
-    apply?.click()
-    return Boolean(apply)
-  })()`), `${label}：应用主图设置`)
+    const close = ${activeWorkbench}?.querySelector('.ds-chart-settings[open] .ds-settings-close')
+    close?.click()
+    return Boolean(close)
+  })()`), `${label}：关闭已即时保存的主图设置`)
   assert(await poll(() => evaluate(`(() => {
     const chart = ${activeWorkbench}?.querySelector('[data-ds-market-chart="${securityId}"]')
     const toggles = [...(chart?.parentElement.querySelectorAll('button[aria-pressed=false]') ?? [])]

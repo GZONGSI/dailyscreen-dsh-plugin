@@ -8,7 +8,6 @@ from .timekit import BEIJING
 SCOPE = dict(imports=True, observed=True, dismissed=True)
 DEFAULTS = {
     "tracking": dict(**SCOPE, newDay=True, poolChange=True, corrections=True, depth=0),
-    "alerts": dict(enabled=True, observedOnly=False, stars=True, merge=True),
     "quotes": dict(hour=16, attempts=7, fill=True, observedOnly=False),
     "collab": dict(confirmAll=False, days=60),
     "care": dict(backup=False, copies=3, years=0, cache=False),

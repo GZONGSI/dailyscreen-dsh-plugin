@@ -166,21 +166,6 @@
 
 .dailyscreen-workbench .ds-monitor-topbar > .ds-monitor-primary { flex: 0 1 auto; border-bottom: 0; }
 
-.dailyscreen-workbench .ds-signal-count {
-  background:var(--ds-accent); color:var(--ds-on-accent); border-radius:12px; padding:0 4px;
-  font-size:var(--ds-size-caption); margin-inline-start:4px;
-}
-.dailyscreen-workbench .ds-nav button[aria-pressed=true] .ds-signal-count {
-  color:var(--ds-accent); background:var(--ds-on-accent);
-}
-.dailyscreen-workbench .ds-signal-summary { padding:8px; border-bottom:1px solid var(--ds-border) }
-.dailyscreen-workbench .ds-signal-summary summary { color:var(--ds-accent); cursor:pointer }
-.dailyscreen-workbench .ds-signal-summary > div { max-height:28vh; overflow:auto }
-.dailyscreen-workbench .ds-signal-summary button { color:var(--ds-ink); padding:8px; cursor:pointer }
-.dailyscreen-workbench .ds-signal-summary > div button {
-  display:flex; width:100%; justify-content:space-between; gap:8px; flex-wrap:wrap;
-}
-.dailyscreen-workbench .ds-signal-summary button:hover { background:var(--ds-hover) }
 .dailyscreen-workbench .ds-monitor-settings {
   display: inline-flex; align-items: center; justify-content: center;
   flex: none; padding: 4px; color: var(--ds-muted); border-radius: 8px;

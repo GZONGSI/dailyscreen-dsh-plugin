@@ -38,8 +38,7 @@ export function ChartSettingsProvider({ surface, children }: { surface: Preferen
 }
 
 export function StockDetailMenu({ children }: { children: React.ReactNode }) {
-  const { settings, save, error, coreSupportsChartSettings } = useChartSettings()
-  const [draft, setDraft] = React.useState(settings)
+  const { error } = useChartSettings()
   const menu = React.useRef<HTMLDetailsElement>(null)
   const trigger = React.useRef<HTMLElement>(null)
   const dialog = React.useRef<HTMLDialogElement>(null)
@@ -65,10 +64,7 @@ export function StockDetailMenu({ children }: { children: React.ReactNode }) {
         const target = event.target
         if (target instanceof Element && target.closest('[data-close-stock-menu]') && menu.current?.contains(target)) menu.current.open = false
       }}>
-        <button type="button" data-close-stock-menu style={button(false)} aria-haspopup="dialog" onClick={() => {
-          setDraft(coreSupportsChartSettings ? settings : { ...settings, adjustment: 'qfq', showJoins: false })
-          dialog.current?.showModal()
-        }}>K 线设置</button>
+        <button type="button" data-close-stock-menu style={button(false)} aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>K 线设置</button>
         {children}
       </div>
     </details>
@@ -77,41 +73,34 @@ export function StockDetailMenu({ children }: { children: React.ReactNode }) {
         <strong id={title}>K 线设置</strong>
         <button type="button" className="ds-settings-close" aria-label="关闭 K 线设置" onClick={() => dialog.current?.close()}><DetailIcon name="close" /></button>
       </header>
-      <form onSubmit={event => { event.preventDefault(); if (save(draft)) dialog.current?.close() }}>
-        <div className="ds-settings-group">
-          <ChartFields draft={draft} setDraft={setDraft} />
-        </div>
-        <footer>
-          {error && <p role="alert">{error}</p>}
-          <button type="button" onClick={() => dialog.current?.close()}>取消</button>
-          <button type="submit" className="ds-settings-primary">应用</button>
-        </footer>
-      </form>
+      <div className="ds-settings-group"><ChartFields /></div>
+      {error && <p role="alert">{error}</p>}
     </dialog>
   </>
 }
 
-export function ChartFields({ draft, setDraft }: { draft: ChartSettings; setDraft(value: ChartSettings): void }) {
-  const { coreSupportsChartSettings } = useChartSettings()
+function ChartFields() {
+  const { settings, save, coreSupportsChartSettings } = useChartSettings()
+  const value = coreSupportsChartSettings ? settings : { ...settings, adjustment: 'qfq' as const, showJoins: false }
   return <>
-  <label>复权<select value={draft.adjustment} onChange={event => setDraft({ ...draft, adjustment: event.target.value as ChartAdjustment })}>
+  <label>复权<select value={value.adjustment} onChange={event => save({ ...value, adjustment: event.target.value as ChartAdjustment })}>
     <option value="qfq">前复权</option><option value="raw" disabled={!coreSupportsChartSettings}>不复权</option>
   </select></label>
-  <label>主图指标<select value={draft.main} onChange={event => setDraft({ ...draft, main: event.target.value as ChartSettings['main'] })}>
+  <label>主图指标<select value={value.main} onChange={event => save({ ...value, main: event.target.value as ChartSettings['main'] })}>
     <option value="none">无</option><option value="ma">MA</option><option value="boll">BOLL（20，2）</option>
   </select></label>
-  <label>副图指标<select value={draft.lower} onChange={event => setDraft({ ...draft, lower: event.target.value as ChartSettings['lower'] })}>
+  <label>副图指标<select value={value.lower} onChange={event => save({ ...value, lower: event.target.value as ChartSettings['lower'] })}>
     <option value="none">无</option><option value="volume">成交量</option><option value="macd">MACD（12，26，9）</option>
   </select></label>
-  <label>阳线样式<select value={draft.hollow ? 'hollow' : 'solid'} onChange={event => setDraft({ ...draft, hollow: event.target.value === 'hollow' })}>
+  <label>阳线样式<select value={value.hollow ? 'hollow' : 'solid'} onChange={event => save({ ...value, hollow: event.target.value === 'hollow' })}>
     <option value="solid">实心阳线</option><option value="hollow">空心阳线</option>
   </select></label>
-  <label>显示观察组加入日<input type="checkbox" disabled={!coreSupportsChartSettings} checked={draft.showJoins && coreSupportsChartSettings}
-    onChange={event => setDraft({ ...draft, showJoins: event.target.checked })} /></label>
+  <label>显示观察组加入日<input type="checkbox" disabled={!coreSupportsChartSettings} checked={value.showJoins && coreSupportsChartSettings}
+    onChange={event => save({ ...value, showJoins: event.target.checked })} /></label>
   {coreSupportsChartSettings ? null : <small>切换到新版 Core 后可使用不复权和观察组加入日。</small>}
-  {draft.main === 'ma' && <div className="ds-average-periods" role="group" aria-label="均线周期"><span>均线周期</span> {MA_PERIODS.map(period =>
-    <label key={period}><input type="checkbox" checked={draft.averages.includes(period)}
-      onChange={event => setDraft({ ...draft, averages: event.target.checked
-        ? [...draft.averages, period] : draft.averages.filter(p => p !== period) })} />{period} 日</label>)}</div>}
+  {value.main === 'ma' && <div className="ds-average-periods" role="group" aria-label="均线周期"><span>均线周期</span> {MA_PERIODS.map(period =>
+    <label key={period}><input type="checkbox" checked={value.averages.includes(period)}
+      onChange={event => save({ ...value, averages: event.target.checked
+        ? [...value.averages, period] : value.averages.filter(p => p !== period) })} />{period} 日</label>)}</div>}
   </>
 }

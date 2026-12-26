@@ -546,11 +546,7 @@ class Core:
         if kind in (parameters.CATALOG, parameters.PREVIEW, parameters.TRIAL):
             return daily_history.query(self, kind, payload or {})
         if kind == "monitoring.daily.signal":
-            result = self.monitoring.signal()
-            if payload and payload.get("alerts"):
-                with self.storage.transaction(read_only=True) as conn:
-                    result["alerts"] = daily.alerts(self, conn, self._clock())
-            return result
+            return self.monitoring.signal()
         if kind == daily.READ:
             return daily.read(self.storage, payload or {})
         if kind == STATS_BUSINESS:

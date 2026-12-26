@@ -428,7 +428,7 @@ async function dispatch(
       requireSameOrigin(req)
       const body = await readJsonBody(req)
       const policy = isRecord(body) && typeof body.key === 'string' &&
-        ['monitoring', 'tracking', 'alerts', 'quotes', 'collab', 'care'].includes(body.key)
+        ['monitoring', 'tracking', 'quotes', 'collab', 'care'].includes(body.key)
       if (!isRecord(body) || typeof body.key !== 'string' || (!policy && !['scheduled', 'fetchOnImport', 'defaultMode', 'research'].includes(body.key)) ||
           (policy ? !isRecord(body.value) || !isRecord(body.expected)
             : body.key === 'defaultMode' ? typeof body.value !== 'string' : typeof body.value !== 'boolean')) {

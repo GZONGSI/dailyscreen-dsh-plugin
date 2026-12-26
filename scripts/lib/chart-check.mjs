@@ -281,7 +281,7 @@ async function exerciseChart() {
       const joins = dialog.querySelector('input[type=checkbox]')
       if (!joins.checked) joins.click()
       await frame()
-      dialog.querySelector('button[type=submit]').click()
+      dialog.querySelector('.ds-settings-close').click()
       await frame()
       await until('指标切换', () => ready(a))
     }

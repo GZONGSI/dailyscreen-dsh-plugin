@@ -122,8 +122,8 @@
 }
 .ds-settings-group > label:has(input[type=checkbox]) { cursor: pointer; }
 .ds-settings-group > label > span { min-width: 0; }
-.ds-settings .ds-policy-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px }
-.ds-settings .ds-policy-actions:not(:empty) { margin-top:8px }
+.ds-settings .ds-policy-actions { margin-top:8px; display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px }
+.ds-settings .ds-policy-actions p { flex-basis:100%; margin:0 }
 .ds-settings .ds-policy-actions button { min-height:32px; padding-inline:12px }
 .ds-settings .ds-settings-group > label:has(small) { flex-wrap:wrap; gap:8px }
 .ds-settings .ds-settings-group > label:has(small) > span { flex:1 1 200px }
@@ -257,13 +257,11 @@
   height: fit-content;
   max-height: calc(100dvh - 24px);
 }
-.ds-chart-settings form { display: grid; grid-template-rows: minmax(0, 1fr) auto; padding: 4px 24px 16px; min-width: 0; }
-.ds-chart-settings .ds-settings-group { overflow: auto; scrollbar-width: thin; }
-.ds-chart-settings footer { justify-content: flex-end; }
-.ds-chart-settings footer button { min-height: 36px; padding-inline: 16px; font-size: inherit; border-radius: 12px; }
+.ds-chart-settings .ds-settings-group { margin: 4px 24px 16px; overflow: auto; scrollbar-width: thin; }
+.ds-chart-settings > p { margin: 0 24px 16px; }
 @media (max-width: 420px) {
-  .ds-chart-settings form, .ds-chart-settings > header { padding-inline: 12px; }
-  .ds-chart-settings .ds-settings-group { padding-inline: 12px; }
+  .ds-chart-settings > header { padding-inline: 12px; }
+  .ds-chart-settings .ds-settings-group { margin-inline: 12px; padding-inline: 12px; }
   .ds-chart-settings .ds-settings-group > label { flex-wrap: wrap; gap: 8px; }
   .ds-chart-settings .ds-average-periods > span { flex-basis: 100%; }
 }

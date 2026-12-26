@@ -1,4 +1,4 @@
-"""工单 08。验证目录策略确实改变调度、范围、提醒和备份。"""
+"""工单 08。验证目录策略确实改变调度、范围、补算和备份。"""
 import uuid
 from datetime import date, timedelta
 from unittest.mock import patch
@@ -98,7 +98,7 @@ class PolicyTest(MonitoringTestBase):
             history.process(service,conn)
             self.assertEqual(published.call_count,2)
 
-    def test_real_signal_filters_and_lookback(self):
+    def test_history_lookback_retains_pending_dates(self):
         self.import_codes(["000001","600519"])
         self.refresh_market()
         service = self.core.monitoring
@@ -116,10 +116,14 @@ class PolicyTest(MonitoringTestBase):
         self.assertEqual((part["done"],part["state"]),(20,"waiting"))
         self.save("tracking", depth=0)
         self.assertTrue(history.process(service,conn))
-        def alerts():
-            return self.core.read("monitoring.daily.signal",{"alerts":True})["alerts"]
-        self.assertTrue(alerts())
-        self.save("alerts", observedOnly=True)
-        self.assertEqual(alerts(),[])
-        self.save("alerts", enabled=False, observedOnly=False)
-        self.assertEqual(alerts(),[])
+
+    def test_old_alert_options_are_ignored_and_board_refresh_remains_available(self):
+        from dailyscreen_plugin import policies
+        with self.core.storage.transaction() as conn:
+            policies.store(conn, "alerts", {"enabled": True})
+        self.assertNotIn("alerts", self.core.read("settings.get")["policies"])
+        signal = self.core.read("monitoring.daily.signal", {"alerts": True})
+        self.assertEqual(set(signal), {"running", "publishedSignature"})
+        with self.assertRaises(DomainError):
+            self.core.execute(str(uuid.uuid4()), {"kind": "human", "id": "business-owner"},
+                              dict(name="settings.update", input=dict(key="alerts", value={}, expected={})))

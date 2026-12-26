@@ -325,37 +325,6 @@ def publish(conn, target, stamp, data, source):
     return dict(targetDate=target, evaluations=published)
 
 
-def alerts(core, conn, now):
-    """只汇总最新交易日的正式信号，排除历史补算和未发布的回算。"""
-    from .. import policies
-    options = policies.get(conn, "alerts")
-    day = parameters.latest(conn, now)
-    if not options["enabled"] or not day:
-        return []
-    rows = conn.execute("""
-        SELECT c.evaluation_id,c.rule_key,o.security_id,
-               json_array_length(o.outcome,'$.scope.groupIds'),
-               EXISTS(SELECT 1 FROM observation_memberships m
-                      WHERE m.security_id=o.security_id AND m.starred=1)
-        FROM daily_current c JOIN daily_evaluations e USING(evaluation_id)
-        JOIN daily_outcomes o USING(evaluation_id)
-        WHERE c.target_date=? AND json_extract(e.definition,'$.source')!='backfill'
-          AND json_extract(o.outcome,'$.changed')=1
-        ORDER BY o.security_id,c.rule_key""", (day,))
-    matches = [(eid, key, sid, bool(star)) for eid, key, sid, observed, star in rows
-               if not options["observedOnly"] or observed]
-    if not matches:
-        return []
-    names = core.catalog.names_for(list({row[2] for row in matches}))
-    rules = parameters.catalog(conn, now)["rules"]
-    items = {}
-    for eid, key, sid, star in matches:
-        item = items.setdefault((sid, "" if options["merge"] else key),
-                                dict(id=sid, name=names.get(sid, sid), date=day, star=star, hits=[]))
-        item["hits"].append(dict(rule=rules[key]["name"], publication=eid))
-    return sorted(items.values(), key=lambda item: not item["star"] if options["stars"] else False)
-
-
 def run(storage, request, payload):
     key = payload.get("ruleKey")
     if set(payload) - {"targetDate", "ruleKey"} or (key is not None and not isinstance(key, str)):

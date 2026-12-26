@@ -131,7 +131,7 @@ export async function businessState(sessionId: string, input?: { op: string; mod
 }
 
 export type MonitorPolicy = { auto:boolean; backfill:boolean; importDays:number }
-export type PolicyName = 'tracking' | 'alerts' | 'collab' | 'quotes' | 'care'
+export type PolicyName = 'tracking' | 'collab' | 'quotes' | 'care'
 export type PolicyValues = Record<string, number | boolean>
 export interface PluginSettings {
   policies?: Record<PolicyName,PolicyValues>

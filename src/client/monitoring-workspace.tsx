@@ -7,7 +7,6 @@ import { ResearchWorkspace } from './research-workspace.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import { CandidateCalendar } from './candidate-calendar.tsx'
 import { beijingDate } from './time.ts'
-import { SignalSummary, type AlertItem } from './signal-summary.tsx'
 import { GearIcon } from './icons.tsx'
 import { monitorChoice, monitorPages, periods as recentPeriods, readMonitor, saveMonitor, type MonitorPreferences, type PageId } from './monitor-preferences.ts'
 import { remember, saveSurfacePreference, subscribePreferences, type PreferenceSurface } from './preferences.ts'
@@ -23,8 +22,6 @@ const periods = { day: '日', week: '周', month: '月', custom: '自定义' } a
 const naturalDefault: Selection = { anchor: '', mode: 'day' }
 
 export interface MonitoringWorkspaceProps {
-  notifications?: AlertItem[]
-  onRead?: ()=>void
   surface: PreferenceSurface
   onSettings: (trigger: HTMLElement) => void
   narrow?: boolean
@@ -240,8 +237,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
             onClick={e => { setPopup(null); props.onSettings(e.currentTarget) }}><GearIcon size={16} /></button>
         </div>
       </header>
-      {props.notifications?.length && props.onRead ? <SignalSummary items={props.notifications} onRead={props.onRead}
-        {...(props.onOpenSecurityDetail ? {onOpen:props.onOpenSecurityDetail}:{})}/> : null}
       <div hidden={page !== 'creation'}>
         <CreationWorkspace {...props} active={props.active && page === 'creation'} />
       </div>

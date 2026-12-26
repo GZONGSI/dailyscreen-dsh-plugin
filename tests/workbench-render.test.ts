@@ -51,6 +51,7 @@ interface BuiltModule {
   DailyParameters: (props: Record<string, unknown>) => unknown
   DailyBoards: (props: Record<string, unknown>) => unknown
   Chart: (props: Record<string, unknown>) => unknown
+  PolicyEditor: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   ResearchWorkspace: (props: Record<string, unknown>) => unknown
   BusinessStats: (props: Record<string, unknown>) => unknown
@@ -1817,6 +1818,41 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   assert.equal(label(), '2026-11-07 至 2026-11-08')
   click('全部')
   assert.equal(label(), '全部日期')
+})
+
+test('共享策略的开关直接提交单项变更，保留其他值与并发校验', async () => {
+  const { PolicyEditor } = await buildWorkbenchModule(reactStub, [
+    "export { PolicyEditor } from './src/client/monitor-settings.tsx'",
+  ])
+  const policies = {
+    tracking: {imports:true, observed:true, dismissed:true, auto:true, backfill:true, newDay:true,
+      corrections:true, poolChange:true, importDays:10, depth:20},
+    collab: {confirmAll:false, days:90},
+    quotes: {fill:true, observedOnly:false, hour:18, attempts:2},
+    care: {backup:true, cache:false, years:0, copies:3},
+  }
+  const changes: unknown[] = []
+  const render = (name:string) => collectElements(PolicyEditor({ name, state:{policies}, busy:false,
+    commit:(change:unknown)=>changes.push(change) }))
+  for (const [name,values] of Object.entries(policies)) {
+    const toggles = render(name).filter(n=>n.props?.type==='checkbox')
+    const fields = Object.entries(values).filter(([,v])=>typeof v==='boolean')
+    assert.equal(toggles.length,fields.length)
+    for (const control of toggles) {
+      const before = changes.length
+      const checked = !control.props!.checked
+      ;(control.props!.onChange as (e:unknown)=>void)({target:{checked}})
+      assert.equal(changes.length,before+1)
+      const change = changes[before] as {key:string; expected:unknown; value:Record<string,unknown>}
+      assert.equal(change.key,name)
+      assert.deepEqual(change.expected,values)
+      const diff = Object.entries(values).filter(([k,v])=>change.value[k]!==v)
+      assert.equal(diff.length,1)
+      assert.equal(change.value[diff[0]![0]],checked)
+    }
+  }
+  policies.tracking.imports = false
+  assert.equal(render('tracking').find(n=>n.props?.['aria-label']==='持续跟踪观察组')!.props?.disabled,true)
 })
 
 test('窄栏保留日历与监控设置图标，快捷区间以选中的截止日计算，切页保留高亮和日期', async t => {

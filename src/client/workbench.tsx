@@ -43,7 +43,6 @@ import { ChartPages } from './chart-pages.ts'
 import { MarketWatch } from './market-watch.ts'
 import { ChartSettingsProvider } from './chart-settings.tsx'
 import { MarketWorkspace, phaseLabel, settledRunLabel } from './market-workspace.tsx'
-import { unreadSignals, type AlertItem } from './signal-summary.tsx'
 import { MonitoringWorkspace } from './monitoring-workspace.tsx'
 import { ObservationWorkspace } from './observation-workspace.tsx'
 import { PendingOperationsBanner } from './pending-operations.tsx'
@@ -256,6 +255,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const groupCache = React.useMemo(() => new ObservationGroupCache(api.fetchObservationGroups),
     [status?.isolation.dataDir, status?.worker.instanceId])
   const [prefetch, setPrefetch] = React.useState(prefetchEnabled)
+  React.useEffect(() => subscribePreferences(() => setPrefetch(prefetchEnabled())), [])
   const chartPages = React.useMemo(() => new ChartPages(api.fetchMarketSeries, chartSlot, prefetch),
     [chartSlot, chartViews, refreshSignal, prefetch])
   React.useLayoutEffect(() => () => chartPages.clear(), [chartPages])
@@ -269,12 +269,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 可见性、协作回执与原生 turn 也会推进当前区域。Market 行情签名只用于候选/
    * 观察；监控按发布签名单独回读，不再冒充监控发布状态。
    */
-  const [notifications, setNotifications] = React.useState<AlertItem[]>([])
-  React.useEffect(() => subscribePreferences(() => {
-    setPrefetch(prefetchEnabled())
-    setNotifications(prev => prev.length ? [...prev] : prev)
-  }), [])
-  const unread = unreadSignals(notifications)
   const [monitoringFacts, setMonitoringFacts] = React.useState(0)
   const [collabOpen, setCollabOpen] = React.useState(false)
   /** 从写入冲突提示打开面板时要定位的冲突；普通打开时为 null。 */
@@ -527,6 +521,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 监控页签可见时每 15s 只比较监控自身的发布签名（publishedSignature）：
   // 签名变化说明有新的发布结果，才回读监控事实。工作台隐藏时跳过，不打扰 Host。
   React.useEffect(() => {
+    if (tab !== 'monitoring') return
     let baseline: string | null = null
     let timer: ReturnType<typeof setInterval> | null = null
     let stopped = false
@@ -535,10 +530,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       if (stopped || document.visibilityState !== 'visible') return
       if (workbench.current === null || workbench.current.offsetParent === null) return
       try {
-        const signal = await api.dailyRules<{publishedSignature:string; alerts?:AlertItem[]}>('signal',{alerts:true})
+        const signal = await api.dailyRules<{publishedSignature:string}>('signal')
         if (stopped) return
-        if (signal.alerts) setNotifications(signal.alerts)
-        if (tab !== 'monitoring') return
         // 首份签名也触发回读，覆盖页面初读与签名读取之间的发布。
         if (signal.publishedSignature === baseline) return
         baseline = signal.publishedSignature
@@ -577,7 +570,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       stopTimer()
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [tab, settingsPage])
+  }, [tab])
 
   // 其他会话的 Agent 写入不会给本工作台 turn 信号：在相关页签可见时每 20s 只比较
   // 协作事实签名（回执数量/最新回执、冲突与在途数量），变化才回读当前区域。
@@ -1236,7 +1229,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               setTab(view)
             }}>
             {tabVisibleLabel(view, language, tight)}
-            {view==='monitoring' && unread.length>0 && <span className="ds-signal-count" title={unread.length+' 条新信号'}>{unread.length}</span>}
             {view === 'data' && <>
               {!narrow && !compactNav && <span aria-hidden="true" className="ds-run-percent"
                 data-value={warning ? '异常' : percent === null ? '' : `${percent}%`} />}
@@ -1412,8 +1404,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         <WorkspacePage name="monitoring" active={tab === 'monitoring'}>
           <ChartScope.Provider value={tab === 'monitoring' ? chartPages : null}>
             <MonitoringWorkspace
-              notifications={unread}
-              onRead={()=>setNotifications([])}
               surface={surface}
               onSettings={trigger=>showSettings('统计监控', trigger)}
               active={tab === 'monitoring'}

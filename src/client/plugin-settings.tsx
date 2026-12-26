@@ -50,8 +50,8 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
   const [busy, setBusy] = React.useState(false)
   const pending = React.useRef<Promise<unknown> | null>(null)
   const saving = React.useRef(false)
-  const groups: api.PolicyName[] = category==='统计监控' ? ['tracking','alerts'] :
-    category==='行情数据' ? ['quotes'] : category==='数据管理' ? ['care'] : ['collab']
+  const policy: api.PolicyName = category==='统计监控' ? 'tracking' :
+    category==='行情数据' ? 'quotes' : category==='数据管理' ? 'care' : 'collab'
   const market = category === '行情数据'
 
   async function reload(change?: api.SettingsChange) {
@@ -116,9 +116,9 @@ function SharedSettings({ category, diagnose }: { category: Category; diagnose()
         <details><summary>行情来源</summary><p>{state.source}</p></details>
       </>}
     </fieldset>}
-    {state && (state.policies ? groups.map(name =>
-      <PolicyEditor key={name} name={name} state={state} commit={change=>void reload(change)} busy={busy || !!error}/>
-    ) : <p>当前 Core 暂不支持运行策略，请在运行与诊断核对版本。</p>)}
+    {state && (state.policies ?
+      <PolicyEditor name={policy} state={state} commit={change=>void reload(change)} busy={busy || !!error}/>
+    : <p>当前 Core 暂不支持运行策略，请在运行与诊断核对版本。</p>)}
     <p>使用同一数据目录的各端共享运行策略，仅本人可修改。{category==='AI 协作' && '默认模式只影响新会话。'}</p>
     {busy && <small role="status">正在保存…</small>}
   </>
