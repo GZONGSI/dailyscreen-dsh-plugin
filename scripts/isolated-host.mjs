@@ -262,6 +262,11 @@ async function exercise(label) {
       }
     }
 
+    if (process.env.DAILYSCREEN_VERIFY_INDICATORS) {
+      const { verifyIndicators } = await import('./lib/indicator-check.mjs')
+      await verifyIndicators(api, origin, assert)
+      return facts
+    }
     if (process.env.DAILYSCREEN_VERIFY_CHART || process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
       await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
       return facts
@@ -537,7 +542,9 @@ const commands = {
   },
 
   async verify() {
-    if (process.env.DAILYSCREEN_VERIFY_CHART) {
+    if (process.env.DAILYSCREEN_VERIFY_INDICATORS) {
+      dataDir = ownRunDataDir('data-indicators', Date.now())
+    } else if (process.env.DAILYSCREEN_VERIFY_CHART) {
       dataDir = ownRunDataDir('data-chart', Date.now())
       const { seedChartSample } = await import('./lib/chart-check.mjs')
       seedChartSample(venvPython(devRoot), dataDir)
@@ -552,7 +559,7 @@ const commands = {
     process.env.DAILYSCREEN_WEB_VERIFY_MARKET_FIXTURE = marketFixture
     ok(`行情固定样本：${marketFixture}`)
     const enabledFacts = await exercise('启用态')
-    if (process.env.DAILYSCREEN_VERIFY_CHART || process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1' || process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') return enabledFacts
+    if (process.env.DAILYSCREEN_VERIFY_INDICATORS || process.env.DAILYSCREEN_VERIFY_CHART || process.env.DAILYSCREEN_VERIFY_STATS_ONLY === '1' || process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') return enabledFacts
     const failuresBeforeDisable = reporter.failures.length
 
     step('停用插件（从 profile 移除）')

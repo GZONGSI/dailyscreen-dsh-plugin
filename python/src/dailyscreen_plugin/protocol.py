@@ -83,6 +83,7 @@ READ_KINDS = (
     "monitoring.daily.results",
     "monitoring.daily.board",
     "monitoring.daily.statistics",
+    "monitoring.daily.indicators",
     "monitoring.daily.parameters",
     "monitoring.daily.preview",
     "monitoring.daily.trial",

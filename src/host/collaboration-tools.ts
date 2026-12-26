@@ -252,9 +252,10 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
       properties: {
         action: {
           type: 'string',
-          enum: ['parameters', 'trial', 'daily'],
+          enum: ['parameters', 'trial', 'daily', 'indicator'],
           description: '查询参数、试算或读取正式发布。',
         },
+        indicator: { type: 'object', description: 'action=indicator 空对象查目录与趋势效率示例，{search} 查重，{id,version?} 查档案，{definition,baseVersion?} 临时验证及预览影响。可加 window 并在外层传 securityId、date 试算。ref 格式 ["ref",id,版本,N或null,"value"]。' },
         date: { type: 'string', description: '评估交易日 YYYY-MM-DD' },
         ruleKey: { type: 'string', description: '新版 volumeMove、steadyRise、drawdownRepair' },
         start: { type: 'string', description: '试算开始日期，截止 date，默认单日' },

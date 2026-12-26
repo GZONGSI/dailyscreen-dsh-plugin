@@ -6,14 +6,15 @@ import uuid
 
 from ..classification.models import TARGET_STATES
 from ..domain import DomainError, request_fingerprint
-from ..monitoring import parameters
+from ..monitoring import indicators, parameters
 from ..request_context import current_context
+from ..timekit import utc_stamp
 from . import store, history
 from .models import invalid
 
 MODES = ("read", "smart", "auto")
 IMPORTANT = {"note.delete", "group.delete"}
-ACTIONS = {*TARGET_STATES, "parameters", "join", "leave", "star", "note.create", "note.update",
+ACTIONS = {*TARGET_STATES, "indicator", "parameters", "join", "leave", "star", "note.create", "note.update",
            "note.delete", "group.create", "group.rename", "group.delete"}
 
 
@@ -82,6 +83,8 @@ def prepare(core, conn, item):
     if any(k in item for k in ("mode", "actor", "approved", "expectedRevision", "expectedVersion", "expectedVersions")):
         raise invalid("模型不能填写批准、身份、模式或版本")
     action = item["action"]
+    if action == "indicator":
+        return indicators.plan(conn, item)
     before = facts(conn, item)
     sid = before.get("security_id")
     if sid and item.get("securityId", sid) != sid:
@@ -189,6 +192,16 @@ def prepare(core, conn, item):
                 command=name, args=args, objects=objects)
 
 def run_item(core, conn, row, actor, now, prepared_change=None):
+    if row["command"] == "indicator":
+        stamp = utc_stamp(now)
+        result = indicators.apply(conn, row["args"], stamp)
+        if not core.storage.record_receipt_in(
+            conn, request_id=row["requestId"], command_name="indicator", actor_id=actor,
+            status="committed", created_at=stamp, result=result,
+            fingerprint=request_fingerprint(actor, "indicator", row["args"]),
+        ):
+            raise invalid("指标操作已结算，请核对原回执")
+        return result
     from ..core import ActorContext
     answer = core._run_command(row["requestId"], actor, row["command"], row["args"], now,
                                actor=ActorContext(actor, "business", actor, None, None),
@@ -212,8 +225,8 @@ def preview(core, conn, items, actor, now, allowed):
     if not isinstance(items, list) or not 1 <= len(items) <= 2000:
         raise invalid("请一次提交完整明细，最多 2000 个动作")
     changes, unchanged = [], []
-    if len(items) > 1 and any(isinstance(i, dict) and i.get("action") == "parameters" for i in items):
-        raise invalid("请将所有规则和参数合并为一条 parameters 变更")
+    if len(items) > 1 and any(isinstance(i, dict) and i.get("action") in ("parameters", "indicator") for i in items):
+        raise invalid("请将指标或参数作为一条完整变更提交")
     conn.execute("SAVEPOINT business_preview")
     try:
         for item in items:
@@ -227,7 +240,7 @@ def preview(core, conn, items, actor, now, allowed):
             if allowed is not None and sid and sid not in allowed:
                 raise invalid(f"{sid} 不在本条输入的研究范围")
             row["requestId"] = "ds-op-" + uuid.uuid4().hex
-            after = None if row["command"] == parameters.APPLY else run_item(core, conn, row, actor, now)
+            after = None if row["command"] in (parameters.APPLY, "indicator") else run_item(core, conn, row, actor, now)
             if after and "state" in after and after["state"] != row["before"].get("state"):
                 row["effect"]["state"] = after["state"]
             changes.append(row)
@@ -332,7 +345,6 @@ def stop(conn, plan, stamp, status="stopped"):
 
 
 def manage(core, request, data):
-    from ..timekit import utc_stamp
     from .service import _require_claimed
     sid = required(data, "sessionId")
     key = session_key(sid)
@@ -490,7 +502,8 @@ def manage(core, request, data):
                 changes, unchanged = preview(core, conn, items, sid, request.now, data.get("allowed"))
             if not market:
                 count = len({tuple(r["key"]) for r in changes})
-                ask = needs_owner(mode, intent, count, any(r["important"] for r in changes))
+                admission = changes and changes[0].get("command") == "indicator"
+                ask = needs_owner(mode, "specified" if admission else intent, count, any(r["important"] for r in changes))
                 for change in changes:
                     if change.get("command") == parameters.APPLY:
                         ask = ask or intent == "choose" or not parameters.specified_values(
@@ -592,7 +605,6 @@ def finish_market(core, request, result):
     with core.storage.transaction() as conn:
         plan = latest(conn, session_key(request.actor.session_id))
         plan["status"] = "submitted"
-        from ..timekit import utc_stamp
         plan["endedAt"] = utc_stamp(request.now)
         plan["market"].update(requestId=request.request_id, runId=result.get("runId"), status=result.get("status"))
         save(conn, plan)

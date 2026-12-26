@@ -297,6 +297,11 @@ async function exercise(label) {
     facts.workerPid = after.body?.worker?.pid ?? null
     assert(after.body?.worker?.phase === 'ready', `${label}：worker 处于 ready`)
     assert(typeof facts.workerPid === 'number' && isAlive(facts.workerPid), `${label}：worker 进程存在（pid ${facts.workerPid}）`)
+    if (process.env.DAILYSCREEN_VERIFY_INDICATORS) {
+      const { verifyIndicators } = await import('./lib/indicator-check.mjs')
+      await verifyIndicators(api, origin, assert)
+      return facts
+    }
     if (process.env.DAILYSCREEN_VERIFY_CHART || process.env.DAILYSCREEN_VERIFY_IMPORT_DATA_ONLY === '1') {
       await verifyWorkbench({ origin, token, cookie, devRoot, label, reporter: { assert } })
       if (process.env.DAILYSCREEN_VERIFY_CHART) return
@@ -390,7 +395,9 @@ const commands = {
   },
 
   async verify() {
-    if (process.env.DAILYSCREEN_VERIFY_CHART) {
+    if (process.env.DAILYSCREEN_VERIFY_INDICATORS) {
+      dataDir = ownRunDataDir('data-indicators', Date.now())
+    } else if (process.env.DAILYSCREEN_VERIFY_CHART) {
       dataDir = ownRunDataDir('data-chart', Date.now())
       const { seedChartSample } = await import('./lib/chart-check.mjs')
       seedChartSample(venvPython(devRoot), dataDir)

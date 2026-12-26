@@ -12,6 +12,7 @@ export const descriptions = {
   auto: '仅在本次明确任务中，AI 可自行选择并直接处理最多 50 项常规变更。重要变更仍须确认。指定范围行情可超过 200 只。',
 }
 const actions: Record<string, string> = {
+  indicator: '指标变更',
   parameters: '调整每日规则参数',
   later: '稍后处理', dismiss: '暂不关注', clear: '清理归类任务', reclassify: '重新归类',
   join: '加入观察组', leave: '移出观察组', star: '调整星标',
@@ -54,6 +55,16 @@ function OperationItem({ row, active, undo }: {
       {row.effect.deleteGroup === true && ' · 仅删除仍未变更的原空组及浏览位置（不可撤销）'}
       {row.effect.deleteNote === true && ' · 删除原笔记（不可撤销）'}
       {row.effect.removeMember === true && ' · 移出观察组'}
+      {i.action === 'indicator' && <div>
+        {({ save: '验证入库与同步更新', delete: '删除全部试验版本', fault: '标记异常并暂停关联计算', archive: '归档' } as Record<string, string>)[String(row.effect.operation)]}
+        {String((i.indicator as Record<string, unknown>)?.reason ?? '')}
+        {Array.isArray(row.effect.impact) && row.effect.impact.map(r => <div key={r.id + ':' + r.version}>
+          {r.name}（{r.id} v{r.version}）{r.enabled === false ? ' · 保持停用' : r.enabled ? ' · 已启用' : ''}
+          {r.usage && ' · 使用区间 ' + r.usage.join(' 至 ')}
+          {r.before && <div>原定义 {JSON.stringify(r.before)} · 原试算 {fields(r.oldTrial)}</div>}
+          {r.after && <div>新定义 {JSON.stringify(r.after)} · 样本试算 {fields(r.trial)}</div>}
+        </div>)}
+      </div>}
       {i.action === 'parameters' && Array.isArray(row.effect.diff) && row.effect.diff.map(d =>
         <div key={d.label}>{d.label}　{String(d.before)} → {String(d.after)}</div>)}
       {row.effect.removedStar === true && ' · 清除星标'}

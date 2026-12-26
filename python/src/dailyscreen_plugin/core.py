@@ -75,7 +75,7 @@ from .market.service import (
     READ_STATISTICS as MARKET_STATISTICS,
     READ_UPDATE as MARKET_UPDATE,
 )
-from .monitoring import boards, daily, history as daily_history, parameters
+from .monitoring import boards, daily, history as daily_history, indicators, parameters
 from .monitoring.service import MonitoringService
 from .observation.service import (
     public_view_position,
@@ -524,6 +524,8 @@ class Core:
             return self.collaboration.read_conflicts(payload)
         if kind in (boards.BOARD, boards.STATISTICS):
             return boards.read(self, kind, payload or {})
+        if kind == indicators.READ:
+            return indicators.query(self, payload or {})
         if kind in (parameters.CATALOG, parameters.PREVIEW, parameters.TRIAL):
             return daily_history.query(self, kind, payload or {})
         if kind == "monitoring.daily.signal":

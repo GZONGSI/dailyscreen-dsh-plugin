@@ -74,7 +74,7 @@ export class BusinessOperations {
     try {
       check()
       const parameters = Array.isArray(args.items) && args.items.some(item =>
-        item && typeof item === 'object' && !Array.isArray(item) && item.action === 'parameters',
+        item && typeof item === 'object' && !Array.isArray(item) && (item.action === 'parameters' || item.action === 'indicator'),
       )
       let plan = await this.command(id, task, 'plan', {
         intent: market ? 'specified' : args.intent ?? null,
@@ -132,7 +132,8 @@ export function businessTool(run: (input: JsonObject, exec: CollaborationToolExe
       intent: { enum: ['specified', 'choose'], type: 'string' }, quote: text, resume: text, undo: text,
       items: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['action'], properties: {
         action: { type: 'string', enum: ['later','dismiss','reclassify','clear','join','leave','star',
-          'note.create','note.update','note.delete','group.create','group.rename','group.delete','parameters'] },
+          'note.create','note.update','note.delete','group.create','group.rename','group.delete','parameters','indicator'] },
+        indicator: { type: 'object', description: '单独提交 indicator 动作。使用已验证的 {definition,baseVersion?} 入库或升级，引用同步一次确认。维护传 {op:archive/fault/delete,id,version,reason}。' },
         changes: { type: 'object', description: 'parameters 动作合并所有修改，如 {"steadyRise":{"residualPct":1.5,"importDays":60},"volumeMove":{"importDays":45}}。委托选值须先用 trial 比较并使用 choose。' },
         ruleKey: { type: 'string', enum: ['steadyRise','volumeMove','drawdownRepair'], description: '恢复参数时必填，本榜独立版本' },
         restore: { description: '恢复默认用 default，恢复历史用整数版本号', anyOf: [{ type: 'integer' }, { enum: ['default'], type: 'string' }] },

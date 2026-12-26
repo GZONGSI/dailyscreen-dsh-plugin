@@ -1383,6 +1383,24 @@ test('三榜参数试算与正式结果沿用输入范围，改参经单个业�
   adapter.dispose()
 })
 
+test('指标准入只读验证不取证券，指定试算保留页面范围', async () => {
+  const ref = makeRefCore()
+  const { adapter, ctx, calls } = makeAdapter({ ...ref, read: async (kind, input) =>
+    kind === 'monitoring.daily.indicators' ? { items: [] } : ref.read!(kind, input) })
+  try {
+    const agent = fakeAgent('session-1')
+    await enterWithReference(ctx, agent, 'compare', [CONTEXT_REF])
+    const tool = ctx.tools.find(t => t.name === 'dailyscreen_monitor')!
+    const exec = { agent, callId: 'compare' }
+    await tool.execute({ action: 'indicator', indicator: { search: '方向效率' } }, exec)
+    await tool.execute({ action: 'indicator', securityId: '600000.SH', indicator: { id: 'trendEfficiency' } }, exec)
+    assert.deepEqual(calls.filter(c => c.kind === 'monitoring.daily.indicators').map(c => c.input), [
+      { indicator: { search: '方向效率' } },
+      { indicator: { id: 'trendEfficiency' }, securityIds: ['600000.SH'], securityId: '600000.SH' },
+    ])
+  } finally { adapter.dispose() }
+})
+
 test('会话区间试算逐日读取、按原范围续查，可在两日之间取消', async () => {
   const ref = makeRefCore()
   const abort = new AbortController()

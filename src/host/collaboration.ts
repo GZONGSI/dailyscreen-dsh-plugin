@@ -1292,6 +1292,16 @@ export class CollaborationAdapter implements CollaborationToolHost {
   /** `dailyscreen_monitor` 的真实实现：监控读取、按需评估与规则版本调整。 */
   async runMonitor(args: DailyscreenMonitorArgs, exec: CollaborationToolExecution): Promise<Record<string, unknown>> {
     const action = args.action
+    if (action === 'indicator') {
+      const input: JsonObject = { indicator: args.indicator ?? {} }
+      if (args.securityId !== undefined) {
+        const scope = await this.#researchScope({ kind: 'scope', contextRef: args.contextRef }, exec)
+        if (scope.source !== 'query') input.securityIds = scope.securities.map(s => s.securityId)
+        input.securityId = args.securityId
+        if (args.date !== undefined) input.targetDate = args.date
+      }
+      return this.#core.read('monitoring.daily.indicators', input)
+    }
     if (action === 'parameters') return this.#core.read('monitoring.daily.parameters', args.ruleKey ? { ruleKey: args.ruleKey } : {})
     if (action === 'trial' || action === 'daily') {
       const scope = await this.#researchScope({ kind: 'scope', contextRef: args.contextRef }, exec)
