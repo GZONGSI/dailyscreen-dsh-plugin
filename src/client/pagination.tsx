@@ -19,7 +19,7 @@ export function renderPager({ label, offset, limit, total, more, disabled, onPag
   const arrow = (previous: boolean) => {
     const name = label + (previous ? '上一页' : '下一页')
     const blocked = previous ? offset === 0 : !hasNext
-    return <button type="button" title={name} aria-label={name} disabled={disabled || blocked}
+    return <button type="button" aria-description={name} aria-label={name} disabled={disabled || blocked}
       onClick={() => onPage(Math.max(0, offset + (previous ? -limit : limit)))}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -32,7 +32,7 @@ export function renderPager({ label, offset, limit, total, more, disabled, onPag
     <span className="ds-pager-controls">
       {arrow(true)}
       {pages === null ? <span>第 {page} 页</span> :
-        <label title="跳转页码">
+        <label aria-description="跳转页码">
           <b>{page}</b> / {pages}
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true"><path d="M2 4l4 4 4-4" /></svg>
           <select aria-label={label + '页码'} value={page} disabled={disabled}

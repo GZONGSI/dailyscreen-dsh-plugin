@@ -3,6 +3,8 @@ import { typography } from './theme.ts'
 import paginationCss from './pagination.css'
 import { useListPage } from './pagination.tsx'
 import * as React from 'react'
+import { useTooltips } from './tooltips.ts'
+import tooltipsCss from './tooltips.css'
 import businessCss from './business.css'
 import { businessHistory, type OperationRecord, businessState, type BusinessMode, type BusinessState } from './api.ts'
 
@@ -116,6 +118,8 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
   const trigger = React.useRef<HTMLButtonElement>(null)
   const [open, setOpen] = React.useState(false)
   const [manage, setManage] = React.useState(false)
+  useTooltips(trigger)
+  useTooltips(panel)
   const panelId = React.useId()
   const seq = React.useRef(0)
   const saving = React.useRef(false)
@@ -193,10 +197,10 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
   const mode = state ? labels[state.mode] : '核对模式'
   const status = pending ? '待确认' : active ? plan?.done + '/' + plan?.total : mode
   return <>
-    <style>{businessCss + paginationCss}</style>
+    <style>{businessCss + paginationCss + tooltipsCss}</style>
     <button ref={trigger} type="button" style={typography} className="ds-mode-trigger" aria-label="DailyScreen 研究范围"
       aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId}
-      title={'DailyScreen · ' + mode + (active ? ' · ' + status : '')}
+      aria-description={'DailyScreen · ' + mode + (active ? ' · ' + status : '')}
       {...{ popovertarget: panelId }}>
       <span className="ds-mode-icon" data-active={active || undefined}>{props.icon}</span>
       <span className="ds-mode-text">{status}</span>
@@ -214,7 +218,7 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
       {state && <>
         {!manage && (Object.keys(labels) as BusinessMode[]).map(value =>
           <button type="button" className="ds-mode-row" key={value} disabled={busy} aria-pressed={value === state.mode}
-            title={descriptions[value]} onClick={() => void refresh({ op: 'mode', mode: value })}>
+            aria-description={descriptions[value]} onClick={() => void refresh({ op: 'mode', mode: value })}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d={value === 'read' ? 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0' :
                 value === 'smart' ? 'M12 3 4 6v6q0 6 8 9 8-3 8-9V6ZM8.5 12l2.5 2.5 5-5' : 'M14 2 4 14h7l-1 8 10-12h-7Z'} />

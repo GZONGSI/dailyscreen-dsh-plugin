@@ -248,7 +248,7 @@ export function CandidateToolbar(props: CandidateToolbarProps): React.ReactEleme
   const modeLabel = nextMode === 'list' ? '切换到列表，当前为卡片' : '切换到卡片，当前为列表'
   const trigger = (name: Panel, active = false, value = '', title: string = panels[name]) =>
     <button type="button" className="ds-candidate-tool" data-candidate-tool={name}
-      data-active={active || undefined} title={title} aria-label={title} aria-expanded={open === name}
+      data-active={active || undefined} aria-description={title} aria-label={title} aria-expanded={open === name}
       aria-controls={open === name ? panelId : undefined} aria-haspopup="dialog"
       disabled={!props.ready || props.busy} onClick={() => switchPanel(name)}>
       <ToolIcon name={name} /><span>{panels[name]}</span>
@@ -269,7 +269,7 @@ export function CandidateToolbar(props: CandidateToolbarProps): React.ReactEleme
         <button type="button" aria-pressed={props.mode === 'card'} onClick={() => changeMode('card')}>卡片</button>
       </div>
       <button type="button" className="ds-candidate-tool ds-candidate-view-compact" aria-label={modeLabel}
-        title={modeLabel} onClick={() => changeMode(nextMode)}><ToolIcon name={props.mode} /></button>
+        aria-description={modeLabel} onClick={() => changeMode(nextMode)}><ToolIcon name={props.mode} /></button>
       {trigger('date', Boolean(start) || props.filters.library || props.filters.backlog, dateValue, '日期，' + scopeLabel)}
       {trigger('filters', filterCount > 0, filterCount ? String(filterCount) : '', filterCount ? '筛选，已有 ' + filterCount + ' 项生效' : '筛选')}
       {trigger('search', Boolean(props.search), '', props.search ? '查找，当前关键词 ' + props.search : '查找')}

@@ -23,7 +23,7 @@ export function renderBatchStocks(page: ImportBatchDetail, onPage: (offset: numb
           <tr key={`${stock.label}-${stock.rawCode}-${stock.outcome}`}>
             <td style={td}>{stock.label}</td>
             <td style={td}>{stock.name === '' ? '—' : stock.name}</td>
-            <td style={{ ...td, ...numeric }} title={`原始代码：${stock.rawCode}`}>{stock.code || stock.normalizedCode || stock.rawCode}</td>
+            <td style={{ ...td, ...numeric }} aria-description={`原始代码：${stock.rawCode}`}>{stock.code || stock.normalizedCode || stock.rawCode}</td>
             <td style={td}>
               <span style={badge(stock.effect === 'new' ? 'subject' : stock.effect === 'reopened' ? 'warn' : 'idle')}>
                 {stock.effect ? effectLabel(stock.effect) : outcomeLabel(stock.outcome)}

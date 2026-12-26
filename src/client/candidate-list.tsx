@@ -208,17 +208,17 @@ export function CandidateList(props: CandidateListProps): React.ReactElement {
                 </td>
                 <td style={bodyCell} data-column="name">
                   <button type="button" className="ds-candidate-row-button" disabled={props.loading} data-open-candidate=""
-                    aria-label={`打开 ${row.name}（${row.code}）卡片`} title={row.name}
+                    aria-label={`打开 ${row.name}（${row.code}）卡片`} aria-description={row.name}
                     onClick={(event) => { event.stopPropagation(); props.onOpen(row.candidateId) }}>
                     {row.name}
                   </button>
                 </td>
                 <td style={{ ...bodyCell, ...numeric }} data-column="code">{row.code}</td>
                 <td style={bodyCell} data-column="lastSelectedOn">{row.matchedSelectedOn ?? row.lastSelectedOn ?? '—'}</td>
-                <td style={bodyCell} data-column="close" title={row.quoteTradeDate ?? undefined}>
+                <td style={bodyCell} data-column="close" aria-description={row.quoteTradeDate ?? undefined}>
                   {row.close == null ? '—' : row.close.toFixed(2)}
                 </td>
-                <td style={bodyCell} data-column="changePct" title={row.quoteTradeDate ?? undefined}
+                <td style={bodyCell} data-column="changePct" aria-description={row.quoteTradeDate ?? undefined}
                   data-tone={row.changePct == null || row.changePct === 0 ? undefined : row.changePct > 0 ? 'rise' : 'fall'}>
                   {row.changePct == null ? '—' : (row.changePct > 0 ? '+' : '') + row.changePct.toFixed(2) + '%'}
                 </td>

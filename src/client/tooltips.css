@@ -1,0 +1,22 @@
+.ds-tooltip[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  padding: 4px 8px;
+  border: 1px solid var(--ds-border, transparent);
+  border-radius: 8px;
+  background: var(--ds-ink, light-dark(#0f1115, #f9fafb));
+  color: var(--ds-surface, light-dark(#fff, #232324));
+  font-size: var(--ds-size-secondary, 13px);
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: start;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  pointer-events: none;
+}

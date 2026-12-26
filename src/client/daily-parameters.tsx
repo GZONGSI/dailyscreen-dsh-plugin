@@ -147,7 +147,7 @@ export function DailyParameters({ ruleKey, name = rules[ruleKey], factsToken, on
   const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBlock: 10 }
   return <>
     <button type="button" onClick={() => { ref.current?.showModal(); void run(refresh) }}
-      aria-label={name + '参数'} title={name + '参数'}>
+      aria-label={name + '参数'} aria-description={name + '参数'}>
       <DetailIcon name="sliders" />
       {!narrow && '参数'}
     </button>

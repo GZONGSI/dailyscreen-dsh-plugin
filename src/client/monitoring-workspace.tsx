@@ -196,9 +196,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
               {!narrow && <button type="button" aria-label={daily ? '前一交易日' : '上一周期'}
                 disabled={daily ? index <= 0 : !range} onClick={() => step(-1)}>‹</button>}
               <button type="button" className="ds-monitor-date" aria-label={daily ? '选择截止交易日' : '选择统计日期'}
-                data-highlight={narrow && highlighted || undefined} aria-description={narrow ? label : undefined}
+                data-highlight={narrow && highlighted || undefined}
                 data-start={range?.start} data-end={range?.end} aria-expanded={!!popup} aria-haspopup="dialog"
-                disabled={daily && !cutoff} title={label} onClick={() => setPopup(popup ? null : 'date')}>
+                disabled={daily && !cutoff} aria-description={label} onClick={() => setPopup(popup ? null : 'date')}>
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
                   <rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v5m10-5v5M3 11h18" />
                 </svg>
@@ -221,19 +221,19 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
             {!narrow && <div className="ds-monitor-seg" role="group" aria-label="汇总周期">
               {(Object.keys(periods) as (keyof typeof periods)[]).map(value => (
                 <button key={value} type="button" aria-pressed={mode === value} disabled={daily && !cutoff}
-                  title={daily && !stats && value !== 'day' ? '查看区间统计' : undefined}
+                  aria-description={daily && !stats && value !== 'day' ? '查看区间统计' : undefined}
                   onClick={() => chooseMode(value)}>{periods[value]}</button>
               ))}
             </div>}
             {!narrow && stats && (
-              <select aria-label="统计范围" title="按交易日选择最近区间" value={typeof mode === 'number' ? mode : ''}
+              <select aria-label="统计范围" aria-description="按交易日选择最近区间" value={typeof mode === 'number' ? mode : ''}
                 onChange={e => chooseMode(Number(e.target.value))}>
                 <option value="" disabled>快捷区间</option>
                 {recentPeriods.map(n => <option key={n} value={n}>近 {n} 日</option>)}
               </select>
             )}
           </div>}
-          <button type="button" className="ds-monitor-settings" aria-label="统计监控设置" title="统计监控设置"
+          <button type="button" className="ds-monitor-settings" aria-label="统计监控设置" aria-description="统计监控设置"
             onClick={e => { setPopup(null); props.onSettings(e.currentTarget) }}><GearIcon size={16} /></button>
         </div>
       </header>

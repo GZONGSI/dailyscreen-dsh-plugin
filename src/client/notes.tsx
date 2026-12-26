@@ -306,7 +306,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
   )
 
   const actionProps = (label: string, danger = false) => props.inline
-    ? { className: 'ds-observation-header-control ds-detail-icon ds-note-action', title: label, 'aria-label': label,
+    ? { className: 'ds-observation-header-control ds-detail-icon ds-note-action', 'aria-description': label, 'aria-label': label,
         style: danger ? { color: color.error } : undefined }
     : { style: button(false, danger) }
 
@@ -388,7 +388,7 @@ export function NoteSection(props: NoteSectionProps): React.ReactElement {
           <span style={note}>暂无笔记；新增一条记录跟踪想法。</span>
         ) : (
           <button type="button" className="ds-note-latest" disabled={props.disabled || busy}
-            title={latest.body}
+            aria-description={latest.body}
             onClick={() => {
               setSurface('all')
               setEditor(null)

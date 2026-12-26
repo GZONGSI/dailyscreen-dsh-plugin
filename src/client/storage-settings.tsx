@@ -144,7 +144,7 @@ export function StorageSettings({ directory }: { directory: string }) {
       </div>
       <details className="ds-settings-group"><summary>管理备份（{data.backups.length}）</summary>
         {data.backups.map(item => <div className="ds-storage-row" key={item.name}>
-          <span title={item.name}>{item.label === 'switch' ? '版本切换' : item.label ?? '未知'} · {item.at ? new Date(item.at).toLocaleString() : item.name}<br />
+          <span aria-description={item.name}>{item.label === 'switch' ? '版本切换' : item.label ?? '未知'} · {item.at ? new Date(item.at).toLocaleString() : item.name}<br />
             {size(item.size)} {item.protected}</span>
           {!item.protected && <button disabled={disabled} onClick={() => void run({ action: 'backup', name: item.name })}>删除</button>}
         </div>)}

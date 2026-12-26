@@ -53,7 +53,7 @@ function CandidateQueueRow(props: CandidateQueueRowProps): React.ReactElement {
           <span className="ds-candidate-viewed" data-viewed={candidate.viewed === true}>
             {candidate.viewed === true ? '已查看' : '未查看'}
           </span>
-          <span className="ds-candidate-queue-quote" title={quoteTitle(candidate.quoteTradeDate)}>
+          <span className="ds-candidate-queue-quote" aria-description={quoteTitle(candidate.quoteTradeDate)}>
             {candidate.close === null || candidate.close === undefined ? (
               <span>—</span>
             ) : (

@@ -544,7 +544,7 @@ export function DeliverToSessionButton(props: DeliverToSessionButtonProps): Reac
         type="button"
         style={button(false)}
         disabled={disabled}
-        title={disabled
+        aria-description={disabled
           ? count === 0
             ? '先选择一个交付范围：一只证券或列表选区。'
             : '当前有其它操作在进行，暂不能交付。'

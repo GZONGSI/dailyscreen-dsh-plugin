@@ -79,7 +79,7 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
             const label = (group.starred ? '取消星标' : '加星') + ' · ' + group.name
             return <li key={group.groupId}>
               <button type="button" className="ds-star-toggle" data-group-id={group.groupId}
-                aria-label={label} title={label} aria-pressed={!!group.starred} aria-busy={busyGroup === group.groupId}
+                aria-label={label} aria-description={label} aria-pressed={!!group.starred} aria-busy={busyGroup === group.groupId}
                 disabled={disabled || busyGroup !== null || pending !== null}
                 onClick={() => void submit(group, !group.starred)}>
                 <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor"

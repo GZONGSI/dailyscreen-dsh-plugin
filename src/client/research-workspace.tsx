@@ -75,7 +75,7 @@ export function OpenInApp({ directory }: { directory: string }) {
   }
   return <>
     <button className="ds-monitor-quiet" type="button" disabled={busy} aria-expanded={apps !== null}
-      title="打开本地目录" onClick={() => void open()}>在应用中打开 ▾</button>
+      aria-description="打开本地目录" onClick={() => void open()}>在应用中打开 ▾</button>
     {apps && <ToolbarPopup label="在应用中打开" onClose={() => setApps(null)}>
       {apps.map(app => <button key={app} type="button" onClick={() => void open(app)}>
         <img width="16" height="16" alt="" src={'open-in-app/icon/' + encodeURIComponent(app)}

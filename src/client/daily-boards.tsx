@@ -1,13 +1,14 @@
 import * as React from 'react'
 import { dailyRules } from './api.ts'
 import { DailyParameters } from './daily-parameters.tsx'
-import { Chart, RuleDetail, Signal } from './daily-chart.tsx'
+import { Chart, RuleDetail, Signal, WallMetrics } from './daily-chart.tsx'
 import { DailyStatistics } from './daily-statistics.tsx'
 import { DetailIcon } from './icons.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import {
   clearFilters,
   boardModel,
+  judgmentBasis,
   keys,
   kindLabel,
   kinds,
@@ -89,7 +90,7 @@ function BoardSort({ model, sort, asc, onChange }: BoardOrder & {
   return (
     <div className="db-sort">
       <button type="button" aria-label="排序" aria-haspopup="dialog" aria-expanded={open}
-        title={'按' + indicators[sort]!.label + (asc ? '升序' : '降序')}
+        aria-description={'按' + indicators[sort]!.label + (asc ? '升序' : '降序')}
         data-custom={!isDefault} onClick={() => setOpen(!open)}>
         <DetailIcon name={asc ? 'sortUp' : 'sortDown'} />
         <span>排序</span>
@@ -309,16 +310,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       {s.name} <small>{s.securityId}</small>
     </button>
   )
-  const metrics = (s: Stock) => (
-    <div className="db-values">
-      {columns.map(f => (
-        <span key={f}>
-          {indicators[f]!.label}
-          <b>{metric(f, s.measurements)}</b>
-        </span>
-      ))}
-    </div>
-  )
   const panel =
     props.active && current && board?.meta && (inspecting || layout === 2) ? (
       <RuleDetail
@@ -353,7 +344,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const shortSeries = gaps.filter(g => g.status === 'insufficient')
   const missing = gaps.filter(g => g.status === 'missing')
   const filtered = Object.values(filters).some(Boolean)
-  const groupLabel = observationFilters[filters.group] ?? board?.groups[filters.group] ?? filters.group
   const empty = !board?.latest
     ? calendar ? '正在等待交易日历，暂时无法确定收盘日。' : '尚无已收盘行情，请先更新行情。'
     : !count
@@ -404,7 +394,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         {choices.tabs.map(k => (
           <button
             key={k}
-            title={customs?.[k] ? tabName(k) + ' · v' + customs[k]!.version : signalHints[k]}
+            aria-description={customs?.[k] ? tabName(k) + ' · v' + customs[k]!.version : signalHints[k]}
             aria-pressed={key === k}
             onClick={() => {
               if (k !== key) {
@@ -416,7 +406,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             <strong>{tabName(k)}</strong>
             <span className="db-counts">
               <span>{signalLabel} <b>{board?.counts[k]?.changed ?? '—'}</b></span>
-              <span title={allMatchesHint}>全部符合 {board?.counts[k]?.matched ?? '—'}</span>
+              <span aria-description={allMatchesHint}>全部符合 {board?.counts[k]?.matched ?? '—'}</span>
             </span>
           </button>
         ))}
@@ -425,7 +415,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         {choices.more.length>0 && (
           <select className="db-board-picker" aria-label="更多榜单"
             data-active={inMore} value={inMore ? key : ''}
-            title={inMore ? boardName : '更多榜单'}
+            aria-description={inMore ? boardName : '更多榜单'}
             onChange={e=>{ setLoading(true); setKey(e.target.value) }}>
             <option value="" disabled>更多榜单（{choices.more.length}）</option>
             {choices.more.map(id=><option key={id} value={id}>
@@ -435,7 +425,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         )}
         <div className="db-segment">
           {views.map(({ label, hint }, i) => (
-            <button key={i} title={hint} aria-pressed={view === i} onClick={() => setView(i)}>
+            <button key={i} aria-description={hint} aria-pressed={view === i} onClick={() => setView(i)}>
               {label}
             </button>
           ))}
@@ -448,7 +438,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                 type="button"
                 aria-label={label}
                 disabled={i === 2 && !canSplit}
-                title={i === 2 && !canSplit ? `左右分栏需要至少 ${splitMinWidth} 像素的榜单宽度` : label + '（' + (i + 1) + '）'}
+                aria-description={i === 2 && !canSplit ? `左右分栏需要至少 ${splitMinWidth} 像素的榜单宽度` : label + '（' + (i + 1) + '）'}
                 aria-pressed={layout === i}
                 onClick={() => chooseLayout(i)}
               >
@@ -457,18 +447,20 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ))}
           </div>
         )}
-        <button className="db-more" aria-expanded={more} onClick={() => setMore(!more)}>
+        <button className="db-more" aria-expanded={more} data-filtered={filtered} onClick={() => setMore(!more)}>
           {more ? '收起' : '更多'}
-          {filtered ? ' •' : ''}
         </button>
         <div className="db-extras">
-          <select aria-label={custom ? '命中类型' : typeHeaders[key]} value={filters.kind} onChange={(e) => filter({ kind: e.target.value })}>
+          <select aria-label={custom ? '命中类型' : typeHeaders[key]} data-filtered={!!filters.kind}
+            className={custom ? 'db-wide-filter' : undefined} aria-description={custom && filters.kind || undefined}
+            value={filters.kind} onChange={(e) => filter({ kind: e.target.value })}>
             <option value="">{key === 'volumeMove' ? '全部方向' : key === 'steadyRise' ? '全部量能' : custom ? '全部类型' : '全部阶段'}</option>
             {(custom ? (board?.custom ? [board.custom.display.type] : []) : kinds[key]!).map((k) => (
               <option key={k} value={k}>{custom ? k : kindLabel(k)}</option>
             ))}
           </select>
-          <select aria-label="归类" title="按判定日的归类状态筛选" value={filters.state} onChange={(e) => filter({ state: e.target.value })}>
+          <select aria-label="归类" aria-description="按判定日的归类状态筛选" data-filtered={!!filters.state}
+            value={filters.state} onChange={(e) => filter({ state: e.target.value })}>
             <option value="">全部归类</option>
             {Object.entries(states).map(([k, n]) => (
               <option key={k} value={k}>
@@ -476,7 +468,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               </option>
             ))}
           </select>
-          <select aria-label="观察组" title="按判定日所属的观察组筛选" value={filters.group} onChange={(e) => filter({ group: e.target.value })}>
+          <select aria-label="观察组" className="db-wide-filter" data-filtered={!!filters.group}
+            aria-description={board?.groups[filters.group] ? '判定日观察组 · ' + board.groups[filters.group] : '按判定日所属的观察组筛选'}
+            value={filters.group} onChange={(e) => filter({ group: e.target.value })}>
             <option value="">不限观察组</option>
             {Object.entries(observationFilters).map(([value, label]) => (
               <option key={value} value={value}>{label}</option>
@@ -489,7 +483,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ))}
           </select>
           {view !== 2 && props.active && <>
-            <select aria-label="走势图窗口" title="走势图窗口" value={options.chartDays}
+            <select aria-label="走势图窗口" aria-description="走势图窗口" value={options.chartDays}
               onChange={e=>props.rememberDisplay({chartDays:+e.target.value})}>
               <option value={0}>跟随规则</option>
               {[20,60,120,250].map(n=><option key={n} value={n}>近 {n} 日</option>)}
@@ -500,6 +494,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             type="search"
             aria-label="名称或代码"
             placeholder="名称/代码"
+            data-filtered={!!filters.query}
             value={filters.query}
             onChange={(e) => filter({ query: e.target.value })}
           />
@@ -507,22 +502,13 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         <div className="db-actions">
           <DailyParameters key={key} name={boardName} ruleKey={key} narrow={props.narrow} factsToken={props.factsToken ?? 0} onApplied={bump} />
           <button type="button" className="db-evaluate" aria-label={evaluateLabel}
-            title={evaluateLabel + ' · ' + boardName + (date ? ' · ' + date : '')}
+            aria-description={evaluateLabel + ' · ' + boardName + (date ? ' · ' + date : '')}
             disabled={!date || busy || props.busy || loading} onClick={() => void evaluate()}>
             <DetailIcon name="update" />
             {!props.narrow && evaluateLabel}
           </button>
         </div>
       </div>
-      {filtered && (
-        <div className="db-tools">
-          {filters.state || filters.group ? '按判定日筛选' : '筛选'} ·{' '}
-          {[filters.kind, states[filters.state], groupLabel, filters.query]
-            .filter(Boolean)
-            .join(' / ')}
-          <button onClick={() => update({ filters: clearFilters })}>清除</button>
-        </div>
-      )}
       {error && (
         <p role="alert">
           {error}{' '}
@@ -552,7 +538,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               : `正在补齐 ${calendar.month}，目标 ${calendar.target} 日。`}
           </span>
           {calendar.error && board?.job.state !== 'paused' && (
-            <button title={calendar.error} disabled={retrying || busy || props.busy} onClick={() => void retryCalendar()}>
+            <button aria-description={calendar.error} disabled={retrying || busy || props.busy} onClick={() => void retryCalendar()}>
               重新补齐日历
             </button>
           )}
@@ -649,7 +635,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                               inspect(s)
                             }}
                           >
-                            {s.reason}
+                            {judgmentBasis(key, s)}
                           </button>
                         </td>
                       </tr>
@@ -660,24 +646,16 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ) : layout === 1 ? (
               <div className="db-wall">
                 {rows.map((s) => (
-                  <article key={s.securityId} data-selected={selected === s.securityId} onClick={() => inspect(s)}>
-                    <div className="db-line">
-                      {name(s)}
+                  <button key={s.securityId} type="button" aria-haspopup="dialog"
+                    data-selected={selected === s.securityId} onClick={() => inspect(s)}>
+                    <span className="db-wall-heading">
+                      <strong className="db-wall-name" aria-description={s.name}>{s.name}</strong>
+                      <small>{s.securityId}</small>
                       <Signal rule={key} stock={s} />
-                    </div>
-                    <Chart stock={s} rule={key} />
-                    {metrics(s)}
-                    <div className="db-line">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          inspect(s)
-                        }}
-                      >
-                        {s.reason}
-                      </button>
-                    </div>
-                  </article>
+                    </span>
+                    <span className="db-wall-plot"><Chart stock={s} rule={key} /></span>
+                    <WallMetrics rule={key} model={model} sort={sort} stock={s} />
+                  </button>
                 ))}
               </div>
             ) : (
@@ -686,12 +664,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                   {rows.map((s) => (
                     <button key={s.securityId} aria-pressed={s === current} onClick={() => selectStock(s)}>
                       <span className="db-stock-heading">
-                        <strong title={s.name}>{s.name}</strong>
-                        <Signal rule={key} stock={s} badgeOnly />
+                        <strong aria-description={s.name}>{s.name}</strong>
+                        <Signal rule={key} stock={s} />
                       </span>
                       <span className="db-stock-meta">
                         <small>{s.securityId}</small>
-                        <small title={sortMetric.label}>
+                        <small aria-description={sortMetric.label}>
                           {sort === 'matchedMultiple' ? '量比' : sortMetric.label} {metric(sort, s.measurements)}
                         </small>
                       </span>

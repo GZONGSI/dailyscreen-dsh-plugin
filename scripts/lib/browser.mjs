@@ -71,7 +71,7 @@ async function verifyGlobalProgress({ evaluate, setViewport, assert, label }) {
   try {
     assert(await show('queued', 0, 'preparing'), label + '：未知总数显示准备线')
     assert(await show('running', 100, 'running') && await evaluate(`document.querySelector('.ds-run-percent').dataset.value === '67%' &&
-      document.querySelector('.ds-data-tab').title.includes('测试证券')`), label + '：宽屏显示进度和当前证券')
+      document.querySelector('.ds-data-tab').getAttribute('aria-description').includes('测试证券')`), label + '：宽屏显示进度和当前证券')
     assert(await outsideTab() && start === await positions(), label + '：进度数字在按钮外且不改变页签位置')
     await setViewport(380, 900)
     assert(await poll(() => evaluate(`!!document.querySelector('.ds-run-line') && !document.querySelector('.ds-run-percent')`), 3000),

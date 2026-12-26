@@ -178,7 +178,7 @@ function MetricCard(props: {
   )
   if (props.onClick === undefined) return <div>{content}</div>
   return (
-    <button type="button" onClick={props.onClick} title="点开构成明细">
+    <button type="button" onClick={props.onClick} aria-description="点开构成明细">
       {content}
     </button>
   )
@@ -1310,6 +1310,6 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
 function securityName(item: { name: string; securityId: string | null }, open?: (id: string) => void): React.ReactNode {
   const { name, securityId } = item
   if (!name || !securityId || !open) return name || '—'
-  return <button type="button" className="ds-monitor-security-name" title={`查看${name}的证券详情`}
+  return <button type="button" className="ds-monitor-security-name" aria-description={`查看${name}的证券详情`}
     onClick={() => open(securityId)}>{name}</button>
 }

@@ -14,7 +14,7 @@ import { build } from 'esbuild'
 
 import { repoRoot } from './harness.ts'
 import { monitorDefaults } from '../src/client/monitor-preferences.ts'
-import { boardModel, indicators, rankings } from '../src/client/daily-model.ts'
+import { boardModel, indicators, judgmentBasis, rankings, signalNote, type Stock } from '../src/client/daily-model.ts'
 import { ObservationGroupCache } from '../src/client/observation-group-cache.ts'
 
 /** 假 React：只提供组件函数在 render 期用到的成员。 */
@@ -51,6 +51,7 @@ interface BuiltModule {
   DailyParameters: (props: Record<string, unknown>) => unknown
   DailyBoards: (props: Record<string, unknown>) => unknown
   Chart: (props: Record<string, unknown>) => unknown
+  WallMetrics: (props: Record<string, unknown>) => unknown
   PolicyEditor: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   ResearchWorkspace: (props: Record<string, unknown>) => unknown
@@ -253,7 +254,8 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
     readFileSync(path.join(repoRoot, 'src/client/creation.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/daily.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/pagination.css'), 'utf8'),
-    readFileSync(path.join(repoRoot, 'src/client/plugin-settings.css'), 'utf8')].join('\n')
+    readFileSync(path.join(repoRoot, 'src/client/plugin-settings.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/tooltips.css'), 'utf8')].join('\n')
   const style = { textContent: '.ds-candidate-toolbar { display: block }' }
   const head = [style]
   const originalDocument = globalThis.document
@@ -314,6 +316,58 @@ test('三榜迷你折线按走向着色，缺口断线，末点跟随最后一�
   }
 })
 
+test('走势墙按周期配对量价，选出实际参与排序的量比，其他榜优先显示排序字段且最多三项', async () => {
+  const { WallMetrics } = await buildWorkbenchModule(reactStub, [
+    "export { WallMetrics } from './src/client/daily-chart.tsx'",
+  ])
+  const stock = { measurements: {
+    single: { matched: false, multiple: 7, returnPct: -1.5 },
+    pair: { matched: true, multiple: 5, returnPct: 6.8 },
+  } }
+  const volume = (sort: string) => WallMetrics({ rule: 'volumeMove', model: boardModel('volumeMove'), stock, sort })
+  const values = volume('matchedMultiple')
+  assert.equal(elementText(values), '单日-1.50%量比 7.00×两日+6.80%量比 5.00×')
+  const ranked = (tree: unknown) => collectElements(tree).filter(n => n.props?.['data-ranked']).map(elementText)
+  assert.deepEqual(ranked(values), ['量比 5.00×'])
+  assert.deepEqual(ranked(volume('singleMultiple')), ['量比 7.00×'])
+  assert.deepEqual(collectElements(values).filter(n => n.type === 'b').map(n => n.props?.['data-change']), ['down', 'up'])
+  const labels = (rule: string, sort: string, model = boardModel(rule)) =>
+    collectElements(WallMetrics({ rule, model, sort, stock })).filter(n => n.type === 'small').map(elementText)
+  assert.deepEqual(labels('steadyRise', 'residualPct'), ['残差波动', '窗口涨幅', '连续天数'])
+  assert.deepEqual(labels('steadyRise', 'slopePct'), ['日斜率', '残差波动', '窗口涨幅'])
+  assert.deepEqual(labels('drawdownRepair', 'progressPct'), ['修复进度', '回撤深度', '距前高'])
+  assert.deepEqual(labels('drawdownRepair', 'low'), ['低点', '修复进度', '回撤深度'])
+  const custom = boardModel('custom', {
+    name: '自选', definition: { id: 'custom' }, formula: '自选',
+    fields: ['甲','乙','丙','丁'].map(label => ({ label, unit: '%' })),
+    display: { columns: [2, 1, 3], sort: 0, direction: 'asc', chart: 30, type: '回踩' },
+  })
+  assert.deepEqual(labels('custom', '0', custom), ['甲', '丙', '乙'])
+  assert.deepEqual(labels('custom', '1', custom), ['乙', '丙', '丁'])
+})
+
+test('判定依据区分单日、两日、反向、数据不全与持续达标，是否新增信号单独解释', () => {
+  const stock: Stock = {
+    name: '英洛华', securityId: '000795.SZ', matched: true, changed: true, kind: '上涨',
+    currentGroups: [], scope: { classification: null, groupIds: [], lastImport: null }, chart: [],
+    measurements: { single: { matched: true }, pair: { matched: true } }, reason: '双窗同向达标', moveChange: '同向再触发',
+  }
+  const basis = (measurements: Stock['measurements']) => judgmentBasis('volumeMove', { ...stock, measurements })
+  assert.equal(basis(stock.measurements), '单日、两日均达标')
+  assert.equal(basis({ single: { matched: true }, pair: { matched: null } }), '单日达标')
+  assert.equal(basis({ single: { matched: false }, pair: { matched: true } }), '两日达标')
+  assert.equal(basis({ direction: 'upThenDown' }), '单日跌、两日涨')
+  assert.equal(basis({ direction: 'downThenUp' }), '单日涨、两日跌')
+  assert.match(signalNote('volumeMove', stock), /再次触发/)
+  assert.match(signalNote('volumeMove', { ...stock, changed: null }), /不足/)
+  assert.match(signalNote('volumeMove', { ...stock, changed: false }), /不重复/)
+  assert.equal(judgmentBasis('steadyRise', { ...stock, measurements: { streak: 3, streakTruncated: true } }), '至少连续 3 日达标')
+  assert.equal(judgmentBasis('drawdownRepair', stock), '首次达到该阶段')
+  assert.equal(judgmentBasis('drawdownRepair', { ...stock, changed: false }), '未进入更高阶段')
+  assert.equal(judgmentBasis('custom', { ...stock, reason: '入组后新进入' }), '入组后达标')
+  assert.equal(judgmentBasis('volumeMove', { ...stock, matched: null, reason: '日线缺失' }), '日线缺失')
+})
+
 test('自定义榜沿用发布的列顺序和未单列的默认排序，读数独立于另一榜的同名版本', () => {
   const custom = {
     name: '缩量回踩', definition: { id: 'pullback' }, formula: '缩量',
@@ -371,11 +425,11 @@ test('三榜卡片与切换入口共用信号日期和规则说明，零信号�
       assert.equal(tabs.length, 3)
       assert.ok(tabs.every(tab => elementText(tab).includes(label) && elementText(tab).includes('全部符合')))
       assert.match(elementText(tabs[0]), /信号 0.*全部符合 3/)
-      assert.match(String(tabs[0]?.props?.title), /单日达标/)
-      assert.match(String(tabs[1]?.props?.title), /重新符合/)
-      assert.match(String(tabs[2]?.props?.title), /接近前高/)
+      assert.match(String(tabs[0]?.props?.['aria-description']), /单日达标/)
+      assert.match(String(tabs[1]?.props?.['aria-description']), /重新符合/)
+      assert.match(String(tabs[2]?.props?.['aria-description']), /接近前高/)
       const button = (text: string) => tree.find(n => n.type === 'button' && elementText(n) === text)!
-      assert.equal(button(label).props?.title, tabs[0]?.props?.title)
+      assert.equal(button(label).props?.['aria-description'], tabs[0]?.props?.['aria-description'])
       assert.ok(button('全部符合'))
       assert.ok(tree.some(n => n.props?.className === 'db-empty' && elementText(n).includes('没有触发信号')))
     }
@@ -409,7 +463,7 @@ test('评估入口区分首次与零命中重评，窄栏操作保留图标和�
         const actions = draw(narrow).find(n => n.props?.className === 'db-actions')!
         const button = actions.children.at(-1) as ElementLike
         assert.equal(button.props?.['aria-label'], label)
-        assert.equal(button.props?.title, label + ' · 量价异动 · ' + date)
+        assert.equal(button.props?.['aria-description'], label + ' · 量价异动 · ' + date)
         assert.equal(elementText(button), narrow ? '' : label)
         assert.ok(collectElements(button).some(n => n.props?.name === 'update'))
       }
@@ -454,6 +508,10 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
     const button = (label: string) => render().find(n => n.props?.['aria-label'] === label)!.props!
     const split = () => button('左右分栏')
     resize!(760)
+    for (const [index, label] of ['行情表', '走势墙', '左右分栏'].entries()) {
+      assert.equal(button(label)['aria-description'], label + '（' + (index + 1) + '）')
+      assert.equal(button(label).title, undefined, '避免同时弹出桌面端原生提示')
+    }
     assert.equal(split().disabled, false)
     ;(split().onClick as () => void)()
     assert.equal(split()['aria-pressed'], true)
@@ -469,6 +527,7 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
     assert.doesNotMatch(elementText(card), /已观察|待决定|甲组|乙组|★/)
     resize!(759)
     assert.equal(split().disabled, true)
+    assert.equal(split()['aria-description'], '左右分栏需要至少 760 像素的榜单宽度')
     assert.equal(button('行情表')['aria-pressed'], true)
     resize!(760)
     assert.equal(split()['aria-pressed'], true)
@@ -496,8 +555,8 @@ test('排序入口与表头联动，布局切换保留顺序，缺值始终排�
   }))
   try {
     const render = (view = 1) => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, view, onCalendar() {} }))
-    const rows = () => render().filter(n => n.props?.className === 'db-name').map(n => n.children[0])
-    const control = (n: ElementLike) => !!n.props?.model && 'sort' in n.props
+    const rows = () => render().filter(n => ['db-name', 'db-wall-name'].includes(String(n.props?.className))).map(n => n.children[0])
+    const control = (n: ElementLike) => !!n.props?.model && 'sort' in n.props && 'onChange' in n.props
     const click = (n: ElementLike) => (n.props!.onClick as () => void)()
     const choose = (label: string) => {
       const draw = () => collectElements(hooks.render(() => {
@@ -563,8 +622,13 @@ test('三榜按判定日筛选，归类和观察组互斥时以最后选择为�
       assert.deepEqual(collectElements(selector()).filter(n => n.type === 'option').map(elementText),
         ['不限观察组', '在观察组内', '不在观察组', '甲组', '乙组'])
       choose('在观察组内')
+      assert.equal(selector().props!['data-filtered'], true)
+      assert.equal(render().some(n => n.type === 'button' && elementText(n) === '清除'), false)
+      assert.equal(render().some(n => n.props?.className === 'db-tools'), false)
       assert.deepEqual(rows(), ['股票0', '股票1', '股票4', '股票5'])
       choose('暂不关注', '归类')
+      assert.equal(selector().props!['data-filtered'], false)
+      assert.equal(selector('归类').props!['data-filtered'], true)
       assert.equal(selector().props!.value, '')
       assert.deepEqual(rows(), ['股票2'])
       choose('甲组')
@@ -594,13 +658,21 @@ test('三榜按判定日筛选，归类和观察组互斥时以最后选择为�
       assert.equal(selector('归类').props!.value, 'cleared')
       choose('全部归类', '归类')
       assert.equal(rows().length, 7)
-      assert.equal(selector('归类').props!.title, '按判定日的归类状态筛选')
+      assert.equal(selector('归类').props!['aria-description'], '按判定日的归类状态筛选')
       choose('待决定', '归类')
       view = 1
       assert.deepEqual(rows(), ['股票1', '股票6'])
       view = 2
-      assert.equal(selector().props!.title, '按判定日所属的观察组筛选')
+      assert.equal(selector().props!['aria-description'], '按判定日所属的观察组筛选')
       assert.equal(selector('归类').props!.value, 'pending')
+      const search = selector('名称或代码').props!
+      ;(search.onChange as (event: unknown) => void)({ target: { value: '股票1' } })
+      assert.equal(selector('名称或代码').props!['data-filtered'], true)
+      assert.equal(render().find(n => n.props?.className === 'db-more')!.props!['data-filtered'], true)
+      choose('全部归类', '归类')
+      ;(selector('名称或代码').props!.onChange as (event: unknown) => void)({ target: { value: '' } })
+      assert.equal(selector('名称或代码').props!['data-filtered'], false)
+      assert.equal(render().find(n => n.props?.className === 'db-more')!.props!['data-filtered'], false)
       view = 0
     }
   } finally { stub.restore(); restore() }
@@ -623,7 +695,7 @@ test('打开参数窗口时其它入口发布新版本，保留已编辑值、�
     const compact = render(true).find(n => n.props?.['aria-label'] === '稳步上升参数')!
     assert.equal(elementText(compact), '')
     assert.ok(collectElements(compact).some(n => n.props?.name === 'sliders'))
-    assert.equal(compact.props?.title, '稳步上升参数')
+    assert.equal(compact.props?.['aria-description'], '稳步上升参数')
     const dialog = render().find(n => n.type === 'dialog')!.props!.ref as { current: unknown }
     dialog.current = { open: true, showModal() {} }
     const button = (name: string) => render().find(n => n.type === 'button' && n.children.includes(name))
@@ -979,7 +1051,7 @@ test('多组证券切组时不沿用汇总加入时间，写入结果未知时�
   try {
     render()
     await new Promise(resolve => setImmediate(resolve))
-    const group = render().find(node => node.props?.title === '默认观察组')
+    const group = render().find(node => node.props?.['aria-description'] === '默认观察组')
     ;(group?.props?.onClick as () => void)()
     assert.equal(render().some(node => node.props?.stocks), false)
     await new Promise(resolve => setImmediate(resolve))
@@ -1181,7 +1253,7 @@ test('证券详情标题栏直接提供调整观察关系，不再有重新归�
   })
   for (const [container, label] of [[heading, '展开详情'], [editor, '调整观察关系']] as const) {
     const control = collectElements(container).find(el => el.type === 'button' && el.props?.['aria-label'] === label)
-    assert.equal(control?.props?.title, label)
+    assert.equal(control?.props?.['aria-description'], label)
     assert.equal(elementText(control?.children).trim(), '')
   }
 })
@@ -1849,7 +1921,7 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   const workspace = await buildWorkbenchModule(runtime.react)
   const nodes = () => collectElements(runtime.render(workspace.MonitoringWorkspace, { ...monitorProps, active: true }))
   const board = () => nodes().find(n => n.props?.onCalendar)?.props
-  const label = () => nodes().find(n => n.props?.className === 'ds-monitor-date')?.props?.title
+  const label = () => nodes().find(n => n.props?.className === 'ds-monitor-date')?.props?.['aria-description']
   function click(text: string) {
     const button = nodes().find(n => n.type === 'button' &&
       (n.props?.['aria-label'] === text || elementText(n.children).trim() === text))
@@ -1948,22 +2020,22 @@ test('窄栏保留日历与监控设置图标，快捷区间以选中的截止�
   const dates = [15, 16, 17, 18, 21, 22].map(d => '2026-12-' + d)
   ;(board().onCalendar as (v: unknown) => void)({ dates, latest: dates[5], publishedDates: [] })
   assert.equal(elementText(trigger()), '')
-  assert.equal(trigger().props?.title, dates[5])
+  assert.equal(trigger().props?.['aria-description'], dates[5])
   assert.equal(trigger().props?.['data-highlight'], undefined)
   assert.equal(nodes().filter(n => n.type === 'button').length, 6)
   assert.ok(nodes().some(n => n.props?.['aria-label'] === '统计监控设置'))
   const menu = shortcuts('2026-12-21').find(n => n.type === 'select')!
   ;(menu.props!.onChange as (e: unknown) => void)({ target: { value: '5' } })
   assert.equal(board().view, 2)
-  assert.equal(trigger().props?.title, '2026-12-15 至 2026-12-21')
+  assert.equal(trigger().props?.['aria-description'], '2026-12-15 至 2026-12-21')
   assert.equal(trigger().props?.['data-highlight'], true)
   page('业务统计')
   assert.equal(trigger().props?.['data-highlight'], undefined)
   page('研究成果')
-  assert.equal(trigger().props?.title, '全部日期')
+  assert.equal(trigger().props?.['aria-description'], '全部日期')
   page('规则榜单')
-  assert.equal(trigger().props?.title, '2026-12-15 至 2026-12-21')
-  assert.equal(elementText(nodes(false).find(n => n.props?.className === 'ds-monitor-date')), trigger().props?.title)
+  assert.equal(trigger().props?.['aria-description'], '2026-12-15 至 2026-12-21')
+  assert.equal(elementText(nodes(false).find(n => n.props?.className === 'ds-monitor-date')), trigger().props?.['aria-description'])
   click(shortcuts('2026-12-21').find(n => elementText(n) === '最新')!)
   assert.equal(trigger().props?.['data-highlight'], undefined)
   assert.equal(board().day, '')

@@ -148,7 +148,7 @@ export function CandidateCalendar(props: {
         const edge = selected && (day === draft.start || day === draft.end)
         const disabled = trading && !trading.includes(day)
         const status = disabled ? '非可选交易日' : props.publishedDates?.includes(day) ? '已发布' : props.pending?.includes(day) ? '待评估' : props.evaluated?.includes(day) ? '已评估' : undefined
-        return <button key={day} disabled={disabled} data-evaluation={disabled ? undefined : status} title={status} type="button" data-candidate-day={day} data-date-edge={(!disabled && edge) || undefined}
+        return <button key={day} disabled={disabled} data-evaluation={disabled ? undefined : status} aria-description={status} type="button" data-candidate-day={day} data-date-edge={(!disabled && edge) || undefined}
           aria-label={day} aria-pressed={selected && !disabled} aria-current={day === today ? 'date' : undefined}
           tabIndex={day === focusedDay ? 0 : -1} data-initial-focus={day === focusedDay || undefined}
           onClick={() => pick(day)} onKeyDown={(event) => moveFocus(event, day)}

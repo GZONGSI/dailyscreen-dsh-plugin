@@ -783,11 +783,11 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
           ))}
         </div>
         <div className="ds-market-zoom" role="group" aria-label="图表缩放">
-          <button type="button" aria-label="放大图表" title="放大" onClick={() => zoom(0.8)}>
+          <button type="button" aria-label="放大图表" aria-description="放大" onClick={() => zoom(0.8)}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
               strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14" /></svg>
           </button>
-          <button type="button" aria-label="缩小图表" title="缩小" onClick={() => zoom(1.25)}>
+          <button type="button" aria-label="缩小图表" aria-description="缩小" onClick={() => zoom(1.25)}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
               strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14" /></svg>
           </button>
@@ -805,7 +805,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         {lower === 'macd' ? <span style={note}>MACD（12，26，9）</span> : null}
         <span className="ds-market-spacer" />
         <button type="button" className="ds-market-update ds-observation-header-control ds-detail-icon" disabled={updating}
-          aria-busy={updating} aria-label="更新当前证券" title={updating ? '正在更新当前证券…' : '更新当前证券'}
+          aria-busy={updating} aria-label="更新当前证券" aria-description={updating ? '正在更新当前证券…' : '更新当前证券'}
           onClick={() => void updateCurrent()}>
           <DetailIcon name="update" />
         </button>
@@ -844,7 +844,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       ) : null}
       {available ? (
         <div className="ds-market-caption">
-          <span title={source === null ? undefined : `来源标识 ${source} · 序列 v${series?.seriesVersion ?? '—'}`}>
+          <span aria-description={source === null ? undefined : `来源标识 ${source} · 序列 v${series?.seriesVersion ?? '—'}`}>
             {series?.adjustLabel} · 数据截至 {series?.targetTradeDate}
             {series?.upToDate === false ? ' · 尚未补齐' : ''}
             {series?.firstDate === null || series?.firstDate === undefined ? '' : ` · 已保存 ${series.firstDate} 起`}

@@ -65,18 +65,42 @@ export interface Stock {
   changed: boolean | null
   matched: boolean | null
 }
-export function signalNote(rule: Rule, stock: Stock) {
-  const { measurements: m, changed: signal } = stock
+// 榜单只说明哪些条件成立。是否触发新信号由当日发布结果决定，不按展示精度重算。
+export function judgmentBasis(rule: Rule, stock: Stock) {
+  const { measurements: m, reason } = stock
+  if (!stock.matched) return reason
   if (rule === 'volumeMove') {
-    const windows = m.single?.matched && m.pair?.matched ? '单日及两日' : m.single?.matched ? '单日' : '两日'
-    return windows + ' · ' + (stock.moveChange ?? '信号未知')
+    if (m.direction === 'upThenDown') return '单日跌、两日涨'
+    if (m.direction === 'downThenUp') return '单日涨、两日跌'
+    if (m.single?.matched && m.pair?.matched) return '单日、两日均达标'
+    return m.single?.matched ? '单日达标' : '两日达标'
   }
   if (rule === 'steadyRise') {
-    const status = signal == null ? '信号未知' : !signal ? '持续' : stock.reason === '重新进入' ? '重新进入' : '新进入'
-    return `连续${m.streakTruncated ? '至少' : ''} ${m.streak} 日 · ${status}`
+    if (m.streak && m.streak > 1) return `${m.streakTruncated ? '至少' : ''}连续 ${m.streak} 日达标`
+    if (stock.changed == null) return '当日达标'
+    return reason === '重新进入' ? '再次达标' : '首次达标'
   }
-  if (rule !== "drawdownRepair") return stock.reason
-  return `前高后 ${m.age} 日 · ${signal ? '本轮首次' : '本轮已达'}`
+  if (rule === 'drawdownRepair') return stock.changed ? '首次达到该阶段' : '未进入更高阶段'
+  if (reason === '入组后新进入') return '入组后达标'
+  return stock.changed == null ? '当日达标' : stock.changed ? '新达标' : '持续达标'
+}
+
+export function signalNote(rule: Rule, stock: Stock) {
+  if (!stock.matched) return stock.reason
+  if (stock.changed == null) return '当日达标，数据不足以确认是否新增信号。'
+  if (rule === 'volumeMove') {
+    if (!stock.changed) return '两日达标，方向与前一交易日相同，不重复触发信号。'
+    if (stock.moveChange === '同向再触发') return '单日达标，即使方向不变也会再次触发信号。'
+    if (stock.moveChange === '转向') return '方向与前一交易日相反，触发新信号。'
+    if (stock.moveChange === '前值未知') return '单日达标，已触发信号。前一交易日的方向未知。'
+    return '当日达标，触发新信号。'
+  }
+  if (rule === 'drawdownRepair') return stock.changed
+    ? '本轮首次达到这一修复阶段，触发新信号。'
+    : '本轮已达到这一阶段或更高阶段，不重复触发信号。'
+  if (!stock.changed) return '连续符合条件，不重复触发信号。'
+  if (stock.reason === '可核实历史内首次进入') return '在可核实的历史中首次达标，触发新信号。'
+  return '前一交易日未达标，当日达标，触发新信号。'
 }
 interface Count {
   matched: number
@@ -207,8 +231,8 @@ export function metric(id: IndicatorId, m: Measures, precise = false, fields: Re
 }
 export function thresholds(key: Rule, p: Record<string, number>) {
   if (key === 'volumeMove')
-    return `单日绝对涨跌 ≥ ${p.singlePct}% 或两日 ≥ ${p.pairPct}%，对应量比 ≥ ${p.multiple}×，基准为此前 ${p.baseDays} 日均量，平盘不触发。新高新低对比此前 ${p.extremeDays} 日。`
+    return `涨跌幅按绝对值计算，单日 ≥ ${p.singlePct}% 或两日累计 ≥ ${p.pairPct}%。相应周期的日均成交量须达到此前 ${p.baseDays} 日均量的 ${p.multiple} 倍。平盘除外。`
   if (key === 'steadyRise')
-    return `${p.days} 日对数回归，日斜率 ≥ ${p.slopePct}%，残差波动 ≤ ${p.residualPct}%。量比 < ${p.shrink} 缩量，≥ ${p.expand} 增量，仅作分类。`
-  return `${p.peakDays} 日前高，最长调整 ${p.maxDays} 日，回撤 ≥ ${p.depthPct}%。初步反弹 ≥ ${p.reboundPct}%，接近 ≥ ${p.nearPct}%，收复 ≥ 100%。`
+    return `近 ${p.days} 个交易日的趋势日斜率至少为 ${p.slopePct}%，收盘价偏离趋势线的波动率不超过 ${p.residualPct}%。量能比低于 ${p.shrink} 为缩量，达到 ${p.expand} 为放量，仅用于分类。`
+  return `以 ${p.peakDays} 日最高收盘价为前高。随后 ${p.maxDays} 个交易日内回撤至少 ${p.depthPct}%，收复跌幅的 ${p.reboundPct}% 为初步反弹，达到 ${p.nearPct}% 为接近前高，达到 100% 为收复前高。`
 }

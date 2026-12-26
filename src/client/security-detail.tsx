@@ -133,7 +133,7 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
         <strong>证券详情</strong>
         {props.navigation ?? <span style={note}>外部引用 · 不改变候选或观察位置</span>}
         <div style={{ flex: 1 }} />
-        <button type="button" className="ds-observation-header-control ds-detail-icon" aria-label="关闭证券详情" title="关闭证券详情"
+        <button type="button" className="ds-observation-header-control ds-detail-icon" aria-label="关闭证券详情" aria-description="关闭证券详情"
           onClick={props.onClose}><DetailIcon name="close" /></button>
       </header>
       {body}

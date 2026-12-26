@@ -749,7 +749,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   <li key={group.groupId} className="ds-observation-group-option"
                     data-selected={selected ? '' : undefined}>
                     <button type="button" className="ds-observation-group-select" aria-current={selected}
-                      disabled={selectionBusy} title={group.name} onClick={() => void selectGroup(group)}>
+                      disabled={selectionBusy} aria-description={group.name} onClick={() => void selectGroup(group)}>
                       <span className="ds-observation-group-name">{group.name}</span>
                       <span className="ds-observation-count">{group.memberCount}</span>
                     </button>
@@ -772,7 +772,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               })}
             </ul>
             <button type="button" aria-expanded={creatingGroup} aria-label="新建观察组"
-              title={narrow ? '新建观察组' : undefined}
+              aria-description={narrow ? '新建观察组' : undefined}
               className={narrow ? 'ds-observation-header-control ds-detail-icon' : undefined}
               style={narrow ? undefined : button(false)}
               disabled={view === null || groupBusy}
@@ -822,7 +822,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               ) : (
                 <div className="ds-group-action-grid">
                   <button type="button" style={{ ...button(false), paddingInline: 4 }} disabled={groupBusy}
-                    title="重命名" aria-label={`重命名 ${groupActions.name}`}
+                    aria-description="重命名" aria-label={`重命名 ${groupActions.name}`}
                     onClick={() => {
                       setEditing(groupActions)
                       setEditName(groupActions.name)
@@ -830,7 +830,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                     {narrow ? <DetailIcon name="rename" /> : '重命名'}
                   </button>
                   <button type="button" style={{ ...button(false, true), paddingInline: 4 }} disabled={groupBusy}
-                    title="删除" aria-label={`删除 ${groupActions.name}`}
+                    aria-description="删除" aria-label={`删除 ${groupActions.name}`}
                     onClick={() => {
                       setGroupActionsId(null)
                       groupActionsTrigger.current?.focus({ preventScroll: true })
@@ -870,7 +870,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               <section className="ds-observation-stock-card" style={{ ...card, padding: '12px 8px' }} aria-label="观察证券">
                 <header className="ds-observation-stock-tools">
                   <div className="ds-observation-stock-title">
-                    <h3 title={selectedGroup?.name}>{selectedGroup?.name ?? '全部观察证券'}</h3>
+                    <h3 aria-description={selectedGroup?.name}>{selectedGroup?.name ?? '全部观察证券'}</h3>
                     <span className="ds-observation-count">{count} 只</span>
                   </div>
                   <div className="ds-observation-sort">
@@ -892,7 +892,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   <button className="ds-observation-header-control" type="button"
                     disabled={viewBusy || collecting || (view?.filteredTotal ?? 0) === 0}
                     aria-label={collecting ? '正在整理观察范围' : attachHere ? '附上当前观察范围引用' : '把当前观察范围发送到会话'}
-                    title={selectedGroup === null
+                    aria-description={selectedGroup === null
                       ? '把当前观察列表的全部证券固定为研究范围'
                       : `把观察组「${selectedGroup.name}」的成员固定为研究范围`}
                     onClick={() => void collectGroupScope()}>

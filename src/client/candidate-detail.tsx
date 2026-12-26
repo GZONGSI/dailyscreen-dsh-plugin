@@ -172,7 +172,7 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
       <header className="ds-security-heading">
         <div className="ds-security-crumbs">
           {back === undefined ? null : (
-            <button type="button" className="ds-detail-link ds-security-back" aria-label={back.label} title={back.label} onClick={back.onClick}>
+            <button type="button" className="ds-detail-link ds-security-back" aria-label={back.label} aria-description={back.label} onClick={back.onClick}>
               <DetailIcon name="back" />
             </button>
           )}
@@ -185,7 +185,7 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
           <span style={numeric}>{candidate.code}</span>
           <span style={badge('idle')}>{candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange}</span>
           {groups.map((group) => <span key={group.groupId} style={{ ...badge('subject'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{group.name}</span>)}
-          <span className="ds-security-quote" title={quoteTitle(quote?.quoteTradeDate)}>
+          <span className="ds-security-quote" aria-description={quoteTitle(quote?.quoteTradeDate)}>
             {quote === null || quote.close === null || quote.close === undefined ? (
               <span className="ds-security-no-quote">行情未取得</span>
             ) : (

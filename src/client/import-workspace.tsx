@@ -843,7 +843,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                               <li
                                 key={source.position}
                                 style={{ ...row, justifyContent: 'space-between', gap: '4px' }}
-                                title={`原件摘要 ${source.contentDigest.slice(0, 12)}…`}
+                                aria-description={`原件摘要 ${source.contentDigest.slice(0, 12)}…`}
                               >
                                 <span style={{ overflowWrap: 'anywhere', fontSize: textSize.secondary, flex: 1, minWidth: 0 }}>
                                   {source.position + 1}. {source.name}
@@ -1034,7 +1034,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps): React.ReactElement
                               type="button"
                               style={button(false)}
                               disabled={resolveBusy || pendingAction !== undefined}
-                              title={option.detail}
+                              aria-description={option.detail}
                               onClick={() =>
                                 void runAction(
                                   'resolve',

@@ -409,7 +409,7 @@ export function ObservationGroupEditor(props: ObservationGroupEditorProps): Reac
   return (
     <>
       <button type="button" className="ds-observation-header-control ds-detail-icon" disabled={props.disabled} onClick={event => setAnchor(event.currentTarget)}
-        aria-label="调整观察关系" title="调整观察关系" aria-haspopup="dialog" aria-expanded={!!anchor}>
+        aria-label="调整观察关系" aria-description="调整观察关系" aria-haspopup="dialog" aria-expanded={!!anchor}>
         <DetailIcon name="groups" />
       </button>
       {anchor ? (

@@ -68,13 +68,13 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
           <div className="ds-observation-identity-meta">
             <span>{candidate.code} · {market}</span>
             {props.signalDate || membership === null ? null : (
-              <span className="ds-observation-membership" style={badge('idle')} title={membership}>{membership}</span>
+              <span className="ds-observation-membership" style={badge('idle')} aria-description={membership}>{membership}</span>
             )}
           </div>
           {props.signalDate && (
             <div className="ds-observation-identity-meta ds-board-current-state">
               {props.signalClassification && props.signalClassification !== candidate.state && (
-                <span title={props.signalDate}>判定日状态 {candidateStateName(props.signalClassification)} →</span>
+                <span aria-description={props.signalDate}>判定日状态 {candidateStateName(props.signalClassification)} →</span>
               )}
               <span>当前状态 <strong>{candidateStateName(candidate.state)}</strong></span>
             </div>
@@ -83,11 +83,11 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
         <ObservationClosingSummary quote={candidate.closingQuote === undefined ? props.listedQuote : candidate.closingQuote} />
         <div className="ds-observation-heading-actions">
           {props.onBack === undefined ? null : <button className="ds-observation-header-control ds-detail-icon"
-            type="button" aria-label="返回观察列表" title="返回观察列表" onClick={props.onBack}><DetailIcon name="back" /></button>}
+            type="button" aria-label="返回观察列表" aria-description="返回观察列表" onClick={props.onBack}><DetailIcon name="back" /></button>}
           {props.onExpand === undefined ? null : <button className="ds-observation-header-control ds-detail-icon" data-expand-observation
-            type="button" aria-label="展开详情" title="展开详情" onClick={props.onExpand}><DetailIcon name="expand" /></button>}
+            type="button" aria-label="展开详情" aria-description="展开详情" onClick={props.onExpand}><DetailIcon name="expand" /></button>}
           {props.onCollapse === undefined ? null : <button className="ds-observation-header-control ds-detail-icon"
-            type="button" aria-label="恢复双栏" title="恢复双栏" onClick={props.onCollapse}><DetailIcon name="columns" /></button>}
+            type="button" aria-label="恢复双栏" aria-description="恢复双栏" onClick={props.onCollapse}><DetailIcon name="columns" /></button>}
           <ObservationGroupEditor candidate={candidate} availableGroups={props.availableGroups} disabled={props.busy}
             onChanged={props.onReload} onFeedback={props.onFeedback} />
           <StockDetailMenu>

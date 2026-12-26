@@ -75,14 +75,14 @@ export function ObservationMembers(props: Props): React.ReactElement {
 
   const groupTags = (stock: ObservationStock): React.ReactElement => (
     <span className="ds-observation-tags"
-      title={stock.groupIds.map((id) => groups.get(id)?.name ?? '未知组').join('、')}>
+      aria-description={stock.groupIds.map((id) => groups.get(id)?.name ?? '未知组').join('、')}>
       {stock.groupIds.map((id) => {
         const group = groups.get(id)
         const star = stock.groupStars?.find((entry) => entry.groupId === id && entry.starred)
         return group === undefined
           ? <span key={id}>未知组</span>
           : <button key={id} type="button"
-            title={group.name}
+            aria-description={group.name}
             aria-label={`转到观察组 ${group.name}${star ? '（已加星）' : ''}`}
             disabled={props.disabled} onClick={(event) => {
               event.stopPropagation()
@@ -138,7 +138,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
                     {stock.name ? <span>{stock.code}</span> : null}
                   </button>
                 </td>
-                <td className="ds-member-price" title={stock.quoteTradeDate ?? undefined}><span>{price(stock.close)}</span></td>
+                <td className="ds-member-price" aria-description={stock.quoteTradeDate ?? undefined}><span>{price(stock.close)}</span></td>
                 <td className="ds-member-change" data-tone={tone(stock.changePct)}>{percent(stock.changePct)}</td>
                 <td className="ds-member-wide">{groupTags(stock)}</td>
                 <td className="ds-member-wide ds-member-date">{joined}</td>

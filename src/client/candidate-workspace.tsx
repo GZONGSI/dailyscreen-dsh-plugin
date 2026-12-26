@@ -1135,7 +1135,7 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                 disabled={loading || (busy && pickTarget === null) || pendingCommand !== null} onOpen={openCandidate} />
               {pagination}
             </section>
-            <button type="button" aria-label={queueToggleLabel} title={queueToggleLabel}
+            <button type="button" aria-label={queueToggleLabel} aria-description={queueToggleLabel}
               aria-controls={queueId} aria-expanded={!queueCollapsed} className="ds-candidate-queue-toggle"
               onClick={() => setQueueCollapsed((collapsed) => !collapsed)}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"

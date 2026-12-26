@@ -327,7 +327,7 @@ export function DailyStatistics({
                 <button
                   key={d.date}
                   disabled={!d.changed?.length}
-                  title={
+                  aria-description={
                     d.date +
                     ' ' +
                     (d.missing

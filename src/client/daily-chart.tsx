@@ -1,18 +1,10 @@
 import * as React from 'react'
 import { SecurityDetailOverlay } from './security-detail.tsx'
-import { importWindow, boardModel, keys, kindLabel, origins, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
+import { importWindow, boardModel, judgmentBasis, keys, kindLabel, origins, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
 
-export function Signal({ rule, stock, badgeOnly }: { rule: Rule; stock: Stock; badgeOnly?: boolean }) {
+export function Signal({ rule, stock }: { rule: Rule; stock: Stock }) {
   const label = keys.includes(rule) ? kindLabel(stock.kind) : stock.kind
-  const badge = <span className="db-badge" data-kind={stock.kind} title={label}>{label}</span>
-  if (badgeOnly) return badge
-  const note = stock.matched ? signalNote(rule, stock) : ''
-  return (
-    <span className="db-signal">
-      {badge}
-      {note && <small title={note}>{note}</small>}
-    </span>
-  )
+  return <span className="db-badge" data-kind={stock.kind} aria-description={label}>{label}</span>
 }
 
 // SVG 的 y 轴向下。同色线段共用一条路径，断点两侧不连线。
@@ -54,7 +46,7 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
   const points = bars.map(([date, v], i) => v == null ? null : { date, x: x(i), y: y(v) })
   const { paths, endColor } = colorPolyline(points)
   return (
-    <div className="db-chart" data-bars={bars.length}>
+    <span className="db-chart" data-bars={bars.length}>
       <svg
         viewBox={'0 0 ' + w + ' ' + h}
         role="img"
@@ -124,7 +116,56 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
           ) : null,
         )}
       </svg>
-    </div>
+    </span>
+  )
+}
+
+export function WallMetrics({ rule, model, sort, stock }: {
+  rule: Rule
+  model: ReturnType<typeof boardModel>
+  sort: string
+  stock: Stock
+}) {
+  const { columns, indicators, metric } = model
+  const m = stock.measurements
+  if (rule === 'volumeMove') {
+    const maximum = indicators.matchedMultiple!.read(m)
+    return (
+      <span className="db-wall-metrics">
+        {(['single', 'pair'] as const).map(period => {
+          const window = m[period]
+          const change = window?.returnPct ?? 0
+          const multiple = period + 'Multiple'
+          // 非达标窗口的量比即使更大，也不参与默认排序。
+          const ranked = sort === multiple || (sort === 'matchedMultiple' && maximum != null &&
+            window?.matched && window.multiple === maximum)
+          return (
+            <span key={period}>
+              <span className="db-wall-return">
+                {period === 'single' ? '单日' : '两日'}
+                <b data-change={change > 0 ? 'up' : change < 0 ? 'down' : undefined}>
+                  {metric(period + 'Return', m)}
+                </b>
+              </span>
+              <small data-ranked={!!ranked}>量比 {metric(multiple, m)}</small>
+            </span>
+          )
+        })}
+      </span>
+    )
+  }
+  const preferred = rule === 'steadyRise' ? ['residualPct', 'returnPct', 'streak']
+    : rule === 'drawdownRepair' ? ['progressPct', 'depthPct', 'age'] : columns
+  const fields = [sort, ...preferred.filter(id => id !== sort)].slice(0, 3)
+  return (
+    <span className="db-wall-metrics">
+      {fields.map(id => (
+        <span key={id} aria-description={indicators[id]!.label + ' ' + metric(id, m, true)}>
+          <small>{indicators[id]!.label}</small>
+          <b>{metric(id, m)}</b>
+        </span>
+      ))}
+    </span>
   )
 }
 
@@ -160,11 +201,11 @@ export function RuleDetail({
           <strong>{board.custom?.name ?? rules[rule]}</strong>
           <small>{board.targetDate} · {origins[board.meta.source] ?? '当日判定'} v{board.meta.version}</small>
           <Signal rule={rule} stock={s} />
-          {s.reason !== s.kind && <span>{s.reason}</span>}
+          <span>{judgmentBasis(rule, s)}</span>
         </div>
         <div className="db-values">
           {columns.map(f => (
-            <span key={f} title={metric(f, m, true)}>
+            <span key={f} aria-description={metric(f, m, true)}>
               {indicators[f]!.label}
               <b>{metric(f, m)}</b>
             </span>
@@ -172,23 +213,14 @@ export function RuleDetail({
         </div>
         <details>
           <summary>规则参数与当日依据</summary>
+          {s.matched && <p>{signalNote(rule, s)}</p>}
           <p>{board.custom?.formula ?? thresholds(rule, board.meta.params)}</p>
           {board.custom?.definition.base && board.custom.baseParams &&
             <p>{thresholds(board.custom.definition.base, board.custom.baseParams)}</p>}
-          {rule === 'volumeMove' && (
-            <p>
-              {[
-                m.single?.matched ? '单日达标' : '',
-                m.pair?.matched ? '两日达标' : '',
-                m.direction === 'upThenDown' ? '先涨后跌' : m.direction === 'downThenUp' ? '先跌后涨' : '',
-                m.extreme === 'high' ? '收盘新高' : m.extreme === 'low' ? '收盘新低' : '',
-                m.single?.reason,
-                m.pair?.reason,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-          )}
+          {rule === 'volumeMove' && (m.extreme === 'high' || m.extreme === 'low') &&
+            <p>收盘价创近 {board.meta.params.extremeDays} 个交易日新{m.extreme === 'high' ? '高' : '低'}。</p>}
+          {rule === 'volumeMove' && s.matched && s.changed == null && <p>{s.reason}</p>}
+          {rule === 'volumeMove' && s.changed && m.pair?.reason && <p>两日数据不足，{m.pair.reason}</p>}
           {m.peakDate && (
             <p>
               前高 {m.peakDate} · 低点 {m.lowDate}

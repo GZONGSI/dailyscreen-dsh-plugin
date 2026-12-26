@@ -76,7 +76,7 @@ function Distribution({ items, column }: { items: Item[]; column: number }) {
   }
   const max = Math.max(...bins)
   return <div className="cr-dist">
-    <div className="cr-bars">{bins.map((n, i) => <div key={i} title={fmt(low+(high-low)*i/10) + ' 至 ' + fmt(low+(high-low)*(i+1)/10)}>
+    <div className="cr-bars">{bins.map((n, i) => <div key={i} aria-description={fmt(low+(high-low)*i/10) + ' 至 ' + fmt(low+(high-low)*(i+1)/10)}>
       {n || ''}<i style={{height: 2 + n/max * 56}} /></div>)}</div>
     <small className="cr-line"><span>{fmt(low)}</span>有效 {values.length} · 缺失 {items.length-values.length}<span>{fmt(high)}</span></small>
   </div>

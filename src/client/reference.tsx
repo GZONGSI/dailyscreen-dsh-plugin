@@ -336,7 +336,7 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
         aria-label="附上引用"
           style={props.compact ? { ...button(false), padding: '4px', fontSize: textSize.caption } : button(false)}
         disabled={busy || !available}
-        title={available ? '把当前对象作为原生引用附到会话输入' : '在会话右栏打开工作台后可附引用'}
+        aria-description={available ? '把当前对象作为原生引用附到会话输入' : '在会话右栏打开工作台后可附引用'}
         onClick={() => { void onAttach() }}
       >
         {busy ? '正在附上引用…' : '附上引用'}

@@ -74,6 +74,8 @@ import css from './workbench.css'
 import settingsCss from './plugin-settings.css'
 import creationCss from './creation.css'
 import monitoringCss from './monitoring.css'
+import { useTooltips } from './tooltips.ts'
+import tooltipsCss from './tooltips.css'
 import dailyCss from './daily.css'
 import liteLogo from './lite-logo.svg'
 
@@ -138,7 +140,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${css}\n${monitoringCss}\n${creationCss}\n${dailyCss}\n${paginationCss}\n${settingsCss}`
+const stylesheet = `${css}\n${monitoringCss}\n${creationCss}\n${dailyCss}\n${paginationCss}\n${settingsCss}\n${tooltipsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return
@@ -321,6 +323,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const narrow = topbar.narrow
   const alive = React.useRef(true)
   const workbench = React.useRef<HTMLDivElement>(null)
+  useTooltips(workbench)
   const [settingsPage, setSettingsPage] = React.useState<Category | null>(null)
   const settingsTrigger = React.useRef<HTMLElement | null>(null)
   const [historyOpen, setHistoryOpen] = React.useState(false)
@@ -1131,7 +1134,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       <span className={path ? 'ds-diag-value ds-diag-path' : 'ds-diag-value'} style={mono}>{value}</span>
       {copy === undefined || copy === '' ? <span /> : (
         <button type="button" className="ds-diag-copy" style={textButton}
-          aria-label={`复制${label}`} title={`复制${label}的完整原值`}
+          aria-label={`复制${label}`} aria-description={`复制${label}的完整原值`}
           onClick={() => void copyDiagnostic(label, copy)}>
           {copiedField === label ? '已复制' : '复制'}
         </button>
@@ -1155,7 +1158,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         maxLength={MAX_SEARCH_CHARS}
         onChange={(event) => setQuery(event.target.value)}
       />
-      <button type="submit" disabled={searching} aria-label="查找证券" title="查找证券">
+      <button type="submit" disabled={searching} aria-label="查找证券" aria-description="查找证券">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
           <circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.5 4.5"/>
         </svg>
@@ -1215,8 +1218,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
             className={view === 'data' ? 'ds-data-tab' : undefined}
             aria-label={tight || view === 'data' || view === 'monitoring' ? label : undefined}
-            aria-description={view === 'data' && progress ? progressTitle(progress) : undefined}
-            title={view === 'data' && progress ? progressTitle(progress) : tight ? label : undefined}
+            aria-description={view === 'data' && progress ? progressTitle(progress) : tight ? label : undefined}
             style={{
               padding: narrow || compactNav ? '4px 8px' : '5px 12px',
               fontSize: narrow ? textSize.secondary : textSize.body,
@@ -1247,7 +1249,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       {needsAttention ? (
         <button type="button" className="ds-status-strip" aria-haspopup="dialog"
           onClick={e => showSettings('运行与诊断', e.currentTarget)}
-          title={statusError ?? startupError ?? runtime?.problem?.message ?? '运行与诊断'}>
+          aria-description={statusError ?? startupError ?? runtime?.problem?.message ?? '运行与诊断'}>
           运行未就绪 · 查看
         </button>
       ) : null}
@@ -1255,7 +1257,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         <>
           <button type="button" ref={searchTrigger} className="ds-search-trigger"
             aria-label="查找已导入证券" aria-expanded={searchPaneOpen} aria-haspopup="dialog"
-            title="查找已导入证券"
+            aria-description="查找已导入证券"
             onClick={() => (searchPaneOpen ? closeSearchPane(true) : openSearchPane())}>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.5 4.5"/>
@@ -1270,7 +1272,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         </>
       ) : searchForm}
       <button type="button" className="ds-refresh" aria-label="刷新"
-        title="刷新当前页，保留浏览位置、筛选和正在编辑的内容"
+        aria-description="刷新当前页，保留浏览位置、筛选和正在编辑的内容"
         onClick={refreshFacts}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
           strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1279,7 +1281,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       </button>
       {showFullscreen ? (
         <button type="button" className="ds-fullscreen" aria-label={fullscreen ? '退出工作台全屏' : '工作台全屏'}
-          title={fullscreen ? '退出工作台全屏' : '工作台全屏'} aria-pressed={fullscreen} onClick={() => void toggleFullscreen()}>
+          aria-description={fullscreen ? '退出工作台全屏' : '工作台全屏'} aria-pressed={fullscreen} onClick={() => void toggleFullscreen()}>
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
             <path d={fullscreen ? 'M4 13h7v7m0-7-7 7m16-9h-7V4m0 7 7-7' : 'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7'} />
           </svg>
@@ -1287,7 +1289,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       ) : null}
       {surface === 'main' && props.onStartAnalysis !== undefined && (
         <button type="button" className="ds-new-analysis" aria-label="新建分析会话"
-          title={analysisBusy ? '正在新建…' : '新建分析会话'} disabled={analysisBusy}
+          aria-description={analysisBusy ? '正在新建…' : '新建分析会话'} disabled={analysisBusy}
           onClick={() => void onStartAnalysis()}>
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1297,7 +1299,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       )}
       <button type="button" ref={settingsButton} className="ds-settings-trigger" aria-haspopup="dialog"
         aria-label={versionGap === null ? '插件设置' : '插件设置（运行版本与本端准备的不同）'}
-        title="插件设置" onClick={e => showSettings('常规', e.currentTarget)}>
+        aria-description="插件设置" onClick={e => showSettings('常规', e.currentTarget)}>
         <GearIcon size={18} />
         {versionGap !== null && <span className="ds-settings-badge" aria-hidden="true" />}
       </button>
@@ -1452,7 +1454,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
                   <button
                     type="button"
                     disabled={busy}
-                    title="只按状态报告的实际实例 ID 与 PID 终止；身份不一致时服务端会拒绝"
+                    aria-description="只按状态报告的实际实例 ID 与 PID 终止；身份不一致时服务端会拒绝"
                     onClick={() => void onRecoverCore()}
                   >
                     终止无响应的 Core
@@ -1532,7 +1534,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               <div style={cardHeader}>
                 <h3 className="ds-diag-heading">协作与记录</h3>
                 <button type="button" aria-haspopup="dialog"
-                  title="查看已关联会话、在途写入与待裁决冲突"
+                  aria-description="查看已关联会话、在途写入与待裁决冲突"
                   onClick={() => {
                     setSettingsPage(null)
                     setCollabOpen(true)
