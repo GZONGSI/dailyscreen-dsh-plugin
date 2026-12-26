@@ -6,6 +6,7 @@ import math
 import re
 from statistics import median
 
+from .. import policies
 from ..statistics.store import current_groups
 from ..timekit import BEIJING, utc_stamp
 from . import board_statistics, builtin, daily, history, indicators, parameters, rule_library
@@ -228,8 +229,7 @@ def evaluate(d, fields, bars, series, facts, base):
 def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
     versions, config = parameters.get(conn)
     base = d["base"]
-    default_days = history.policy(conn)["importDays"] or (config[base]["importDays"] if base else parameters.IMPORT_DAYS)
-    limit = (previous or {}).get("importDays", default_days)
+    limit = policies.import_days(conn, target.isoformat(), previous)
     # 旧档案可能只有锁定数值，不能用今天的版本号标记历史条件。
     base_version = versions.get(base)
     params = None
@@ -343,7 +343,7 @@ def prepare(conn, spec):
 
 def signature(conn, now, spec, rows, allowed):
     return digest([history.signature(conn, parameters.latest(conn, now)), list(rows.values()),
-                   history.policy(conn)["importDays"] if not spec.get("version") else None,
+                   history.policy(conn)["importDays"],
                    {k: v for k, v in spec.items() if k != "snapshot"}, allowed])
 
 
@@ -417,7 +417,7 @@ def plan(core, conn, item, sid):
     if previous and d == previous["definition"] and enabled == previous["enabled"]:
         raise invalid("规则内容与启停状态均未改变")
     row = rule_row(d, rows, enabled, existing=bool(previous))
-    row.update(importDays=summary["importDays"], baseParams=summary["parameters"] or {}, baseVersion=summary["baseVersion"])
+    row.update(baseParams=summary["parameters"] or {}, baseVersion=summary["baseVersion"])
     batch = [*[[k, v, r] for (k, v), r in pending.items()], [d["id"], version+1, row]]
     effect = dict(**summary, enabled=enabled, version=version+1, definition=d)
     return dict(item=item, before=dict(snapshot=snapshot), important=True, key=["custom", d["id"]],
@@ -455,7 +455,8 @@ def comparison_report(result, d, snapshot, stamp):
     lines = [
         "# " + text(d["name"]) + " · 规则比较", "",
         f"生成于 {stamp}，判定日 {result['targetDate']}，规则原版 {result['version'] or '新建'}。",
-        f"近 {result['importDays']} 个交易日导入及当时观察组，"
+        ("导入股票长期跟踪，" if result["importDays"] == policies.UNLIMITED else f"导入股票跟踪 {result['importDays']} 个交易日，")
+        + "按判定日监控范围，"
         + ("取本次引用交集，" if result["restricted"] else "") + f"共 {counts['total']} 只。",
         f"原条件 {text(result['before'])}。试验条件 {text(result['after'])}。",
         "内置参数版本 " + str(result["baseVersion"] or "无") + " · " + text(result["parameters"] or "无"),

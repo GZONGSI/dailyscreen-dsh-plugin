@@ -222,8 +222,8 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
           </div>
           <p>主工作台与会话右栏分别记忆，下次打开生效。历史日期和临时搜索不恢复。K 线样式在证券详情中设置。</p>
         </>}
-        {['AI 协作','行情数据','统计监控','数据管理'].includes(page) && <SharedSettings category={page} diagnose={diagnose}/>}
         {!localError && page === '统计监控' && <MonitorDisplay side={surface} save={save}/>}
+        {['AI 协作','行情数据','统计监控','数据管理'].includes(page) && <SharedSettings category={page} diagnose={diagnose}/>}
         {page === '数据管理' && <Directory />}
         {page === '运行与诊断' && children}
         {!localError && resetTarget && <footer>

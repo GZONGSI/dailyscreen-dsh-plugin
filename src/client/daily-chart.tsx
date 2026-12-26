@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { SecurityDetailOverlay } from './security-detail.tsx'
-import { boardModel, keys, kindLabel, origins, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
+import { importWindow, boardModel, keys, kindLabel, origins, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
 
 export function Signal({ rule, stock }: { rule: Rule; stock: Stock }) {
   return (
@@ -193,7 +193,7 @@ export function RuleDetail({
           <small>
             当日 {states[s.scope.classification ?? 'unknown']} · 观察组{' '}
             {s.scope.groupIds?.map((id) => board.groups[id] ?? id).join('、') || (s.scope.groupIds ? '无' : '未知')} ·
-            最近导入 {s.scope.lastImport ?? '无'} · 跟踪 {board.meta?.coverage.importDays} 日
+            最近导入 {s.scope.lastImport ?? '无'}{board.meta && ' · 导入股票跟踪期限 ' + importWindow(board.meta.coverage.importDays)}
           </small>
         </details>
       </section>

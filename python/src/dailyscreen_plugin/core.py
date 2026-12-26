@@ -477,7 +477,6 @@ class Core:
                 return dict(defaultMode=business.get_mode(conn, "*"), fetchOnImport=self._import_enabled(conn),
                             monitoring=daily_history.policy(conn),
                             policies={k: policies.get(conn, k) for k in policies.DEFAULTS},
-                            scopeFrom=policies.effective(self._clock()),
                             careStatus=policies.read(conn, "careStatus"),
                             scheduled=self.market.auto_enabled, window=policies.window(policies.get(conn, 'quotes')), source=self.market.sources.label)
         if kind == "business.history":
@@ -1217,10 +1216,8 @@ class Core:
             raise business.invalid("仅本人可修改插件设置")
         key, value = payload.get("key"), payload.get("value")
         with self.storage.transaction() as conn:
-            if isinstance(key, str) and key in policies.DEFAULTS:
+            if isinstance(key, str) and (key in policies.DEFAULTS or key == "monitoring"):
                 policies.update(conn, key, value, payload.get("expected"), request.now)
-            elif key == "monitoring":
-                daily_history.update_policy(conn, value, payload.get("expected"))
             elif key == "defaultMode" and value in business.MODES:
                 conn.execute("INSERT OR REPLACE INTO business_modes VALUES('*',?)", (value,))
             elif key in ("fetchOnImport", "inheritImport") and isinstance(value, bool):

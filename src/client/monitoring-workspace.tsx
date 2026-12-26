@@ -81,7 +81,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     const next = readMonitor(surface)
     setOptions(prev => {
       const value = remember('display') ? next :
-        {...prev, order:next.order, customOrder:next.customOrder, hidden:next.hidden}
+        {...prev, limit:next.limit, order:next.order, customOrder:next.customOrder, hidden:next.hidden}
       return JSON.stringify(prev) === JSON.stringify(value) ? prev : value
     })
   }), [surface])

@@ -25,7 +25,7 @@ class CustomBoardsTest(MonitoringTestBase):
     def read(self, op, **kwargs):
         return self.core.read(op, dict(ruleKey=self.key, **kwargs))
 
-    def test_monitoring_preferences_guard_scheduling_and_new_rule_scope(self):
+    def test_monitoring_preferences_guard_scheduling_and_shared_scope(self):
         import uuid
         def save(value, expected):
             return self.core.execute(str(uuid.uuid4()), {"kind": "human", "id": "business-owner"},
@@ -43,7 +43,7 @@ class CustomBoardsTest(MonitoringTestBase):
         self.addCleanup(conn.close)
         spec = dict(definition=self.core.read(creation.READ)["examples"][0])
         trial = self.core.read(creation.READ, dict(rule=spec))
-        paused = dict(auto=False, backfill=False, importDays=10)
+        paused = dict(auto=False, backfill=False, importDays=120)
         save(paused, defaults)
         with self.assertRaises(DomainError):
             save(defaults, defaults)
@@ -64,8 +64,24 @@ class CustomBoardsTest(MonitoringTestBase):
         history.process(service, conn)
         self.assertEqual(self.core.read(p.CATALOG, dict(ruleKey="volumeMove"))["job"]["done"], 2)
         self.assertEqual(self.read(p.CATALOG)["job"]["state"], "paused")
-        rules = {r["definition"]["id"]: r["importDays"] for r in self.core.read(creation.READ)["rules"]}
-        self.assertEqual(rules, {self.key: 60, "smooth": 10})
+        rules = self.core.read(creation.READ)["rules"]
+        self.assertEqual({r["definition"]["id"] for r in rules}, {self.key, "smooth"})
+        self.assertTrue(all("importDays" not in r for r in rules))
+
+    def test_existing_custom_board_uses_shared_period_in_creation_trial_and_publication(self):
+        self.clock.value = beijing("2026-11-12T18:00:00+08:00")
+        current = self.core.read("settings.get")["policies"]["tracking"]
+        self.core.execute("shared-period", {"kind":"human", "id":"business-owner"},
+                          dict(name="settings.update", input=dict(key="tracking", expected=current,
+                               value=dict(current, importDays=-1))))
+        self.clock.value = beijing("2026-11-13T18:00:00+08:00")
+        rule = dict(definition=self.d, version=1)
+        self.assertEqual(self.core.read(creation.READ, dict(rule=rule))["importDays"], -1)
+        self.assertEqual(self.read(p.TRIAL)["days"][0]["coverage"]["importDays"], -1)
+        self.assertNotIn("importDays", self.read(p.CATALOG)["fields"])
+        self.command(daily.RUN, dict(targetDate=TARGET))
+        self.assertEqual(self.read(boards.BOARD)["meta"]["coverage"]["importDays"], -1)
+        self.assertEqual(self.read(p.CATALOG)["version"], 1)
 
     def test_builtin_change_does_not_rebase_saved_rule(self):
         self.observe("000001.SZ")
@@ -191,7 +207,7 @@ class CustomBoardsTest(MonitoringTestBase):
         self.observe("000001.SZ")
         self.command(daily.RUN, dict(targetDate=TARGET))
         first = self.read(boards.BOARD)["meta"]["evaluationId"]
-        change = {self.key: dict(importDays=3, limit1=90)}
+        change = {self.key: dict(limit1=90)}
         trial = self.read(p.TRIAL, variants=[change])
         self.assertEqual(trial["days"][0]["variants"][1][self.key]["removed"], ["000001.SZ"])
         args = dict(ruleKey=self.key, expectedVersion=1, changes=change)

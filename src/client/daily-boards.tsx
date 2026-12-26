@@ -21,7 +21,7 @@ import {
   type Rule,
   type Stock,
 } from './daily-model.ts'
-import { boardChoices, customGroup, monitorChoice, type MonitorPreferences } from './monitor-preferences.ts'
+import { boardChoices, monitorChoice, type MonitorPreferences } from './monitor-preferences.ts'
 import { preferenceKey, remember, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
 
@@ -145,6 +145,11 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const { columns, defaultSort, indicators, metric } = model
   const custom = !keys.includes(key)
   const boardName = custom ? customs?.[key]?.name ?? key : rules[key]
+  const tabName = (id:string) => {
+    const entry = customs?.[id]
+    return entry ? entry.name + (entry.enabled ? '' : '（停用）') : rules[id]
+  }
+  const inMore = choices.more.includes(key)
   const prefKey = custom ? key + ':' + board?.meta?.version : key
   const pref = prefs[prefKey] ?? preferences(savedOrder(prefKey, surface, defaultSort), initialLayout(key, surface))
   const { filters, selected } = pref
@@ -392,26 +397,11 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   )
   return (
     <div className="db-root" ref={root} data-active={props.active}>
-      <div className="db-tabs" style={{'--db-count': choices.tabs.length} as React.CSSProperties}>
-        {choices.tabs.map(k => k === customGroup ? (
-          <label key={k} className="db-custom" data-active={custom}>
-            <strong>自定义</strong>
-            <select aria-label="自定义榜单" title={custom ? boardName : undefined} value={custom ? key : ''} onChange={e => {
-              setLoading(true)
-              setKey(e.target.value)
-            }}>
-              <option value="" disabled>选择规则</option>
-              {choices.customs.map(id => {
-                const r = customs![id]!
-                return <option key={id} value={id}>{r.name} · v{r.version}{r.enabled ? '' : ' · 停用'}</option>
-              })}
-            </select>
-            {custom && <span className="db-counts">{signalLabel} {count?.changed ?? '—'} · 全部符合 {count?.matched ?? '—'}</span>}
-          </label>
-        ) : (
+      <div className="db-tabs" data-count={choices.tabs.length} style={{'--db-count': choices.tabs.length} as React.CSSProperties}>
+        {choices.tabs.map(k => (
           <button
             key={k}
-            title={signalHints[k]}
+            title={customs?.[k] ? tabName(k) + ' · v' + customs[k]!.version : signalHints[k]}
             aria-pressed={key === k}
             onClick={() => {
               if (k !== key) {
@@ -420,7 +410,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               }
             }}
           >
-            <strong>{rules[k]}</strong>
+            <strong>{tabName(k)}</strong>
             <span className="db-counts">
               <span>{signalLabel} <b>{board?.counts[k]?.changed ?? '—'}</b></span>
               <span title={allMatchesHint}>全部符合 {board?.counts[k]?.matched ?? '—'}</span>
@@ -429,6 +419,17 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         ))}
       </div>
       <div className={'db-tools db-bar' + (more ? ' db-expanded' : '')}>
+        {choices.more.length>0 && (
+          <select className="db-board-picker" aria-label="更多榜单"
+            data-active={inMore} value={inMore ? key : ''}
+            title={inMore ? boardName : '更多榜单'}
+            onChange={e=>{ setLoading(true); setKey(e.target.value) }}>
+            <option value="" disabled>更多榜单（{choices.more.length}）</option>
+            {choices.more.map(id=><option key={id} value={id}>
+              {tabName(id)}{customs?.[id] && ' · v'+customs[id]!.version}
+            </option>)}
+          </select>
+        )}
         <div className="db-segment">
           {views.map(({ label, hint }, i) => (
             <button key={i} title={hint} aria-pressed={view === i} onClick={() => setView(i)}>

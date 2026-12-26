@@ -47,21 +47,16 @@
     grid-template-columns: repeat(var(--db-count, 3), minmax(0, 1fr));
     gap: 8px;
   }
-  & .db-custom {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-    padding: 8px;
-    border: 1px solid var(--ds-border);
-    border-radius: var(--round);
+  & select.db-board-picker {
+    width: 9em;
+    max-width: 100%;
   }
-  & .db-custom select {
-    min-width: 0;
-    flex: 1 1 96px;
-  }
-  & .db-custom[data-active=true] {
+  & select.db-board-picker[data-active=true] {
+    width: auto;
+    max-width: min(100%, 18em);
+    color: var(--ds-accent);
     border-color: var(--ds-accent);
+    background: var(--ds-selected);
   }
   & .db-tabs button {
     display: flex;
@@ -73,6 +68,11 @@
     text-align: left;
   }
   & .db-tabs strong {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     font-size: var(--ds-size-body);
   }
   & .db-counts {
@@ -688,7 +688,7 @@
 }
 @container daily (max-width:570px) {
   .dailyscreen-workbench .db-root {
-    & .db-tabs:has(.db-custom) {
+    & .db-tabs[data-count="4"] {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     & .db-tabs {
@@ -697,7 +697,8 @@
     & .db-tabs button {
       padding: 8px 4px;
       display: grid;
-      justify-content: center;
+      grid-template-columns: minmax(0, 1fr);
+      justify-items: center;
       text-align: center;
       font-size: var(--ds-size-caption);
     }

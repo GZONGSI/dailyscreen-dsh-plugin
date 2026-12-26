@@ -81,15 +81,15 @@ class ParameterTest(MonitoringTestBase):
         original = published()
         steady = dict(ruleKey="steadyRise")
         move = dict(ruleKey="volumeMove")
-        self.command(p.APPLY, dict(**steady, expectedVersion=1, changes=dict(steadyRise=dict(importDays=15))))
+        self.command(p.APPLY, dict(**steady, expectedVersion=1, changes=dict(steadyRise=dict(days=16))))
         self.assertEqual(published()["volumeMove"], original["volumeMove"])
-        self.assertEqual(published()["steadyRise"]["coverage"]["importDays"], 15)
+        self.assertEqual(published()["steadyRise"]["coverage"]["importDays"], 60)
         self.assertEqual(self.core.read(p.CATALOG, move)["version"], 1)
         with self.assertRaises(CoreError):
             self.core.read(p.TRIAL, dict(**move, version=2))
         with self.assertRaises(CoreError):
-            self.command(p.APPLY, dict(**steady, expectedVersion=2, changes=dict(volumeMove=dict(importDays=20))))
-        payload = dict(changes=dict(volumeMove=dict(importDays=20), steadyRise=dict(days=15)),
+            self.command(p.APPLY, dict(**steady, expectedVersion=2, changes=dict(volumeMove=dict(baseDays=20))))
+        payload = dict(changes=dict(volumeMove=dict(baseDays=20), steadyRise=dict(days=15)),
                        expectedVersions=dict(volumeMove=1, steadyRise=2))
         saved = self.command(p.APPLY, payload)
         self.assertEqual(saved["versions"], {"volumeMove": 2, "steadyRise": 3})
@@ -103,13 +103,11 @@ class ParameterTest(MonitoringTestBase):
         self.assertEqual(published()["steadyRise"]["coverage"]["importDays"], 60)
         self.assertEqual(self.core.read(p.CATALOG, move)["version"], 2)
         self.assertEqual(list(self.core.read(p.CATALOG, steady)["config"]), ["steadyRise"])
-        self.assertEqual(self.core.read(p.TRIAL, dict(**steady, version=2))["configs"][0]["steadyRise"]["importDays"], 15)
+        self.assertEqual(self.core.read(p.TRIAL, dict(**steady, version=2))["configs"][0]["steadyRise"]["days"], 16)
 
     def test_legacy_config_and_pause_resume_only_one_board(self):
         import json
         config = p.defaults()
-        for values in config.values():
-            values.pop("importDays")
         config["common"] = dict(importDays=42)
         with self.core.storage.transaction() as conn:
             conn.execute("INSERT INTO daily_versions VALUES(2,?,?,?,?,'workbench','')",
@@ -130,7 +128,7 @@ class ParameterTest(MonitoringTestBase):
         other = self.core.read(p.CATALOG, dict(ruleKey="steadyRise"))
         self.assertEqual(other["job"]["state"], "paused")
         self.assertEqual(other["version"], 2)
-        self.assertEqual(other["config"]["steadyRise"]["importDays"], 42)
+        self.assertNotIn("importDays", other["config"]["steadyRise"])
 
     def test_suspension_signature_tracks_evidence_not_snapshot_ids(self):
         from datetime import date
@@ -180,7 +178,7 @@ class ParameterTest(MonitoringTestBase):
         args = dict(targetDate=TARGET, ruleKey="steadyRise", version=1)
         with patch.object(daily, "calculate", side_effect=calculate) as calls:
             self.command(daily.RUN, dict(targetDate=TARGET))
-            self.command(p.APPLY, dict(expectedVersion=1, changes=dict(steadyRise=dict(importDays=40))))
+            self.command(p.APPLY, dict(expectedVersion=1, changes=dict(steadyRise=dict(days=40))))
             self.core.read(p.TRIAL, args)
             self.core.read(boards.BOARD, args)
             self.core.read(boards.STATISTICS, dict(args, period=2))
@@ -199,7 +197,7 @@ class ParameterTest(MonitoringTestBase):
             worker.execute("ROLLBACK")
             return compute(*args)
 
-        payload = dict(expectedVersion=1, changes=dict(steadyRise=dict(importDays=40)))
+        payload = dict(expectedVersion=1, changes=dict(steadyRise=dict(days=40)))
         with patch.object(daily, "compute_config", concurrent_write):
             with patch.object(history, "signature", side_effect=["before", "after"]):
                 with self.assertRaisesRegex(CoreError, "计算期间"):
@@ -388,18 +386,18 @@ class ConversationTest(test_business_plans.CollaborationTestBase):
         self.start()
         self.send("mode", mode="smart")
         self.start()
-        plan = self.plan([dict(action="parameters", changes=dict(steadyRise=dict(importDays=42)))], intent="choose")
-        self.command(p.APPLY, dict(expectedVersion=1, changes=dict(volumeMove=dict(importDays=10))))
+        plan = self.plan([dict(action="parameters", changes=dict(steadyRise=dict(days=42)))], intent="choose")
+        self.command(p.APPLY, dict(expectedVersion=1, changes=dict(volumeMove=dict(baseDays=12))))
         self.finish(plan)
         current = self.core.read(p.CATALOG)
         self.assertEqual(current["versions"], dict(volumeMove=2, steadyRise=2, drawdownRepair=1))
-        self.assertEqual(current["config"]["volumeMove"]["importDays"], 10)
-        self.assertEqual(current["config"]["steadyRise"]["importDays"], 42)
+        self.assertEqual(current["config"]["volumeMove"]["baseDays"], 12)
+        self.assertEqual(current["config"]["steadyRise"]["days"], 42)
 
     def test_authorization_and_stale_approval(self):
         self.start()
         item = dict(
-            action="parameters", changes=dict(steadyRise=dict(residualPct=1.5), volumeMove=dict(importDays=50))
+            action="parameters", changes=dict(steadyRise=dict(residualPct=1.5), volumeMove=dict(baseDays=50))
         )
         self.send("mode", mode="read")
         self.start()
@@ -417,7 +415,7 @@ class ConversationTest(test_business_plans.CollaborationTestBase):
             plan = self.send(
                 "plan",
                 items=[item],
-                source="稳步上升波动上限改为 1.5%，量价异动跟踪期限 50 日" if mode == "smart" else "稳步上升波动上限改为 1.8%",
+                source="稳步上升波动上限改为 1.5%，量价异动基准均量窗口 50 日" if mode == "smart" else "稳步上升波动上限改为 1.8%",
                 intent="specified",
             )
             self.assertEqual(plan["status"], "running")
@@ -426,9 +424,9 @@ class ConversationTest(test_business_plans.CollaborationTestBase):
             item = dict(action="parameters", changes=dict(steadyRise=dict(residualPct=1.8)))
         self.start()
         plan = self.plan(
-            [dict(action="parameters", changes=dict(steadyRise=dict(importDays=45)))], intent="choose"
+            [dict(action="parameters", changes=dict(steadyRise=dict(days=45)))], intent="choose"
         )
         self.command(p.APPLY, dict(ruleKey="steadyRise", expectedVersion=3, restore="default"))
         self.send("allow", planId=plan["id"])
         self.assertEqual(self.send("begin", planId=plan["id"], index=0)["status"], "failed")
-        self.assertEqual(self.core.read(p.CATALOG)["config"]["steadyRise"]["importDays"], 60)
+        self.assertEqual(self.core.read(p.CATALOG)["config"]["steadyRise"]["days"], 20)

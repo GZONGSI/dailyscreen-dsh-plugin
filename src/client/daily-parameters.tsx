@@ -169,11 +169,11 @@ export function DailyParameters({ ruleKey, name = rules[ruleKey], factsToken, on
           })}>{['paused','failed'].includes(job.state) ? '继续补算' : '暂停补算'}</button>
           <button type="button" onClick={() => void run(() => refresh(true))}>刷新进度</button></div>
         {Object.entries(catalog.rules).map(([key, rule]) => <section key={key} style={{ borderTop: '1px solid GrayText', paddingTop: 8 }}>
-          <strong>{rule.name}</strong> · 跟踪期限按交易日计算，范围按判定日的监控设置确定。　{typeof draft[key]?.enabled === 'boolean' &&
+          <strong>{rule.name}</strong>　{typeof draft[key]?.enabled === 'boolean' &&
           <label><input type="checkbox" checked={Boolean(draft[key].enabled)} onChange={e => edit(key, 'enabled', e.target.checked)} />启用</label>}
           <div style={row}>{Object.entries(draft[key] ?? {}).map(([name,v]) => {
             const field = catalog.fields[name]
-            if (!field || typeof v === 'boolean') return null
+            if (!field || name === 'importDays' || typeof v === 'boolean') return null
             return <label key={name}>{field.label} <input style={{ width: 74 }} type="number" min={field.min} max={field.max ?? undefined}
               step={field.integer ? 1 : 'any'} value={Number.isNaN(v) ? '' : v} onChange={e => edit(key, name, e.target.valueAsNumber)} /> {field.unit}</label>
           })}</div><p style={{ opacity: .8 }}>{rule.formula}</p></section>)}

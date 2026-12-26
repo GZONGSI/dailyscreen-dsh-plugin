@@ -5,6 +5,7 @@ from datetime import date
 import json
 from time import monotonic
 
+from .. import policies
 from . import daily, parameters
 from .admission import digest, identity, names, normalize, verify
 from .formula import CATALOG, TREND, Series, compile_formula
@@ -66,8 +67,7 @@ def version_row(d, rows, deadline, *, previous=None):
     if "measures" in d:
         from .creation import rule_row
         return dict(rule_row(d, rows, previous["enabled"], existing=True),
-                    baseParams=previous.get("baseParams", {}), baseVersion=previous.get("baseVersion"),
-                    importDays=previous.get("importDays", parameters.IMPORT_DAYS))
+                    baseParams=previous.get("baseParams", {}), baseVersion=previous.get("baseVersion"))
     report = verify(d, rows, deadline, existing=bool(previous))
     result = dict(kind="indicator", definition=d, status="active", report=report)
     if previous:
@@ -262,15 +262,16 @@ def compare_rules(conn, now, target, rows, batch, impact):
         if "measures" not in item["after"]:
             continue
         prior = rows[key, v-1]
-        limit = prior.get("importDays", parameters.IMPORT_DAYS)
         if not target:
             item.update(oldTrial="暂无正式行情", trial="暂无正式行情")
             continue
-        if limit not in pools:
+        limit = policies.import_days(conn, target, prior)
+        period = limit, prior.get("importDays", policies.DEFAULT_IMPORT_DAYS)
+        if period not in pools:
             day = date.fromisoformat(target)
             _, inputs = daily.snapshot(conn, day, now, limit)
-            pools[limit] = inputs, daily.business_snapshots(conn, day, now, limit, inputs)
-        inputs, snapshots = pools[limit]
+            pools[period] = inputs, daily.business_snapshots(conn, day, now, prior, inputs)
+        inputs, snapshots = pools[period]
         pending = batch[key, v]
         for name, number, row in (("oldTrial", v-1, prior), ("trial", v, pending)):
             params = {key: custom.values(row)}

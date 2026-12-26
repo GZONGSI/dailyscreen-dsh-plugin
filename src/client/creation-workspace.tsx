@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { importWindow } from './daily-model.ts'
 import { DailyParameters } from './daily-parameters.tsx'
 import { dailyRules } from './api.ts'
 import { prefillDeliveryDraft, readSessionTargetsFromClient } from './collaboration.tsx'
@@ -16,8 +17,8 @@ type Rule = { definition: Definition; indicator?: Field; version?: number; date?
 type Draft = { rule: Rule; snapshot: string; securityIds: string[] | null }
 type Core = { id:string; name:string; version:number|null; conditions:string
   parameters: {label:string; value:number; unit:string}[] }
-type Builtin = Core & { enabled:boolean; importDays:number; indicators:string[]; signal:string }
-type Saved = Rule & { version:number; enabled:boolean; explanation:string; importDays:number
+type Builtin = Core & { enabled:boolean; indicators:string[]; signal:string }
+type Saved = Rule & { version:number; enabled:boolean; explanation:string
   core?:Core; indicators:string[]; builtinIds:string[] }
 type Library = { mode: string; draft?: Draft; examples: Definition[]; rules: Saved[]; latest?: string
   builtins:Builtin[]; builtinIndicators:Record<string,{name:string; unit:string; formula:string; meaning:string}>
@@ -94,7 +95,7 @@ function Results({ data, column, pick, selected, group, filter, open }: {
     <div className="cr-counts">{Object.entries(groups).map(([key, name]) =>
       <button type="button" key={key} aria-pressed={group===key} onClick={() => {filter(key); setPage(0)}}>
         {name}<b>{data.counts[key]}</b></button>)}</div>
-    <small>近 {data.importDays} 个交易日导入及当时观察组。缺口单列，未归入排除或新增。{data.coverage.scopeWarning}</small>
+    <small>导入股票跟踪期限 {importWindow(data.importDays)}。缺口单列，未归入排除或新增。{data.coverage.scopeWarning}</small>
     <div className="cr-line"><strong>{data.fields[column]?.name}分布 {data.fields[column] && '· '+unit(data.fields[column]!.unit)}</strong><small>{groups[group]} · {rows.length} 只</small></div>
     <Distribution items={rows} column={column} />
     <div className="cr-forward">
@@ -178,7 +179,7 @@ function RuleLibrary({catalog,derive,manage,readOnly,factsToken,refresh}:{
     </div>
     <div className="cr-rules">{catalog.builtins.map(b=>
       <article key={b.id} data-rule={b.id}>
-        <div className="cr-line"><strong>{b.name} · v{b.version}</strong><small>{b.enabled?'已启用':'已停用'} · 跟踪 {b.importDays} 日</small></div>
+        <div className="cr-line"><strong>{b.name} · v{b.version}</strong><small>{b.enabled?'已启用':'已停用'}</small></div>
         <p>{b.conditions}</p>
         <small>信号 · {b.signal}</small>
         <details><summary>使用指标与参数</summary>
@@ -193,7 +194,7 @@ function RuleLibrary({catalog,derive,manage,readOnly,factsToken,refresh}:{
     {!catalog.rules.length && <small>从上方任一规则派生，或在创造工作台保存试验。</small>}
     {catalog.rules.map(r=><article className="cr-base" key={r.definition.id} data-custom={r.definition.id}>
       <div className="cr-line"><strong>{r.definition.name} · v{r.version}</strong>
-        <small>{r.enabled?'已启用':'已停用'} · 跟踪 {r.importDays} 日</small></div>
+        <small>{r.enabled?'已启用':'已停用'}</small></div>
       <p>{r.explanation}</p>
       <small>指标 · {r.indicators.join('、')}</small>
       {r.core && <details><summary>保存时的内置条件</summary><CoreSummary core={r.core}/></details>}
@@ -471,7 +472,7 @@ function Workspace(props: {sessionId?: string; factsToken?: number; busy?: boole
           <strong>{operations[op]} · {d.name} v{(rule.version??0)+1}</strong>
           <p>{trial.before} → {trial.after}</p>
           {trial.core && <CoreSummary core={trial.core}/>}
-          <p>近 {trial.importDays} 个交易日导入及观察组 · {trial.targetDate} · 符合 {trial.counts.before} → {trial.counts.after}，新增 {trial.counts.added}，排除 {trial.counts.removed}，缺口 {trial.counts.gap}</p>
+          <p>导入股票跟踪期限 {importWindow(trial.importDays)} · {trial.targetDate} · 符合 {trial.counts.before} → {trial.counts.after}，新增 {trial.counts.added}，排除 {trial.counts.removed}，缺口 {trial.counts.gap}</p>
           <p>显示列 {d.display.columns.map(i=>caption(trial.fields[i]!, d.measures[i])).join('、')}</p>
           <p>{d.display.type} · {trial.fields[d.display.sort]?.name} {d.display.direction==='asc'?'升序':'降序'} · {d.display.chart} 日收盘</p>
           {trial.wasEnabled && op==='save' && <p>保存后将停用当前规则。</p>}

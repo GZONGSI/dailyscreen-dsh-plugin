@@ -66,7 +66,7 @@ def core(key, version, values):
 def catalog(conn, rows, metrics):
     versions, config = p.get(conn)
     builtins = [dict(**core(k, versions[k], config[k]), enabled=config[k]["enabled"],
-                     importDays=config[k]["importDays"], indicators=MEASURES[k], signal=SIGNALS[k])
+                     indicators=MEASURES[k], signal=SIGNALS[k])
                 for k in p.RULES]
     profiles = {k: dict(name=name, unit=unit, formula=formula, meaning=meaning)
                 for k, (name, unit, formula, meaning) in SPECIAL.items()}
@@ -88,6 +88,6 @@ def catalog(conn, rows, metrics):
                 _, ref, v, _, _ = m["ref"]
                 names.append(rows[ref, v]["definition"]["name"] + f" v{v}")
         rules.append(dict(definition=d, version=version, enabled=row["enabled"], verifiedAt=row["verifiedAt"],
-                          explanation=row["report"]["conditions"], core=locked, importDays=config[key]["importDays"],
+                          explanation=row["report"]["conditions"], core=locked,
                           indicators=names, builtinIds=list(dict.fromkeys(used))))
     return dict(rules=rules, builtins=builtins, builtinIndicators=profiles)

@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { dailyRules, type PolicyName, type PolicyValues, type SettingsChange, type PluginSettings } from './api.ts'
-import { rules } from './daily-model.ts'
+import { importWindow, rules } from './daily-model.ts'
 import { boardChoices, customGroup, readMonitor, saveMonitor, type MonitorPreferences } from './monitor-preferences.ts'
 import type { PreferenceSurface } from './preferences.ts'
 import { messageOf } from './error.ts'
@@ -16,7 +16,7 @@ export function MonitorDisplay({side,save}:{side:PreferenceSurface; save:(action
       .catch(e=>{if(!stop)setError(messageOf(e))})
     return ()=>{stop=true}
   },[])
-  const pref=readMonitor(surface)
+  const pref=readMonitor(surface,true)
   const choices=boardChoices(pref,Object.keys(catalog?.rules??{}).filter(id=>!Object.hasOwn(rules,id)))
   const label=(id:string)=>id===customGroup?'自定义榜单':catalog?.rules[id]?.name??rules[id]??id
   function change(patch:Partial<MonitorPreferences>) {
@@ -30,24 +30,38 @@ export function MonitorDisplay({side,save}:{side:PreferenceSurface; save:(action
     }
     return ids.map((id,i)=>{
       const hidden=pref.hidden.includes(id)
-      return <div key={id} className="ds-setting-info ds-monitor-order">
-        <label><input type="checkbox" aria-label={'显示'+label(id)} checked={!hidden} onChange={()=>
-          change({hidden:hidden?pref.hidden.filter(k=>k!==id):[...pref.hidden,id]})}/>{label(id)}
-          {catalog?.config[id]?.enabled===false && '（已停用）'}</label>
-        <div><button type="button" aria-label={'上移'+label(id)} disabled={!i} onClick={()=>move(i,-1)}>↑</button>
-          <button type="button" aria-label={'下移'+label(id)} disabled={i===ids.length-1} onClick={()=>move(i,1)}>↓</button></div>
-      </div>
+      const group=id===customGroup
+      return <React.Fragment key={id}>
+        <div className="ds-setting-info ds-monitor-order" data-child={field==='customOrder'}>
+          <label>
+            <input type="checkbox" aria-label={'显示'+label(id)} checked={!hidden} onChange={()=>
+              change({hidden:hidden?pref.hidden.filter(k=>k!==id):[...pref.hidden,id]})}/>
+            <span>{label(id)}{catalog?.config[id]?.enabled===false && '（已停用）'}</span>
+          </label>
+          {choices.more.includes(id) && <small>更多榜单</small>}
+          <div>
+            <button type="button" aria-label={'上移'+label(id)} disabled={!catalog || !i} onClick={()=>move(i,-1)}>↑</button>
+            <button type="button" aria-label={'下移'+label(id)} disabled={!catalog || i===ids.length-1} onClick={()=>move(i,1)}>↓</button>
+          </div>
+        </div>
+        {group && ordering(choices.customOrder,'customOrder')}
+      </React.Fragment>
     })
   }
+  const order=choices.customOrder.length ? choices.order : choices.order.filter(id=>id!==customGroup)
   return <>
-    <h3>本端显示</h3>
-    <div className="ds-settings-group">
-      <details><summary>管理榜单 · {surface === 'main' ? '主工作台' : '会话右栏'} （显示 {choices.visible.length} 个）</summary>
-        <p>隐藏只改变显示，评估和统计照常进行。在规则库管理启停。</p>
-        {ordering(choices.order,'order')}
-        {!!choices.customOrder.length && <><small>自定义组内顺序</small>{ordering(choices.customOrder,'customOrder')}</>}
-        {!choices.visible.length && <p>全部已隐藏。勾选榜单后即可查看。</p>}
-      </details>
+    <h3>管理榜单 · {surface === 'main' ? '主工作台' : '会话右栏'}</h3>
+    <div className="ds-settings-group ds-board-manager">
+      <label>
+        <span>最多显示<small>按顺序展示已勾选的榜单，其余可在「更多榜单」中切换。</small></span>
+        <select aria-label="最多显示" value={pref.limit} onChange={e=>change({limit:+e.target.value})}>
+          <option value={3}>3 个</option>
+          <option value={4}>4 个</option>
+        </select>
+      </label>
+      {ordering(order,'order')}
+      {!choices.visible.length && <p>全部已隐藏。勾选榜单后即可查看。</p>}
+      <p>隐藏不影响评估和统计。可在规则库管理启停。</p>
       {error && <p role="alert">{error}</p>}
     </div>
   </>
@@ -97,11 +111,10 @@ export function PolicyEditor({name,state,commit,busy}:{
     <h3>{titles[name]}</h3>
     {name==='tracking' && <>
       {group(<>
-        {field('imports','自动纳入导入股票','按各榜跟踪期限纳入')}
+        {field('imports','自动纳入导入股票','')}
+        {field('importDays','导入股票跟踪期限','所有榜单共用，从最近一次导入起计算',[60,120,250,-1],importWindow)}
         {field('observed','持续跟踪观察组','不受导入期限限制')}
         {field('dismissed','继续跟踪暂不关注的股票','关闭后从上述范围中排除')}
-        <div className="ds-setting-info">范围变更从北京时间 {state.scopeFrom} 起生效，历史按当日范围回放。</div>
-        {field('importDays','新规则跟踪期限','仅影响之后创建的规则',[0,5,10,20,30,60,120,250],n=>n?n+' 个交易日':'随原榜，独立规则 60 日')}
       </>)}
       <h3>自动评估与历史补算</h3>
       {group(<>

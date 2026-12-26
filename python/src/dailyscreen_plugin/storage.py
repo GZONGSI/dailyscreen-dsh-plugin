@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "dailyscreen.sqlite3"
-SCHEMA_VERSION = 42
+SCHEMA_VERSION = 43
 
 _SCHEMA_V1 = (
     """
@@ -1475,6 +1475,16 @@ def _migrate_v37(conn: sqlite3.Connection, fresh: bool) -> None:
                      " ON observation_membership_events (security_id, acted_at, id)")
 
 
+def _shared_import_window(conn, fresh):
+    if fresh:
+        return
+    from datetime import datetime
+    from . import policies
+
+    # 保留旧判定日的逐榜期限，从升级次日起使用共享范围。
+    policies.schedule_scope(conn, policies.get(conn, "tracking"), datetime.now(policies.BEIJING))
+
+
 _MIGRATIONS: dict[int, Migration] = {
     2: ("ALTER TABLE receipts ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",),
     3: _SCHEMA_V3,
@@ -1569,6 +1579,7 @@ _MIGRATIONS: dict[int, Migration] = {
     42: (
         "CREATE TABLE IF NOT EXISTS plugin_policies(name TEXT PRIMARY KEY, body TEXT NOT NULL)",
     ),
+    43: _shared_import_window,
 }
 
 

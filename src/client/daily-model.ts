@@ -1,4 +1,5 @@
 export const rules: Record<string, string> = { volumeMove: '量价异动', steadyRise: '稳步上升', drawdownRepair: '回撤修复' }
+export const importWindow = (days:number) => days === -1 ? '长期跟踪' : days + ' 个交易日'
 export type Rule = string
 export const keys = Object.keys(rules) as Rule[]
 export const typeHeaders: Record<string, string> = { volumeMove: '异动类型', steadyRise: '量能变化', drawdownRepair: '修复阶段' }

@@ -4,10 +4,10 @@ from datetime import date, timedelta
 from unittest.mock import patch
 
 from test_monitoring_service import MonitoringTestBase, beijing, TARGET
-from dailyscreen_plugin import data_management, maintenance
+from dailyscreen_plugin import data_management, maintenance, policies
 from dailyscreen_plugin.domain import DomainError
 from dailyscreen_plugin.market.calendar import automatic_slot
-from dailyscreen_plugin.monitoring import daily, history
+from dailyscreen_plugin.monitoring import daily, history, parameters as p
 
 
 class PolicyTest(MonitoringTestBase):
@@ -33,6 +33,76 @@ class PolicyTest(MonitoringTestBase):
                 return set(daily.snapshot(conn, date.fromisoformat(day), self.clock.value)[1])
             self.assertEqual(members("2026-11-12"), {"000001.SZ", "600519.SH"})
             self.assertEqual(members(TARGET), {"000001.SZ"})
+
+    def test_shared_period_is_dated_and_excluded_from_rule_versions(self):
+        self.import_codes(["000001"])
+        self.clock.value = beijing("2026-11-12T18:00:00+08:00")
+        for invalid in (0, 5, 30, 59, True, 60.0):
+            with self.assertRaises(DomainError):
+                self.save("tracking", importDays=invalid)
+        self.save("tracking", importDays=250)
+        self.save("tracking", observed=False)
+        self.save("tracking", importDays=120)
+        self.refresh_market()
+        with self.core.storage.transaction(read_only=True) as conn:
+            self.assertFalse(policies.scope(conn, TARGET)["observed"])
+            self.assertEqual(p.lookback(conn), 121)
+        catalog = self.core.read(p.CATALOG)
+        self.assertNotIn("importDays", catalog["fields"])
+        changes = dict(volumeMove=dict(importDays=120))
+        with self.assertRaisesRegex(DomainError, "导入股票跟踪期限"):
+            self.core.read(p.PREVIEW, dict(expectedVersion=1, changes=changes))
+        with self.assertRaisesRegex(DomainError, "导入股票跟踪期限"):
+            self.core.read(p.TRIAL, dict(variants=[changes]))
+        report = self.core.read(p.TRIAL, dict(start="2026-11-12", targetDate=TARGET))
+        self.assertEqual([{v["importDays"] for v in d["variants"][0].values()} for d in report["days"]],
+                         [{60}, {120}])
+        service = self.core.monitoring
+        service._auto_check = True
+        worker = self.core.storage.connect_worker()
+        self.addCleanup(worker.close)
+        history.process(service, worker)
+        published = self.core.read(daily.READ, dict(targetDate=TARGET))["evaluations"]
+        self.assertEqual([r["coverage"]["importDays"] for r in published], [120] * 3)
+        self.command(daily.RUN, dict(targetDate=TARGET))
+        self.assertEqual(self.core.read(daily.READ, dict(targetDate=TARGET))["evaluations"], published)
+        self.assertTrue(all(v == 1 for v in self.core.read(p.CATALOG)["versions"].values()))
+
+    def test_import_expiry_reimport_observation_and_unlimited(self):
+        self.clock.value = beijing("2025-01-03T10:00:00+08:00")
+        self.import_codes(["000001", "600519"])
+        self.clock.value = beijing("2026-09-01T10:00:00+08:00")
+        self.observe("600519.SH")
+        self.clock.value = beijing("2026-11-11T18:00:00+08:00")
+        self.save("tracking", importDays=-1)
+        self.clock.value = beijing("2026-11-12T18:00:00+08:00")
+        self.save("tracking", importDays=60)
+        self.clock.value = beijing("2026-11-13T09:00:00+08:00")
+        self.import_codes(["000001"])
+        self.refresh_market()
+        with self.core.storage.transaction(read_only=True) as conn:
+            def pool(day):
+                return daily.snapshot(conn, date.fromisoformat(day), self.clock.value)[1]
+            self.assertEqual(set(pool("2026-11-11")), {"600519.SH"})
+            old = pool("2026-11-12")["000001.SZ"][0]
+            self.assertTrue(old["importActive"])
+            self.assertIsNone(old["scopeGap"])
+            self.assertEqual(pool(TARGET)["000001.SZ"][0]["importAge"], 1)
+            self.assertFalse(pool(TARGET)["600519.SH"][0]["importActive"])
+
+    def test_upgrade_preserves_legacy_replay_and_normalizes_short_windows(self):
+        with self.core.storage.transaction() as conn:
+            job = history.load(conn)
+            for old, new in ((0, 60), (10, 60), (120, 120), (250, 250), (30, 60)):
+                history.save(conn, dict(job, policy=dict(auto=False, backfill=True, importDays=old)))
+                self.assertEqual(history.policy(conn), dict(auto=False, backfill=True, importDays=new))
+            conn.execute("UPDATE schema_meta SET version=42")
+        self.assertEqual(self.core.storage.migrate(), 43)
+        with self.core.storage.transaction(read_only=True) as conn:
+            boundary = date.fromisoformat(next(iter(policies.read(conn, "ranges"))))
+            legacy = dict(importDays=10)
+            self.assertEqual(policies.import_days(conn, (boundary-timedelta(days=1)).isoformat(), legacy), 10)
+            self.assertEqual(policies.import_days(conn, boundary.isoformat(), legacy), 60)
 
     def test_scheduled_backup_rotation_and_failed_backup_does_not_trim(self):
         self.import_codes(["000001"])

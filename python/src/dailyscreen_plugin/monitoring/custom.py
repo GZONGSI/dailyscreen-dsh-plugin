@@ -24,13 +24,15 @@ def effective(row):
 def freeze(conn, row, stamp, prior):
     now = datetime.fromisoformat(stamp).astimezone(BEIJING)
     row["effective"] = p.latest(conn, now) or now.date().isoformat()
-    row.setdefault("importDays", prior.get("importDays", p.IMPORT_DAYS))
+    row.pop("importDays", None)
     row.setdefault("baseParams", prior.get("baseParams", {}))
     row.setdefault("baseVersion", prior.get("baseVersion"))
 
 
 def values(row):
-    result = dict(enabled=row["enabled"], importDays=row.get("importDays", p.IMPORT_DAYS))
+    result = dict(enabled=row["enabled"])
+    if "importDays" in row:
+        result["importDays"] = row["importDays"]
     for i, (_, _, right) in enumerate(row["definition"]["conditions"]):
         result[f"limit{i}"] = right["factor"] if isinstance(right, dict) else right
     return result
@@ -51,7 +53,7 @@ def revise(conn, key, version, config, source, reason, diff):
     rows = indicators.load(conn)
     old = rows[key, version]
     row = creation.rule_row(definition(old, config), rows, config["enabled"], existing=True)
-    row.update(importDays=config["importDays"], baseParams=old.get("baseParams", {}), baseVersion=old.get("baseVersion"),
+    row.update(baseParams=old.get("baseParams", {}), baseVersion=old.get("baseVersion"),
                source=source, reason=reason, diff=diff)
     return row
 

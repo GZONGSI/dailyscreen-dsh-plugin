@@ -13,24 +13,15 @@ from . import builtin, daily, parameters as p
 from .models import invalid, normalize_date
 
 
-DEFAULT_POLICY = dict(auto=True, backfill=True, importDays=60)
+DEFAULT_POLICY = dict(auto=True, backfill=True, importDays=policies.DEFAULT_IMPORT_DAYS)
 
 
 def policy(conn):
     row = conn.execute("SELECT json_extract(state, '$.policy') FROM daily_work").fetchone()
-    return json.loads(row[0]) if row and row[0] else DEFAULT_POLICY.copy()
-
-
-def update_policy(conn, value, expected):
-    if (not isinstance(value, dict) or value.keys() != DEFAULT_POLICY.keys()
-            or type(value["auto"]) is not bool or type(value["backfill"]) is not bool
-            or type(value["importDays"]) is not int or value["importDays"] not in (0, 5, 10, 20, 30, 60, 120, 250)):
-        raise invalid("请核对自动评估、历史补算和跟踪期限")
-    if policy(conn) != expected:
-        raise DomainError("state-conflict", "统计监控设置已变化，请重新读取后确认")
-    job = load(conn)
-    job["policy"] = value
-    save(conn, job)
+    value = json.loads(row[0]) if row and row[0] else DEFAULT_POLICY.copy()
+    if value["importDays"] not in policies.CHOICES["importDays"]:
+        value["importDays"] = policies.DEFAULT_IMPORT_DAYS
+    return value
 
 
 def load(conn):
@@ -251,22 +242,22 @@ def trial(storage, now, payload):
         if type(offset) is not int or not 0 <= offset < len(dates) or (offset and not payload.get("snapshot")):
             raise invalid("请按原试算依据及交易日进度继续")
     target = dates[-1].isoformat()
-    periods = {values["importDays"] for config in configs for values in config.values()}
     reports = []
     for day in dates if offset is None else [dates[offset]]:
         with storage.transaction(read_only=True) as conn:
             if signature(conn, target, versions) != stamp:
                 raise invalid("试算依据已变化，请从头重新试算")
-            populations = {n: daily.snapshot(conn, day, now, n, allowed=allowed) for n in periods}
-            contexts = [{name: daily.context(conn, day, now, values["importDays"],
-                            populations[values["importDays"]][1], versions, {name: values})
+            periods = {k: policies.import_days(conn, day.isoformat(), values) for k, values in configs[0].items()}
+            populations = {n: daily.snapshot(conn, day, now, n, allowed=allowed) for n in set(periods.values())}
+            contexts = [{name: daily.context(conn, day, now, configs[0][name],
+                            populations[periods[name]][1], versions, {name: values})
                          for name, values in config.items() if values["enabled"]} for config in configs]
         summaries = []
         for config, ctx in zip(configs, contexts):
             params = p.enabled(config)
             summary = {}
             for name in config:
-                period = config[name]["importDays"]
+                period = periods[name]
                 coverage, inputs = populations[period]
                 results = daily.calculate(inputs, {name: params[name]}, *ctx[name]) if name in params else {}
                 items = results.get(name, [])
@@ -287,7 +278,7 @@ def trial(storage, now, payload):
             summaries.append(summary)
         reports.append(dict(targetDate=day.isoformat(), coverage=summaries[0][key]["coverage"] if key else None, variants=summaries))
     result = dict(versions=versions, source="simulation" if len(configs) > 1 else "replay",
-                  version=version, configs=configs, days=reports)
+                  version=version, configs=[p.editable(c) for c in configs], days=reports)
     if offset is not None:
         result.update(snapshot=snapshot, total=len(dates), targetDate=target)
     return result

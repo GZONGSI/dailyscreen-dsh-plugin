@@ -1826,7 +1826,7 @@ test('共享策略的开关直接提交单项变更，保留其他值与并发�
   ])
   const policies = {
     tracking: {imports:true, observed:true, dismissed:true, auto:true, backfill:true, newDay:true,
-      corrections:true, poolChange:true, importDays:10, depth:20},
+      corrections:true, poolChange:true, importDays:120, depth:20},
     collab: {confirmAll:false, days:90},
     quotes: {fill:true, observedOnly:false, hour:18, attempts:2},
     care: {backup:true, cache:false, years:0, copies:3},
@@ -1851,6 +1851,12 @@ test('共享策略的开关直接提交单项变更，保留其他值与并发�
       assert.equal(change.value[diff[0]![0]],checked)
     }
   }
+  const tracking = render('tracking')
+  const period = tracking.find(n=>n.props?.['aria-label']==='导入股票跟踪期限')!
+  assert.equal(period.props?.value,120)
+  assert.deepEqual(collectElements(period).filter(n=>n.type==='option').map(n=>n.props?.value),[60,120,250,-1])
+  ;(period.props!.onChange as (e:unknown)=>void)({target:{value:'-1'}})
+  assert.deepEqual(changes.at(-1),{key:'tracking',expected:policies.tracking,value:{...policies.tracking,importDays:-1}})
   policies.tracking.imports = false
   assert.equal(render('tracking').find(n=>n.props?.['aria-label']==='持续跟踪观察组')!.props?.disabled,true)
 })

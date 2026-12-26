@@ -6,9 +6,9 @@ import json
 import math
 import re
 import sys
-from copy import deepcopy
 from datetime import date
 
+from .. import policies
 from ..domain import DomainError
 from ..market import store as market
 from ..market.calendar import latest_closed_trade_date
@@ -21,11 +21,9 @@ PREVIEW = "monitoring.daily.preview"
 APPLY = "monitoring.daily.apply"
 TRIAL = "monitoring.daily.trial"
 CONTROL = "monitoring.daily.control"
-IMPORT_DAYS = 60
 
 # 中文名、单位、含端点的最小值和最大值。None 为没有额外上限。
 FIELDS = {
-    "importDays": ("跟踪期限", "交易日", 1, None),
     "baseDays": ("基准均量窗口", "交易日", 1, None),
     "singlePct": ("单日涨跌幅下限", "%", 0, None),
     "pairPct": ("两日涨跌幅下限", "%", 0, None),
@@ -63,7 +61,7 @@ RULES = {
 
 
 def defaults():
-    return {k: dict(importDays=IMPORT_DAYS, **values, enabled=True) for k, values in DEFAULTS.items()}
+    return {k: dict(**values, enabled=True) for k, values in DEFAULTS.items()}
 
 
 def specified_values(source, diff):
@@ -84,8 +82,6 @@ def specified_values(source, diff):
         label, unit, *_ = FIELDS[field]
         rule = RULES[key][0]
         name = "(?:残差)?波动(?:率)?上限" if field == "residualPct" else re.escape(label)
-        if field == "importDays":
-            name = "(?:跟踪)?期限"
         suffix = "(?:交易)?日" if unit == "交易日" else unit
         pattern = rf"{rule}的?{name}(?:调(?:整)?为|改为|设为|设置为|改成|调到)?(\d+(?:\.\d+)?){suffix}"
         for clause in clauses:
@@ -168,6 +164,10 @@ def get(conn, version=None, *, day=None, key=None):
     return versions, config
 
 
+def editable(config):
+    return {key: {k: v for k, v in values.items() if k != "importDays"} for key, values in config.items()}
+
+
 def enabled(config):
     return {
         k: {name: v for name, v in config[k].items() if name not in ("enabled", "importDays")}
@@ -181,7 +181,9 @@ def lookback(conn, *, reserve=False, exclude=()):
     active = enabled(config)
     for key in exclude:
         active.pop(key, None)
-    sizes = [config[k]["importDays"] + 1 for k in active]
+    last = market.latest_trade_date(conn)
+    days = policies.scope(conn, last).get("importDays") if last else None
+    sizes = [(days or config[k].get("importDays", policies.DEFAULT_IMPORT_DAYS)) + 1 for k in active]
     if move := active.get("volumeMove"):
         sizes.extend([move["baseDays"] + 3, move["extremeDays"] + 1])
     if steady := active.get("steadyRise"):
@@ -203,11 +205,13 @@ def lookback(conn, *, reserve=False, exclude=()):
 def patch(config, changes):
     if not isinstance(changes, dict) or not changes:
         raise invalid("请提供规则及参数")
-    out = deepcopy(config)
+    out = editable(config)
     for key, values in changes.items():
         if key not in out or not isinstance(values, dict) or not values:
             raise invalid(f"未知规则或空参数 {key}")
         for field, value in values.items():
+            if field == "importDays":
+                raise invalid("请在插件设置的统计监控中调整导入股票跟踪期限")
             if field not in out[key]:
                 raise invalid(f"未知参数 {key}.{field}")
             if field == "enabled":
@@ -248,7 +252,7 @@ def preview(conn, payload):
     archive = custom.records(conn)
     keys = keys_for(payload, conn)
     current, all_config = get(conn)
-    before = {k: all_config[k] for k in keys}
+    before = editable({k: all_config[k] for k in keys})
     expected = payload.get("expectedVersions")
     if expected is None:
         expected = {k: payload.get("expectedVersion") for k in keys}
@@ -264,7 +268,7 @@ def preview(conn, payload):
         key = keys[0]
         if key in archive and target == "default":
             target = 1
-        after = {key: defaults()[key]} if target == "default" else get(conn, target, key=key)[1]
+        after = {key: defaults()[key]} if target == "default" else editable(get(conn, target, key=key)[1])
     else:
         after = patch(before, payload["changes"])
     diff = [
@@ -327,8 +331,8 @@ def catalog(conn, now, key=None):
                             diff=r.get("diff", [])) for v,r in reversed(chain.items())]
     return dict(
         versions=versions,
-        config=config,
-        defaults={k: initial[k] for k in config},
+        config=editable(config),
+        defaults=editable({k: initial[k] for k in config}),
         fields=fields,
         **(dict(version=versions[key], history=history) if key else {}),
         latest=latest(conn, now),

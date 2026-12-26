@@ -135,7 +135,6 @@ export type PolicyName = 'tracking' | 'collab' | 'quotes' | 'care'
 export type PolicyValues = Record<string, number | boolean>
 export interface PluginSettings {
   policies?: Record<PolicyName,PolicyValues>
-  scopeFrom?: string
   careStatus?: {day:string; error?:string; backup?:string; before?:string}
   monitoring?: MonitorPolicy
   marketAuto: boolean | null

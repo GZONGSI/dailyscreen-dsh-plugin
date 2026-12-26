@@ -8,6 +8,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
+from .. import policies
 from ..classification.models import PENDING_STATE
 from ..market import store as market
 from ..market.adjust import build_qfq
@@ -20,7 +21,6 @@ from .models import invalid, normalize_date
 
 RUN = "monitoring.daily.evaluate"
 READ = "monitoring.daily.results"
-IMPORT_DAYS = parameters.IMPORT_DAYS
 
 
 def _json(value):
@@ -42,7 +42,6 @@ def calendar(conn, target, now):
 
 
 def scope_at(conn, start, days, limit):
-    from .. import policies
     settings = policies.scope(conn, days[-1].isoformat())
     target = days[-1]
     cutoff = utc_stamp(datetime.combine(target + timedelta(days=1), datetime.min.time(), BEIJING))
@@ -90,6 +89,8 @@ def scope_at(conn, start, days, limit):
                 active = age <= limit
             elif len(days) <= limit:
                 active = None
+            if limit == policies.UNLIMITED:
+                active = True
         if not settings['imports']:
             active = False
         if not settings['dismissed'] and states.get(sid) == 'dismissed':
@@ -156,7 +157,9 @@ def suspensions(conn):
     return periods
 
 
-def snapshot(conn, target, now, limit=IMPORT_DAYS, *, allowed=None):
+def snapshot(conn, target, now, limit=None, *, allowed=None):
+    if limit is None:
+        limit = policies.import_days(conn, target.isoformat())
     start, days = calendar(conn, target, now)
     scope, warning = scope_at(conn, start, days, limit)
     periods = suspensions(conn)
@@ -176,20 +179,21 @@ def snapshot(conn, target, now, limit=IMPORT_DAYS, *, allowed=None):
     return coverage, inputs
 
 
-def context(conn, day, now, limit, inputs, versions, params):
+def context(conn, day, now, legacy, inputs, versions, params):
     from . import custom
     plans = custom.capture(conn, versions, params)
     if not plans:
         return ()
-    return plans, business_snapshots(conn, day, now, limit, inputs)
+    return plans, business_snapshots(conn, day, now, legacy, inputs)
 
 
-def business_snapshots(conn, day, now, limit, inputs):
+def business_snapshots(conn, day, now, legacy, inputs):
     from . import custom
     start, days = calendar(conn, day, now)
     snapshots = [custom.facts(conn, day, {sid: v[0] for sid, v in inputs.items()}, None)]
     if len(days) > 1:
-        snapshots.append(custom.facts(conn, days[-2], *scope_at(conn, start, days[:-1], limit)))
+        prior = policies.import_days(conn, days[-2].isoformat(), legacy)
+        snapshots.append(custom.facts(conn, days[-2], *scope_at(conn, start, days[:-1], prior)))
     return snapshots
 
 
@@ -227,10 +231,17 @@ def capture_config(conn, target, now, versions, config, *, original=None):
         calendar(conn, day, now)
     # 相同期限只读一次。返回的输入不持有连接或游标。
     groups = []
-    for limit in dict.fromkeys(config[k]["importDays"] for k in active):
-        group = {k: v for k, v in active.items() if config[k]["importDays"] == limit}
-        info, inputs = snapshot(conn, day, now, limit)
-        ctx = context(conn, day, now, limit, inputs, original or versions, group)
+    shared = policies.scope(conn, target).get("importDays")
+    by_period = defaultdict(dict)
+    for key, values in active.items():
+        legacy = config[key].get("importDays", policies.DEFAULT_IMPORT_DAYS)
+        by_period[shared or legacy, legacy][key] = values
+    pools = {}
+    for (limit, legacy), group in by_period.items():
+        if limit not in pools:
+            pools[limit] = snapshot(conn, day, now, limit)
+        info, inputs = pools[limit]
+        ctx = context(conn, day, now, {"importDays": legacy}, inputs, original or versions, group)
         groups.append((group, info, inputs, ctx))
     return versions, active, groups
 

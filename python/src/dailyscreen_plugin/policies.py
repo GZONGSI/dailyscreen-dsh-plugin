@@ -5,6 +5,8 @@ from datetime import timedelta
 from .domain import DomainError
 from .timekit import BEIJING
 
+DEFAULT_IMPORT_DAYS = 60
+UNLIMITED = -1
 SCOPE = dict(imports=True, observed=True, dismissed=True)
 DEFAULTS = {
     "tracking": dict(**SCOPE, newDay=True, poolChange=True, corrections=True, depth=0),
@@ -12,7 +14,7 @@ DEFAULTS = {
     "collab": dict(confirmAll=False, days=60),
     "care": dict(backup=False, copies=3, years=0, cache=False),
 }
-CHOICES = dict(depth=(0, 20, 60, 120), importDays=(0, 5, 10, 20, 30, 60, 120, 250),
+CHOICES = dict(depth=(0, 20, 60, 120), importDays=(DEFAULT_IMPORT_DAYS, 120, 250, UNLIMITED),
                hour=range(16, 23), attempts=(1, 2, 4, 7), days=(30, 60, 90, 180),
                copies=(1, 3, 5, 10), years=(0, 1, 3, 5))
 
@@ -40,11 +42,32 @@ def scope(conn, day):
     return rows.get(max((d for d in rows if d <= day), default=""), SCOPE)
 
 
+def import_days(conn, day, legacy=None):
+    # 旧版仅在规则中保存期限。首个共享期限生效前，按当时的版本回放。
+    return scope(conn, day).get("importDays", (legacy or {}).get("importDays", DEFAULT_IMPORT_DAYS))
+
+
 def effective(now):
     return (now.astimezone(BEIJING).date() + timedelta(days=1)).isoformat()
 
 
+def schedule_scope(conn, value, now):
+    ranges = read(conn, "ranges", {})
+    ranges[effective(now)] = {k: value[k] for k in (*SCOPE, "importDays")}
+    store(conn, "ranges", ranges)
+
+
 def update(conn, name, value, expected, now):
+    # 兼容旧设置入口，仍走同一套校验和范围生效记录。
+    if name == "monitoring":
+        from .monitoring import history
+        if not isinstance(value, dict) or value.keys() != history.DEFAULT_POLICY.keys():
+            raise DomainError("invalid-input", "请核对统计监控设置")
+        if expected != history.policy(conn):
+            raise DomainError("state-conflict", "统计监控设置已变化，请重新读取")
+        name = "tracking"
+        expected = get(conn, name)
+        value = {**expected, **value}
     current = get(conn, name)
     if not isinstance(value, dict) or value.keys() != current.keys() or any(
         type(value[k]) is not type(v) or (k in CHOICES and value[k] not in CHOICES[k])
@@ -57,11 +80,11 @@ def update(conn, name, value, expected, now):
         from .monitoring import history
         if not value["imports"] and not value["observed"]:
             raise DomainError("invalid-input", "请至少保留一种监控来源")
-        if any(value[k] != current[k] for k in SCOPE):
-            ranges = read(conn, "ranges", {})
-            ranges[effective(now)] = {k: value[k] for k in SCOPE}
-            store(conn, "ranges", ranges)
-        history.update_policy(conn, {k: value[k] for k in history.DEFAULT_POLICY}, history.policy(conn))
+        if any(value[k] != current[k] for k in (*SCOPE, "importDays")):
+            schedule_scope(conn, value, now)
+        job = history.load(conn)
+        job["policy"] = {k: value[k] for k in history.DEFAULT_POLICY}
+        history.save(conn, job)
     store(conn, name, {k: value[k] for k in DEFAULTS[name]})
 
 
