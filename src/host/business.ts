@@ -136,7 +136,7 @@ export function businessTool(run: (input: JsonObject, exec: CollaborationToolExe
         rule: { type: 'object', description: 'custom 单独提交完整试算 rule 和 snapshot，等待本人统一确认。' },
         indicator: { type: 'object', description: '单独提交 indicator 动作。使用已验证的 {definition,baseVersion?} 入库或升级，引用同步一次确认。维护传 {op:archive/fault/delete,id,version,reason}。' },
         changes: { type: 'object', description: 'parameters 动作合并所有修改，如 {"steadyRise":{"residualPct":1.5,"importDays":60},"volumeMove":{"importDays":45}}。委托选值须先用 trial 比较并使用 choose。' },
-        ruleKey: { type: 'string', enum: ['steadyRise','volumeMove','drawdownRepair'], description: '恢复参数时必填，本榜独立版本' },
+        ruleKey: { type: 'string', description: '恢复参数时必填，内置榜或自定义规则 ID，本榜独立版本' },
         restore: { description: '恢复默认用 default，恢复历史用整数版本号', anyOf: [{ type: 'integer' }, { enum: ['default'], type: 'string' }] },
         reason: text,
         securityId: text, groupId: text, name: text, noteId: text, body: text, starred: { type: 'boolean' },

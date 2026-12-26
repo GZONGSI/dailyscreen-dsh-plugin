@@ -79,7 +79,7 @@ def specified_values(source, diff):
         return False
     for row in diff:
         field, key = row["field"], row["ruleKey"]
-        if field == "enabled":
+        if field == "enabled" or key not in RULES:
             return False
         label, unit, *_ = FIELDS[field]
         rule = RULES[key][0]
@@ -108,13 +108,15 @@ def latest(conn, now):
     return closed.isoformat() if closed and closed.isoformat()[:7] in months else None
 
 
-def keys_for(payload):
+def keys_for(payload, conn):
+    from . import custom
+    valid = DEFAULTS.keys() | custom.records(conn).keys()
     key = payload.get("ruleKey")
     changes = payload.get("changes")
     keys = list(changes) if isinstance(changes, dict) else []
     if "restore" in payload:
         keys = [key]
-    if not keys or any(k not in tuple(DEFAULTS) for k in keys) or (key is not None and keys != [key]):
+    if not keys or any(k not in tuple(valid) for k in keys) or (key is not None and keys != [key]):
         raise invalid("请指定要修改的榜单，恢复版本须指定单个榜单")
     return keys
 
@@ -123,20 +125,34 @@ def records(conn, key):
     """旧整批版本保留原编号。新记录的主键只用于排序，本榜版本在快照中。"""
     for row in conn.execute("SELECT * FROM daily_versions ORDER BY version DESC"):
         data = json.loads(row["config"])
-        if "common" in data:
+        if "common" in data and key in data:
             yield row, row["version"], dict(data[key], **data["common"])
-        elif data["ruleKey"] == key:
+        elif data.get("ruleKey") == key:
             yield row, data["version"], data["values"]
 
 
 def get(conn, version=None, *, day=None, key=None):
     if version is not None and (type(version) is not int or version < 1):
         raise invalid("版本必须为正整数")
-    if key is not None and key not in tuple(DEFAULTS):
-        raise invalid("请选择内置规则")
+    from . import custom
+    archive = custom.records(conn)
+    if key is not None and key not in (*DEFAULTS, *archive):
+        raise invalid("请选择已保存的规则")
     config = defaults()
     versions = dict.fromkeys(DEFAULTS, 1)
-    for k in ([key] if key else DEFAULTS):
+    for k, chain in archive.items():
+        if key and k != key:
+            continue
+        for v, row in chain.items():
+            if (day and custom.effective(row) > day) or (version and version != v):
+                continue
+            config[k], versions[k] = custom.values(row), v
+            break
+        else:
+            if version:
+                raise invalid("找不到指定的参数版本")
+            config[k], versions[k] = dict(custom.values(chain[1]), enabled=False), 1
+    for k in ([key] if key in DEFAULTS else [] if key else DEFAULTS):
         if version == 1:
             continue
         for row, number, values in records(conn, k):
@@ -173,6 +189,14 @@ def lookback(conn, *, reserve=False, exclude=()):
     if repair := active.get("drawdownRepair"):
         # 多留一个调整周期，降低更早的前高压制局部高点所造成的歧义。
         sizes.append(repair["peakDays"] + repair["maxDays"] * (2 if reserve else 1))
+    from . import custom
+    for k, chain in custom.records(conn).items():
+        if k in active:
+            row = next(iter(chain.values()))
+            sizes.append(row["report"]["minBars"] + 1)
+            base = row.get("baseParams", {})
+            sizes.extend([base.get("days", 0)+1, base.get("baseDays",0)+3, base.get("extremeDays",0)+1,
+                          base.get("peakDays",0)+base.get("maxDays",0)*(2 if reserve else 1)])
     return max(sizes) if active else 0
 
 
@@ -189,6 +213,9 @@ def patch(config, changes):
             if field == "enabled":
                 if type(value) is not bool:
                     raise invalid("启停值必须为布尔值")
+            elif field.startswith("limit") and key not in DEFAULTS:
+                if type(value) not in (int, float) or not abs(value) <= 1e12:
+                    raise invalid("条件门槛或倍数超出允许范围")
             else:
                 label, unit, low, high = FIELDS[field]
                 if (
@@ -217,7 +244,9 @@ def preview(conn, payload):
         "restore" in payload
     ):
         raise invalid("只接受版本、变更或恢复目标及可选原因")
-    keys = keys_for(payload)
+    from . import custom
+    archive = custom.records(conn)
+    keys = keys_for(payload, conn)
     current, all_config = get(conn)
     before = {k: all_config[k] for k in keys}
     expected = payload.get("expectedVersions")
@@ -233,6 +262,8 @@ def preview(conn, payload):
         if target is None:
             raise invalid("请指定恢复版本或 default")
         key = keys[0]
+        if key in archive and target == "default":
+            target = 1
         after = {key: defaults()[key]} if target == "default" else get(conn, target, key=key)[1]
     else:
         after = patch(before, payload["changes"])
@@ -240,14 +271,18 @@ def preview(conn, payload):
         dict(
             ruleKey=k,
             field=f,
-            label=RULES[k][0] + " · " + ("启用" if f == "enabled" else FIELDS[f][0]),
-            before=before[k][f],
+            label=(RULES[k][0] if k in RULES else archive[k][current[k]]["definition"]["name"]) + " · " + (
+                "启用" if f == "enabled" else FIELDS[f][0] if f in FIELDS else f"条件 {int(f[5:])+1} 门槛或倍数"),
+            before=before[k].get(f),
             after=v,
         )
         for k, fields in after.items()
         for f, v in fields.items()
-        if before[k][f] != v
+        if before[k].get(f) != v
     ]
+    if "restore" in payload and key in archive:
+        diff.append(dict(ruleKey=key, field="definition", label="规则定义", **{
+            name: archive[key][v]["report"]["conditions"] for name, v in (("before", current[key]), ("after", target))}))
     versions = {k: current[k] for k in keys if before[k] != after[k] or "restore" in payload}
     return dict(versions=versions, config=after, diff=diff)
 
@@ -276,14 +311,26 @@ def catalog(conn, now, key=None):
         )
         for f, (label, unit, low, high) in FIELDS.items() if not key or f in config[key]
     }
+    from . import custom
+    rules = {k: dict(name=n, formula=formula, dependencies=deps) for k, (n, formula, deps) in RULES.items() if k in config}
+    initial = defaults()
+    for k, chain in custom.records(conn).items():
+        if k not in config:
+            continue
+        row = chain[versions[k]]
+        initial[k] = custom.values(chain[1])
+        rules[k] = dict(name=row["definition"]["name"], formula=row["report"]["conditions"], dependencies=[])
+        if key:
+            fields.update(custom.fields(row))
+            history = [dict(version=v, effectiveDate=custom.effective(r), createdAt=r["verifiedAt"],
+                            source=r.get("source","creation"), reason=r.get("reason",r["report"]["conditions"]),
+                            diff=r.get("diff", [])) for v,r in reversed(chain.items())]
     return dict(
         versions=versions,
         config=config,
-        defaults={k: defaults()[k] for k in config},
+        defaults={k: initial[k] for k in config},
         fields=fields,
         **(dict(version=versions[key], history=history) if key else {}),
         latest=latest(conn, now),
-        rules={
-            k: dict(name=n, formula=formula, dependencies=deps) for k, (n, formula, deps) in RULES.items() if k in config
-        },
+        rules=rules,
     )

@@ -731,7 +731,7 @@ class Core:
             prepared_change=prepared_change,
         )
         result = spec.handler(request, payload)
-        if name.startswith(("observation.", "candidate.act", "import.", "monitoring.daily.apply", "monitoring.daily.control")):
+        if name.startswith(("observation.", "candidate.act", "import.", "monitoring.daily.apply", "monitoring.daily.control", creation.APPLY)):
             self.monitoring.request_check()
         row = self.storage.get_receipt(request_id)
         if result is None:

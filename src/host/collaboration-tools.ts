@@ -258,7 +258,7 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
         rule: { type: 'object', description: 'action=creation 省略 rule 查模板与规则库。传 {definition,date?,version?,op:save/enable/disable} 单日对照，同步本会话临时草稿。提交需保留原 rule 和返回的 snapshot。' },
         indicator: { type: 'object', description: 'action=indicator 空对象查目录与趋势效率示例，{search} 查重，{id,version?} 查档案，{definition,baseVersion?} 临时验证及预览影响。可加 window 并在外层传 securityId、date 试算。ref 格式 ["ref",id,版本,N或null,"value"]。' },
         date: { type: 'string', description: '评估交易日 YYYY-MM-DD' },
-        ruleKey: { type: 'string', description: '新版 volumeMove、steadyRise、drawdownRepair' },
+        ruleKey: { type: 'string', description: 'volumeMove、steadyRise、drawdownRepair 或已保存的自定义规则 ID' },
         start: { type: 'string', description: '试算开始日期，截止 date，默认单日' },
         dayOffset: { type: 'integer', minimum: 0, description: '继续区间试算时传上页 nextOffset' },
         snapshot: { type: 'string', description: '继续区间试算时传上页 snapshot' },

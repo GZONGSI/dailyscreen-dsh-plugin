@@ -11,7 +11,7 @@
 | 分析成果保存为普通工作区文件，Research 退出运行时 | [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md) |
 | 以人工选出的候选范围为起点，用 AI 和量化方法改进选股流程 | [ADR 0007](adr/0007-screen-and-pick-positioning.md) |
 | 区分研究范围、可读取范围和可操作范围 | [ADR 0008](adr/0008-research-scope-and-business-authorization.md) |
-| 内置三榜、指标准入和规则创造已实现，自定义榜单待接入 | [ADR 0009](adr/0009-rule-creation-and-evaluation.md) |
+| 内置三榜、指标准入、规则创造与自定义榜单 | [ADR 0009](adr/0009-rule-creation-and-evaluation.md) |
 
 ## 1. 设计结论
 
@@ -23,7 +23,7 @@
 
 **指标由 Core 验证并按版本准入。** 会话通过 `dailyscreen_monitor` 的 `indicator` 查询目录、验证和试算。工作台可通过 `monitoring/daily/indicators` 读取同一投影。写入仅走 `dailyscreen_business` 的完整计划。新指标不启用规则，更新和维护操作展示影响后统一确认。收盘价、时间窗口和依赖由 [公式执行器](../python/src/dailyscreen_plugin/monitoring/formula.py) 限定。[验证器](../python/src/dailyscreen_plugin/monitoring/admission.py) 使用插件固定样本和参考算法，用户指定证券的试算使用 Market 截至当日的已提交前复权收盘。[版本库](../python/src/dailyscreen_plugin/monitoring/indicators.py) 在同一事务写入各版定义、依赖、证据和回执，保留原启停状态。schema 41 增加 `indicator_versions`。后续自定义规则复用这个版本库和[引用链夹具](../python/tests/test_indicators.py)。
 
-**规则创造在监控工作区与原生会话间共享试算。** [规则创造 Skill](../skills/dailyscreen-creation/SKILL.md) 通过 `dailyscreen_monitor` 的 `creation` 取得模板与规则库，提交定义后在当前会话右栏显示临时对照。Core 仅在内存保留分会话的最近草稿和有限的确认摘要。工作台与会话使用[同一执行器](../python/src/dailyscreen_plugin/monitoring/creation.py)，按判定日固定行情与归类事实，另算后 5 日表现。原生会话通过 `dailyscreen_business` 的 `custom` 动作确认整批影响，人工在工作台确认后通过 `monitoring.daily.publish` 写入。二者复核同一试算摘要、范围和版本。规则与依赖沿用 schema 41，定义中只允许受限条件和显示字段。停用和启用产生独立版本，自定义榜单的调度、发布和统计由下一步接入。会话按明确请求用 `dailyscreen_outcome` 的 `comparison` 复核原快照，按宿主文件权限生成并读回普通 Markdown 或独立 HTML 文件。
+**规则创造在监控工作区与原生会话间共享试算。** [规则创造 Skill](../skills/dailyscreen-creation/SKILL.md) 通过 `dailyscreen_monitor` 的 `creation` 取得模板与规则库，提交定义后在当前会话右栏显示临时对照。Core 仅在内存保留分会话的最近草稿和有限的确认摘要。工作台与会话使用[同一执行器](../python/src/dailyscreen_plugin/monitoring/creation.py)，按判定日固定行情与归类事实，另算后 5 日表现。原生会话通过 `dailyscreen_business` 的 `custom` 动作确认整批影响，人工在工作台确认后通过 `monitoring.daily.publish` 写入。二者复核同一试算摘要、范围和版本。规则与依赖沿用 schema 41，定义中只允许受限条件和显示字段。自定义规则以 indicator_versions 为唯一版本链，改参、恢复、启停、依赖升级均生成新版本。调度器按生效日取版本，与内置榜共用同期限行情快照。判定日和前一交易日使用同一份条件，按各自的业务事实判断变化。正式结果固定显示设置、条件与读数，统计按规则 ID 与发布身份下钻。会话按明确请求用 `dailyscreen_outcome` 的 `comparison` 复核原快照，按宿主文件权限生成并读回普通 Markdown 或独立 HTML 文件。
 
 **业务统计从已保存的业务记录派生。** 只读 `statistics` 在同一日期范围与日/周/月分桶下汇总导入、归类与观察组，回放各期期末状态并说明历史覆盖；不复制业务事实，也不参与写入。
 

@@ -1,11 +1,11 @@
 import * as React from 'react'
 import { SecurityDetailOverlay } from './security-detail.tsx'
-import { indicators, kindLabel, metric, origins, rankings, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
+import { boardModel, keys, kindLabel, origins, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
 
 export function Signal({ rule, stock }: { rule: Rule; stock: Stock }) {
   return (
     <span className="db-signal">
-      <span className="db-badge" data-kind={stock.kind}>{kindLabel(stock.kind)}</span>
+      <span className="db-badge" data-kind={stock.kind}>{keys.includes(rule) ? kindLabel(stock.kind) : stock.kind}</span>
       {stock.matched && <small>{signalNote(rule, stock)}</small>}
     </span>
   )
@@ -52,7 +52,7 @@ export function Chart({ stock, rule }: { stock: Stock; rule: Rule }) {
       <svg
         viewBox={'0 0 ' + w + ' ' + h}
         role="img"
-        aria-label={stock.name + ' ' + rules[rule] + '走势'}
+        aria-label={stock.name + ' ' + (keys.includes(rule) ? rules[rule] : stock.kind) + '走势'}
       >
         {move && (
           <>
@@ -136,6 +136,7 @@ export function RuleDetail({
 }) {
   const m = s.measurements
   if (!board.meta) return null
+  const { columns, indicators, metric } = boardModel(rule, board.custom)
   return (
     <SecurityDetailOverlay
       key={s.securityId}
@@ -149,22 +150,24 @@ export function RuleDetail({
     >
       <section className="db-detail" aria-label="规则判定">
         <div className="db-line">
-          <strong>{rules[rule]}</strong>
+          <strong>{board.custom?.name ?? rules[rule]}</strong>
           <small>{board.targetDate} · {origins[board.meta.source] ?? '当日判定'} v{board.meta.version}</small>
           <Signal rule={rule} stock={s} />
           {s.reason !== s.kind && <span>{s.reason}</span>}
         </div>
         <div className="db-values">
-          {rankings[rule].columns.map(f => (
+          {columns.map(f => (
             <span key={f} title={metric(f, m, true)}>
-              {indicators[f].label}
+              {indicators[f]!.label}
               <b>{metric(f, m)}</b>
             </span>
           ))}
         </div>
         <details>
           <summary>规则参数与当日依据</summary>
-          <p>{thresholds(rule, board.meta.params)}</p>
+          <p>{board.custom?.formula ?? thresholds(rule, board.meta.params)}</p>
+          {board.custom?.definition.base && board.custom.baseParams &&
+            <p>{thresholds(board.custom.definition.base, board.custom.baseParams)}</p>}
           {rule === 'volumeMove' && (
             <p>
               {[

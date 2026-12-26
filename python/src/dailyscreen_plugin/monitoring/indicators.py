@@ -119,6 +119,9 @@ def replace(conn, key, row):
 
 def persist(conn, batch, stamp):
     for key, row in batch.items():
+        if "measures" in row["definition"]:
+            from .custom import freeze
+            freeze(conn, row, stamp, load(conn).get((key[0], key[1]-1), {}))
         conn.execute("INSERT INTO indicator_versions VALUES(?,?,?)",
                      (*key, json.dumps(dict(row, verifiedAt=stamp), ensure_ascii=False)))
 

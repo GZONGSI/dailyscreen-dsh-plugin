@@ -7,13 +7,11 @@ import { DetailIcon } from './icons.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import {
   clearFilters,
-  indicators,
+  boardModel,
   keys,
   kindLabel,
   kinds,
-  metric,
   origins,
-  rankings,
   rules,
   states,
   typeHeaders,
@@ -47,7 +45,7 @@ function matchesGroup(group: string, ids: string[] | null) {
   return ids.includes(group)
 }
 
-function preferences(key: Rule) {
+function preferences(key: Rule, defaultSort: BoardOrder) {
   let layout = 0
   try {
     layout = Number(localStorage.getItem('daily-layout-' + key))
@@ -55,17 +53,17 @@ function preferences(key: Rule) {
   return {
     layout: layouts[layout] ? layout : 0,
     filters: clearFilters,
-    ...rankings[key].defaultSort,
+    ...defaultSort,
     selected: '',
   }
 }
 
-function BoardSort({ rule, sort, asc, onChange }: BoardOrder & {
-  rule: Rule
+function BoardSort({ model, sort, asc, onChange }: BoardOrder & {
+  model: ReturnType<typeof boardModel>
   onChange: (next: BoardOrder) => void
 }) {
   const [open, setOpen] = React.useState(false)
-  const { columns, defaultSort } = rankings[rule]
+  const { columns, defaultSort, indicators } = model
   const options = columns.includes(defaultSort.sort) ? columns : [defaultSort.sort, ...columns]
   const isDefault = sort === defaultSort.sort && asc === defaultSort.asc
   function apply(next: BoardOrder) {
@@ -75,7 +73,7 @@ function BoardSort({ rule, sort, asc, onChange }: BoardOrder & {
   return (
     <div className="db-sort">
       <button type="button" aria-label="排序" aria-haspopup="dialog" aria-expanded={open}
-        title={'按' + indicators[sort].label + (asc ? '升序' : '降序')}
+        title={'按' + indicators[sort]!.label + (asc ? '升序' : '降序')}
         data-custom={!isDefault} onClick={() => setOpen(!open)}>
         <DetailIcon name={asc ? 'sortUp' : 'sortDown'} />
         <span>排序</span>
@@ -88,10 +86,10 @@ function BoardSort({ rule, sort, asc, onChange }: BoardOrder & {
           </div>
           {options.map(id => (
             <div key={id} className="db-sort-row">
-              <span>{indicators[id].label}</span>
+              <span>{indicators[id]!.label}</span>
               {[true, false].map(up => (
                 <button key={String(up)} type="button" aria-pressed={id === sort && asc === up}
-                  aria-label={indicators[id].label + (up ? '升序' : '降序')}
+                  aria-label={indicators[id]!.label + (up ? '升序' : '降序')}
                   onClick={() => apply({ sort: id, asc: up })}>
                   {up ? '↑ 升序' : '↓ 降序'}
                 </button>
@@ -115,17 +113,18 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
 }) {
   const [key, setKey] = React.useState<Rule>('volumeMove')
   const { day, view, setView, onCalendar } = props
-  const [prefs, setPrefs] = React.useState(() => ({
-    volumeMove: preferences('volumeMove'),
-    steadyRise: preferences('steadyRise'),
-    drawdownRepair: preferences('drawdownRepair'),
-  }))
-  const pref = prefs[key]
-  const { filters, asc, sort, selected } = pref
-  const { columns, defaultSort } = rankings[key]
-  const sortMetric = indicators[sort]
-  const order = asc ? '升序' : '降序'
   const [board, setBoard] = React.useState<Board>()
+  const [prefs, setPrefs] = React.useState<Record<string, ReturnType<typeof preferences>>>({})
+  const model = boardModel(key, board?.custom)
+  const { columns, defaultSort, indicators, metric } = model
+  const custom = !keys.includes(key)
+  const boardName = custom ? board?.customs?.[key]?.name ?? key : rules[key]
+  const prefKey = custom ? key + ':' + board?.meta?.version : key
+  const pref = prefs[prefKey] ?? preferences(key, defaultSort)
+  const { filters, selected } = pref
+  const { sort, asc } = indicators[pref.sort] ? pref : defaultSort
+  const sortMetric = indicators[sort]!
+  const order = asc ? '升序' : '降序'
   const [error, setError] = React.useState('')
   const [revision, bump] = React.useReducer((n: number) => n + 1, 0)
   const [busy, setBusy] = React.useState(false)
@@ -148,7 +147,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     return () => observer.disconnect()
   }, [])
   const update = (changes: Partial<typeof pref>) =>
-    setPrefs((all) => ({ ...all, [key]: { ...all[key], ...changes } }))
+    setPrefs((all) => ({ ...all, [prefKey]: { ...(all[prefKey] ?? pref), ...changes } }))
   const filter = (changes: Partial<Filters>) => update({ filters: { ...filters, ...changes } })
   function chooseSort(id: typeof sort) {
     update({ sort: id, asc: id === sort ? !asc : defaultSort.asc })
@@ -223,13 +222,13 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const dayLabel = date && board?.latest && date < board.latest ? '当日' : '今日'
   const signalLabel = dayLabel + '信号'
   const views = [
-    { label: signalLabel, hint: signalHints[key] },
+    { label: signalLabel, hint: custom ? '完整条件从不符合变为符合才提示，前值未知不新增。' : signalHints[key] },
     { label: '全部符合', hint: allMatchesHint },
     { label: '统计', hint: undefined },
   ]
   const trendTitle = key === 'drawdownRepair'
     ? '调整周期走势'
-    : `近${key === 'volumeMove' ? 15 : (board?.meta?.params.days ?? 20)}日走势`
+    : `近${key === 'volumeMove' ? 15 : (board?.custom?.display.chart ?? board?.meta?.params.days ?? 20)}日走势`
   const rows = (board?.items ?? [])
     .filter(
       (r) =>
@@ -279,7 +278,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     <div className="db-values">
       {columns.map(f => (
         <span key={f}>
-          {indicators[f].label}
+          {indicators[f]!.label}
           <b>{metric(f, s.measurements)}</b>
         </span>
       ))}
@@ -380,6 +379,20 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             </span>
           </button>
         ))}
+        {!!Object.keys(board?.customs ?? {}).length && (
+          <label className="db-custom" data-active={custom}>
+            <strong>自定义</strong>
+            <select aria-label="自定义榜单" title={custom ? boardName : undefined} value={custom ? key : ''} onChange={e => {
+              setLoading(true)
+              setKey(e.target.value)
+            }}>
+              <option value="" disabled>选择规则</option>
+              {Object.entries(board?.customs ?? {}).map(([id, r]) =>
+                <option key={id} value={id}>{r.name} · v{r.version}{r.enabled ? '' : ' · 停用'}</option>)}
+            </select>
+            {custom && <span className="db-counts">{signalLabel} {count?.changed ?? '—'} · 全部符合 {count?.matched ?? '—'}</span>}
+          </label>
+        )}
       </div>
       <div className={'db-tools db-bar' + (more ? ' db-expanded' : '')}>
         <div className="db-segment">
@@ -411,10 +424,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           {filtered ? ' •' : ''}
         </button>
         <div className="db-extras">
-          <select aria-label={typeHeaders[key]} value={filters.kind} onChange={(e) => filter({ kind: e.target.value })}>
-            <option value="">{key === 'volumeMove' ? '全部方向' : key === 'steadyRise' ? '全部量能' : '全部阶段'}</option>
-            {kinds[key].map((k) => (
-              <option key={k} value={k}>{kindLabel(k)}</option>
+          <select aria-label={custom ? '命中类型' : typeHeaders[key]} value={filters.kind} onChange={(e) => filter({ kind: e.target.value })}>
+            <option value="">{key === 'volumeMove' ? '全部方向' : key === 'steadyRise' ? '全部量能' : custom ? '全部类型' : '全部阶段'}</option>
+            {(custom ? (board?.custom ? [board.custom.display.type] : []) : kinds[key]!).map((k) => (
+              <option key={k} value={k}>{custom ? k : kindLabel(k)}</option>
             ))}
           </select>
           <select aria-label="归类" value={filters.state} onChange={(e) => filter({ state: e.target.value })}>
@@ -438,7 +451,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ))}
           </select>
           {view !== 2 && props.active && (
-            <BoardSort key={key} rule={key} sort={sort} asc={asc} onChange={update} />
+            <BoardSort key={key} model={model} sort={sort} asc={asc} onChange={update} />
           )}
           <input
             type="search"
@@ -449,9 +462,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           />
         </div>
         <div className="db-actions">
-          <DailyParameters key={key} ruleKey={key} narrow={props.narrow} factsToken={props.factsToken ?? 0} onApplied={bump} />
+          <DailyParameters key={key} name={boardName} ruleKey={key} narrow={props.narrow} factsToken={props.factsToken ?? 0} onApplied={bump} />
           <button type="button" className="db-evaluate" aria-label={evaluateLabel}
-            title={evaluateLabel + ' · ' + rules[key] + (date ? ' · ' + date : '')}
+            title={evaluateLabel + ' · ' + boardName + (date ? ' · ' + date : '')}
             disabled={!date || busy || props.busy || loading} onClick={() => void evaluate()}>
             <DetailIcon name="update" />
             {!props.narrow && evaluateLabel}
@@ -521,6 +534,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           <>
             <div className="db-summary">
               <span>
+                {custom && board.custom && board.custom.name + ' · '}
                 {board.meta ? (origins[board.meta.source] ?? '原发布') : '未发布'}{' '}
                 {board.meta && 'v' + board.meta.version}
                 {count && ` · 可评估 ${count.evaluated}/${count.subjects} · 显示 ${rows.length} 只`}
@@ -556,12 +570,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                   <thead>
                     <tr>
                       <th>证券</th>
-                      <th>{typeHeaders[key]}</th>
+                      <th>{custom ? '命中类型' : typeHeaders[key]}</th>
                       <th className="db-trend-column">{trendTitle}</th>
                       {columns.map(f => (
                         <th key={f} aria-sort={sort === f ? (asc ? 'ascending' : 'descending') : undefined}>
                           <button onClick={() => chooseSort(f)}>
-                            {indicators[f].label}
+                            {indicators[f]!.label}
                             {sort === f ? (asc ? ' ↑' : ' ↓') : ''}
                           </button>
                         </th>
@@ -580,7 +594,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                           <Chart stock={s} rule={key} />
                         </td>
                         {columns.map(f => (
-                          <td data-label={indicators[f].label} key={f}>
+                          <td data-label={indicators[f]!.label} key={f}>
                             {metric(f, s.measurements)}
                           </td>
                         ))}

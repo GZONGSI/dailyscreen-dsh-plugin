@@ -35,9 +35,11 @@ class MonitoringService:
             current = conn.execute("SELECT evaluation_id FROM daily_current ORDER BY target_date,rule_key")
             ids = [row[0] for row in current]
             state = history.load(conn)
-            job = {k: history.progress(state, k) for k in parameters.DEFAULTS}
+            job = {k: history.progress(state, k) for k in state["rules"]}
             version = conn.execute("SELECT max(version) FROM daily_versions").fetchone()[0]
-            return dict(running=self._run_lock.locked(), publishedSignature=daily._digest([ids, version, job, self.calendar_status]))
+            revisions = list(map(tuple, conn.execute(
+                "SELECT id,max(version) FROM indicator_versions WHERE json_type(body,'$.definition.measures')='array' GROUP BY id")))
+            return dict(running=self._run_lock.locked(), publishedSignature=daily._digest([ids, version, revisions, job, self.calendar_status]))
 
     def start(self):
         if self._thread is None and not self._stop.is_set() and self._auto_check:

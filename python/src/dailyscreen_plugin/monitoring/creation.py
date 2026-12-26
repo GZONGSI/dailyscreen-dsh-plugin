@@ -19,6 +19,7 @@ METRICS = {
     "return": ("涨跌幅", "%", "100 × (期末收盘 ÷ 期初收盘 − 1)"),
     "volume": ("日均成交量", "手", "窗口内成交量合计 ÷ 交易日数"),
     "volumeRatio": ("缩量比", "倍", "近三日均量 ÷ 此前十日均量，越小表示缩量越明显"),
+    "member": ("属于观察组", "是/否", "按判定日组成员记录，属于指定组为 1"),
     "imports": ("累计入选天数", "天", "截至当日，按导入日期去重计数"),
     "dismissed": ("曾被暂不关注", "次", "截至当日，归类历史中进入暂不关注的次数"),
     "rising": ("连续上涨", "是/否", "窗口内每日收盘高于前一交易日为 1，否则为 0"),
@@ -82,7 +83,10 @@ def measure(m, rows, existing):
             info["window"] = n
         return info, compiled
     key = m.get("metric")
-    if not isinstance(key, str) or key not in METRICS or set(m) - {"metric", "offset", "window"}:
+    if key == "member" and set(m) == {"metric", "groupId"} and label(m["groupId"]):
+        name, unit, formula = METRICS[key]
+        return dict(name=name+" "+m["groupId"], unit=unit, formula=formula, version=1, meaning=formula, limits="组历史缺失时不可判定"), None
+    if key == "member" or not isinstance(key, str) or key not in METRICS or set(m) - {"metric", "offset", "window"}:
         raise invalid("未知测量，请使用目录指标")
     name, unit, formula = METRICS[key]
     n = m.get("window")
@@ -170,6 +174,9 @@ def reading(m, compiled, bars, series, facts):
             result.update(net=closes[-1]-closes[0], path=math.fsum(abs(b-a) for a, b in zip(closes, closes[1:])))
         return result
     key = m["metric"]
+    if key == "member":
+        return (dict(value=int(m["groupId"] in facts["groups"])) if facts.get("groups") is not None
+                else dict(value=None, reason="观察组历史不完整"))
     if key in facts:
         return dict(value=facts[key]) if facts[key] is not None else dict(value=None, reason="归类历史不完整")
     if key == "volumeRatio":
@@ -220,7 +227,7 @@ def evaluate(d, fields, bars, series, facts, base):
 def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
     versions, config = parameters.get(conn)
     base = d["base"]
-    limit = config[base]["importDays"] if base else 60
+    limit = (previous or {}).get("importDays", config[base]["importDays"] if base else 60)
     info, pool = daily.snapshot(conn, target, now, limit, allowed=allowed)
     imports, dismissed = business_facts(conn, target)
     original = previous and previous["definition"]
@@ -243,7 +250,7 @@ def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
             baseline = outcome["matched"]
             if baseline is None:
                 reason = outcome["reason"]
-        facts = dict(imports=imports.get(sid, 0), dismissed=None if scope["classificationGap"] else dismissed.get(sid, 0))
+        facts = dict(groups=scope["groupIds"], imports=imports.get(sid, 0), dismissed=None if scope["classificationGap"] else dismissed.get(sid, 0))
         series = Series(b.close for b in bars)
         result = evaluate(d, fields, bars, series, facts, baseline)
         before = evaluate(original, old_fields, bars, series, facts, baseline)["matched"] if original else baseline
@@ -402,6 +409,7 @@ def plan(core, conn, item, sid):
     if previous and d == previous["definition"] and enabled == previous["enabled"]:
         raise invalid("规则内容与启停状态均未改变")
     row = rule_row(d, rows, enabled)
+    row.update(importDays=summary["importDays"], baseParams=parameters.enabled({"base": dict(summary["parameters"] or {}, enabled=True)})["base"])
     batch = [*[[k, v, r] for (k, v), r in pending.items()], [d["id"], version+1, row]]
     effect = dict(**summary, enabled=enabled, version=version+1, definition=d)
     return dict(item=item, before=dict(snapshot=snapshot), important=True, key=["custom", d["id"]],

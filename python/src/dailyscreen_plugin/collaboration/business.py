@@ -48,7 +48,7 @@ def facts(conn, item):
     """只固定本操作涉及的业务版本、原值和关联对象。"""
     action = item["action"]
     if action == "parameters":
-        keys = parameters.keys_for(item)
+        keys = parameters.keys_for(item, conn)
         versions, config = parameters.get(conn)
         return dict(versions={k: versions[k] for k in keys}, config={k: config[k] for k in keys})
     if action == "group.create":
@@ -101,7 +101,7 @@ def prepare(core, conn, item, sid=None):
         diff = parameters.preview(conn, args)["diff"]
         if not diff and "restore" not in args:
             return None
-        return dict(item=item, before=before, effect=dict(diff=diff), important="restore" in args or
+        return dict(item=item, before=before, effect=dict(diff=diff), important="restore" in args or any(k not in parameters.DEFAULTS for k in before["versions"]) or
                     any(d["field"] == "enabled" for d in diff), key=["parameters"], command=parameters.APPLY,
                     args=args, objects=[{"kind": "monitoring-rule", "id": k} for k in sorted({d["ruleKey"] for d in diff})]
                     or [{"kind": "monitoring-rule", "id": item["ruleKey"]}])
@@ -203,6 +203,7 @@ def run_item(core, conn, row, actor, now, prepared_change=None):
             fingerprint=request_fingerprint(actor, row["item"]["action"], row["args"]),
         ):
             raise invalid("指标操作已结算，请核对原回执")
+        core.monitoring.request_check()
         return result
     from ..core import ActorContext
     answer = core._run_command(row["requestId"], actor, row["command"], row["args"], now,

@@ -25,6 +25,7 @@ def frame(storage, day, now, version=None, *, selected=None, only=None, evaluati
             return published(conn, day, evaluation_id, only)
         key = only or selected
         versions, config = p.get(conn)
+        versions = {k: v for k, v in versions.items() if k in builtin.DEFAULTS}
         chosen, values = p.get(conn, version, key=key)
         if only:
             versions, config = chosen, values
@@ -33,6 +34,8 @@ def frame(storage, day, now, version=None, *, selected=None, only=None, evaluati
             # 其它榜以各自现行参数作对照，不套用本榜版本号。
             versions.update(chosen)
             config.update(values)
+            if key not in p.DEFAULTS:
+                config[key]["enabled"] = True
         captured = daily.capture_config(conn, day.isoformat(), now, versions, config)
     _, params, coverage, results = daily.compute_config(captured)
     return {
@@ -72,6 +75,8 @@ def kind(key, item):
         return {"up": "上涨", "down": "下跌"}.get(m["direction"], "方向变化")
     if key == "steadyRise":
         return {"shrink": "量缩", "expand": "量增", "flat": "量平"}.get(m["volumeClass"], "量能未知")
+    if key not in builtin.DEFAULTS:
+        return m["type"]
     return ["未达标", "初步反弹", "接近前高", "收复前高"][m["stage"]]
 
 
@@ -147,7 +152,7 @@ def board(conn, core, key, days, frames, payload):
             "volumeMove": 15,
             "steadyRise": part["params"].get("days", 20),
             "drawdownRepair": m.get("age", 15) + 5,
-        }[key]
+        }.get(key, part["params"].get("custom", {}).get("display", {}).get("chart", 60))
         bars, basis = daily.timeline(conn, sid, days, periods[sid])
         chart = []
         if item["basis"]["digest"] == basis["digest"]:
@@ -180,6 +185,7 @@ def board(conn, core, key, days, frames, payload):
         counts=counts,
         items=items,
         groups=groups,
+        custom=part["params"].get("custom") if part else None,
         meta={k: v for k, v in part.items() if k != "rows"} if part else None,
         gaps=gaps,
     )
@@ -189,24 +195,30 @@ def read(core, operation, payload):
     from . import board_statistics, history
 
     key = payload.get("ruleKey")
-    if key not in tuple(p.DEFAULTS):
-        raise invalid("请选择内置榜单")
+    if not isinstance(key, str):
+        raise invalid("请选择榜单")
     now = core._clock()
     if operation == STATISTICS and "cursor" in payload:
         return board_statistics.advance(core, payload)
     with core.storage.transaction(read_only=True) as conn:
+        from . import custom
+        archive = custom.records(conn)
+        if key not in p.DEFAULTS and key not in archive:
+            raise invalid("请选择已有榜单")
+        customs = {k: dict(name=row["definition"]["name"], enabled=row["enabled"], version=v)
+                   for k, chain in archive.items() for v, row in [next(iter(chain.items()))]}
         latest = p.latest(conn, now)
         target = payload.get("targetDate") or latest
         job = history.progress(history.load(conn), key)
         job["calendar"] = None
         status = core.monitoring.calendar_status
         if status and job["state"] != "paused":
-            peers = p.DEFAULTS.keys() - {key}
+            peers = (p.DEFAULTS.keys() | customs.keys()) - {key}
             target_days = p.lookback(conn, reserve=True, exclude=peers)
             if status["covered"] < target_days:
                 job["calendar"] = dict(status, minimum=p.lookback(conn, exclude=peers), target=target_days)
         if not target:
-            return dict(latest=None, dates=[], publishedDates=[], job=job, counts={}, items=[], groups={}, meta=None, gaps=[])
+            return dict(customs=customs, latest=None, dates=[], publishedDates=[], job=job, counts={}, items=[], groups={}, meta=None, gaps=[])
         end = date.fromisoformat(normalize_date(target, "targetDate"))
         floor, days = daily.calendar(conn, end, now)
         version = payload.get("version")
@@ -225,6 +237,7 @@ def read(core, operation, payload):
             if d.isoformat()[:7] in months
         ]
         calendar = dict(
+            customs=customs,
             targetDate=target,
             latest=latest,
             dates=dates,

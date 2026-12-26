@@ -15,12 +15,16 @@ from .models import invalid, normalize_date
 def load(conn):
     row = conn.execute("SELECT state FROM daily_work").fetchone()
     state = json.loads(row[0]) if row else {}
+    from . import custom
+    keys = [*p.DEFAULTS, *custom.records(conn)]
     if "rules" in state:
+        for k in keys:
+            state["rules"].setdefault(k, dict(signature=None, dates=[], total=0, paused=False))
         return state
     start = state.pop("start", None)
     return dict(start=start, rules={
         k: dict({"signature": None, "dates": [], "total": 0, "paused": False}, **state)
-        for k in p.DEFAULTS
+        for k in keys
     })
 
 
@@ -49,6 +53,12 @@ def progress(state, key):
     )
 
 
+def original_versions(payload, preview):
+    if "restore" in payload:
+        return {payload["ruleKey"]: 1 if payload["restore"] == "default" else payload["restore"]}
+    return preview["versions"]
+
+
 def capture_change(conn, now, payload):
     preview = p.preview(conn, payload)
     if not preview["diff"] and "restore" not in payload:
@@ -56,7 +66,7 @@ def capture_change(conn, now, payload):
     target = p.latest(conn, now)
     versions = {k: v + 1 for k, v in preview["versions"].items()}
     inputs = signature(conn, target, preview["config"])
-    captured = daily.capture_config(conn, target, now, versions, preview["config"]) if target else None
+    captured = daily.capture_config(conn, target, now, versions, preview["config"], original=original_versions(payload, preview)) if target else None
     return preview, target, inputs, captured
 
 
@@ -90,7 +100,7 @@ def change(core, request, payload, *, control=False):
         if control:
             key = payload.get("ruleKey")
             action = payload.get("action")
-            if key not in tuple(p.DEFAULTS) or set(payload) != {"ruleKey", "action"}:
+            if key not in tuple(job["rules"]) or set(payload) != {"ruleKey", "action"}:
                 raise invalid("请选择补算榜单")
             part = job["rules"][key]
             if action == "calendar":
@@ -112,6 +122,12 @@ def change(core, request, payload, *, control=False):
             for key, number in versions.items():
                 record = dict(ruleKey=key, version=number, values=preview["config"][key])
                 diff = [item for item in preview["diff"] if item["ruleKey"] == key]
+                if key not in p.DEFAULTS:
+                    from . import custom, indicators
+                    row = custom.revise(conn, key, original_versions(payload, preview)[key], record["values"],
+                                        source, payload.get("reason", ""), diff)
+                    indicators.persist(conn, {(key, number): row}, stamp)
+                    continue
                 conn.execute(
                     "INSERT INTO daily_versions(effective,config,diff,created_at,source,reason) VALUES(?,?,?,?,?,?)",
                     (effective, daily._json(record), daily._json(diff), stamp, source, payload.get("reason", "")),
@@ -163,7 +179,7 @@ def query(core, kind, payload):
             if key:
                 result["job"] = progress(state, key)
             else:
-                result["jobs"] = {k: progress(state, k) for k in p.DEFAULTS}
+                result["jobs"] = {k: progress(state, k) for k in state["rules"]}
             return result
         return dict(**p.preview(conn, payload), targetDate=p.latest(conn, now))
 
@@ -218,14 +234,17 @@ def trial(storage, now, payload):
             if signature(conn, target, versions) != stamp:
                 raise invalid("试算依据已变化，请从头重新试算")
             populations = {n: daily.snapshot(conn, day, now, n, allowed=allowed) for n in periods}
+            contexts = [{name: daily.context(conn, day, now, values["importDays"],
+                            populations[values["importDays"]][1], versions, {name: values})
+                         for name, values in config.items() if values["enabled"]} for config in configs]
         summaries = []
-        for config in configs:
+        for config, ctx in zip(configs, contexts):
             params = p.enabled(config)
             summary = {}
             for name in config:
                 period = config[name]["importDays"]
                 coverage, inputs = populations[period]
-                results = daily.calculate(inputs, {name: params[name]}) if name in params else {}
+                results = daily.calculate(inputs, {name: params[name]}, *ctx[name]) if name in params else {}
                 items = results.get(name, [])
                 hits = {r["securityId"] for r in items if r["matched"]}
                 original = set(summaries[0][name]["matched"]) if summaries else hits
@@ -255,7 +274,10 @@ def signature(conn, latest, keys=None):
         (SELECT max(id) FROM candidate_history),(SELECT max(id) FROM observation_membership_events)""").fetchone()
     versions, _ = p.get(conn)
     selected = {k: versions[k] for k in (keys or versions)}
-    return daily._digest([builtin.ALGORITHM_VERSION, market.signature(conn), latest, list(counts), selected])
+    data = [builtin.ALGORITHM_VERSION, market.signature(conn), latest, list(counts), selected]
+    if selected.keys() - p.DEFAULTS.keys():
+        data.append(list(map(tuple, conn.execute("SELECT id,version FROM indicator_versions WHERE json_extract(body,'$.status')='fault' ORDER BY id,version"))))
+    return daily._digest(data)
 
 
 def process(service, conn):
@@ -264,12 +286,14 @@ def process(service, conn):
     with service._tx(conn):
         job = load(conn)
         latest = p.latest(conn, now)
-        if not latest or paused(job) == set(p.DEFAULTS):
+        if not latest or paused(job) == set(job["rules"]):
             return False
         if not job["start"]:
             first = conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0]
             job["start"] = first or latest
         rules = job["rules"]
+        from . import custom
+        archive = custom.records(conn)
         pending = {}
         changed = False
         for key, part in rules.items():
@@ -278,7 +302,8 @@ def process(service, conn):
             sig = signature(conn, latest, [key])
             if part["signature"] != sig:
                 days = market.trade_dates(conn, start=date.fromisoformat(job["start"]), end=date.fromisoformat(latest))
-                dates = [day.isoformat() for day in reversed(days)]
+                first = custom.effective(archive[key][1]) if key in archive else job["start"]
+                dates = [day.isoformat() for day in reversed(days) if day.isoformat() >= first]
                 part.update(signature=sig, dates=dates, total=len(dates), error=None)
                 changed = True
             if part["dates"] and not part.get("error"):
@@ -288,7 +313,20 @@ def process(service, conn):
         if not pending:
             return False
         target = max(pending.values())
-        keys = [k for k in p.DEFAULTS if pending.get(k) == target]
+        keys = [k for k in rules if pending.get(k) == target]
+        # 异常依赖只阻止本榜的新计算，保留已有发布。
+        if archive:
+            versions, config = p.get(conn, day=target)
+            for k in list(keys):
+                if k in archive and config[k]["enabled"]:
+                    try:
+                        custom.capture(conn, versions, {k: config[k]})
+                    except DomainError as exc:
+                        rules[k]["error"] = str(exc)
+                        keys.remove(k)
+                        save(conn, job)
+            if not keys:
+                return any(not rules[k].get("error") for k in pending)
     try:
         with service._tx(conn, read_only=True):
             captured = daily.capture(conn, target, now, keys)

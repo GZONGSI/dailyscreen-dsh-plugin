@@ -111,6 +111,7 @@ const required = [
   'python/src/dailyscreen_plugin/monitoring/models.py',
   'python/src/dailyscreen_plugin/monitoring/builtin.py',
   'python/src/dailyscreen_plugin/monitoring/daily.py',
+  'python/src/dailyscreen_plugin/monitoring/custom.py',
   'python/src/dailyscreen_plugin/monitoring/parameters.py',
   'python/src/dailyscreen_plugin/monitoring/history.py',
   'python/src/dailyscreen_plugin/monitoring/boards.py',

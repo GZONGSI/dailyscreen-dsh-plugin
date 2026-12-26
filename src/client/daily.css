@@ -47,6 +47,25 @@
     grid-template-columns: repeat(3, 1fr);
     gap: 8px;
   }
+  & .db-tabs:has(.db-custom) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  & .db-custom {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 8px;
+    border: 1px solid var(--ds-border);
+    border-radius: var(--round);
+  }
+  & .db-custom select {
+    min-width: 0;
+    flex: 1 1 96px;
+  }
+  & .db-custom[data-active=true] {
+    border-color: var(--ds-accent);
+  }
   & .db-tabs button {
     display: flex;
     align-items: baseline;
@@ -672,6 +691,9 @@
 }
 @container daily (max-width:570px) {
   .dailyscreen-workbench .db-root {
+    & .db-tabs:has(.db-custom) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     & .db-tabs {
       gap: 4px;
     }

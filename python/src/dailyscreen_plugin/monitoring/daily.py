@@ -170,13 +170,33 @@ def snapshot(conn, target, now, limit=IMPORT_DAYS, *, allowed=None):
     return coverage, inputs
 
 
-def calculate(inputs, params):
+def context(conn, day, now, limit, inputs, versions, params):
+    from . import custom
+    plans = custom.capture(conn, versions, params)
+    if not plans:
+        return ()
+    start, days = calendar(conn, day, now)
+    snapshots = [custom.facts(conn, day, {sid: v[0] for sid, v in inputs.items()}, None)]
+    if len(days) > 1:
+        snapshots.append(custom.facts(conn, days[-2], *scope_at(conn, start, days[:-1], limit)))
+    return plans, snapshots
+
+
+def calculate(inputs, params, plans=None, snapshots=None):
+    from ..domain import DomainError
+    from . import custom
     results = {key: [] for key in params}
     for sid, (facts, rows, basis) in inputs.items():
         if facts["scopeGap"]:
             outcomes = {key: builtin.unknown("business", rows[-1].date, facts["scopeGap"]) for key in params}
         else:
             outcomes = builtin.evaluate_rules(rows, params, truncated=basis.get("calendarTruncated", False))
+            cache = {(0, k, tuple(sorted(params[k].items()))): v for k, v in outcomes.items()} if plans else {}
+            for key, plan in (plans or {}).items():
+                try:
+                    outcomes[key] = custom.evaluate(plan, sid, rows, snapshots, basis.get("calendarTruncated", False), cache)
+                except (ArithmeticError, ValueError, DomainError) as exc:
+                    outcomes[key] = builtin.unknown("error", rows[-1].date, f"计算异常 {exc}")
         for key, outcome in outcomes.items():
             results[key].append(dict(securityId=sid, scope=facts, basis=basis, **outcome))
     return results
@@ -189,7 +209,7 @@ def capture(conn, target, now, keys=None):
     return capture_config(conn, target, now, versions, config)
 
 
-def capture_config(conn, target, now, versions, config):
+def capture_config(conn, target, now, versions, config, *, original=None):
     active = parameters.enabled({k: config[k] for k in versions})
     day = date.fromisoformat(target)
     if not active:
@@ -199,7 +219,8 @@ def capture_config(conn, target, now, versions, config):
     for limit in dict.fromkeys(config[k]["importDays"] for k in active):
         group = {k: v for k, v in active.items() if config[k]["importDays"] == limit}
         info, inputs = snapshot(conn, day, now, limit)
-        groups.append((group, info, inputs))
+        ctx = context(conn, day, now, limit, inputs, original or versions, group)
+        groups.append((group, info, inputs, ctx))
     return versions, active, groups
 
 
@@ -207,9 +228,12 @@ def compute_config(captured):
     """从已固定的输入计算。调用方须先结束读取事务。"""
     versions, active, groups = captured
     coverage, results = {}, {}
-    for group, info, inputs in groups:
+    for group, info, inputs, ctx in groups:
         coverage.update(dict.fromkeys(group, info))
-        results.update(calculate(inputs, group))
+        results.update(calculate(inputs, group, *ctx))
+        if ctx:
+            for key, (meta, _) in ctx[0].items():
+                active[key] = dict(active[key], custom=meta)
     return versions, active, coverage, results
 
 
@@ -229,6 +253,10 @@ def publish(conn, target, stamp, data, source):
             (r["securityId"], r["scope"], {k: v for k, v in r["basis"].items() if k != "seriesVersion"})
             for r in items
         ]
+        if key not in builtin.DEFAULTS:
+            bases.append([(r["measurements"], r["matched"], r["changed"]) for r in items])
+            from . import indicators
+            indicators.record_usage(conn, key, version, target)
         identity = "daily-" + _digest([definition, bases])
         old = conn.execute(
             "SELECT e.definition FROM daily_current c JOIN daily_evaluations e USING(evaluation_id) WHERE c.target_date=? AND c.rule_key=?",
@@ -276,7 +304,7 @@ def publish(conn, target, stamp, data, source):
 
 def run(storage, request, payload):
     key = payload.get("ruleKey")
-    if set(payload) - {"targetDate", "ruleKey"} or (key is not None and key not in tuple(builtin.DEFAULTS)):
+    if set(payload) - {"targetDate", "ruleKey"} or (key is not None and not isinstance(key, str)):
         raise invalid("每日评估只接受交易日及可选榜单")
     keys = [key] if key else None
     target = normalize_date(payload["targetDate"], "targetDate")
@@ -284,6 +312,8 @@ def run(storage, request, payload):
         from . import history
 
         latest = parameters.latest(conn, request.now)
+        if key is not None and key not in parameters.get(conn)[0]:
+            raise invalid("未知榜单")
         first = history.load(conn)["start"] or conn.execute("SELECT min(target_date) FROM daily_current").fetchone()[0] or latest
         if not first or not latest or target > latest:
             raise invalid("没有可用的正式行情，请先更新行情")
@@ -319,8 +349,8 @@ def read(storage, payload):
     ):
         raise invalid("无效的证券范围")
     key, sid, identity = (payload.get(k) for k in ("ruleKey", "securityId", "evaluationId"))
-    if key is not None and key not in tuple(builtin.DEFAULTS):
-        raise invalid("未知的内置规则")
+    if key is not None and not isinstance(key, str):
+        raise invalid("未知榜单")
     for field in (sid, identity):
         if field is not None and (not isinstance(field, str) or not field.strip()):
             raise invalid("securityId 和 evaluationId 须为非空字符串")
@@ -331,6 +361,8 @@ def read(storage, payload):
         raise invalid("请指定一次原发布及有效的起始行")
     evaluations = []
     with storage.transaction(read_only=True) as conn:
+        if key is not None and key not in parameters.get(conn)[0]:
+            raise invalid("未知榜单")
         for row in conn.execute(
             """SELECT e.* FROM daily_evaluations e LEFT JOIN daily_current c
                ON c.target_date=e.target_date AND c.rule_key=e.rule_key

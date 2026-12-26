@@ -39,13 +39,14 @@ function Publication({ day, entry }: { day: string; entry: Actual['evaluations']
 }
 
 const sources: Record<string, string> = {
-  conversation: '原生会话', workbench: '工作台', default: '初始配置', actual: '当日发布',
+  creation: '规则创造', conversation: '原生会话', workbench: '工作台', default: '初始配置', actual: '当日发布',
   backfill: '迟到补算', parameters: '调参重评', correction: '数据更正',
 }
 const value = (v: boolean | number) => typeof v === 'boolean' ? (v ? '启用' : '停用') : String(v)
 const diffText = (rows: Diff[]) => rows.map(d => d.label + ' ' + value(d.before) + ' → ' + value(d.after)).join('，')
 
-export function DailyParameters({ ruleKey, factsToken, onApplied, narrow }: {
+export function DailyParameters({ ruleKey, name = rules[ruleKey], factsToken, onApplied, narrow }: {
+  name?: string
   ruleKey: Rule
   factsToken: number
   onApplied?: () => void
@@ -146,13 +147,13 @@ export function DailyParameters({ ruleKey, factsToken, onApplied, narrow }: {
   const row: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBlock: 10 }
   return <>
     <button type="button" onClick={() => { ref.current?.showModal(); void run(refresh) }}
-      aria-label={rules[ruleKey] + '参数'} title={rules[ruleKey] + '参数'}>
+      aria-label={name + '参数'} title={name + '参数'}>
       <DetailIcon name="sliders" />
       {!narrow && '参数'}
     </button>
-    <dialog ref={ref} onClose={() => { stop.current = true }} aria-label={rules[ruleKey] + '参数与历史'} style={{ width: 'min(840px, 92vw)', maxHeight: '85vh', overflow: 'auto',
+    <dialog ref={ref} onClose={() => { stop.current = true }} aria-label={name + '参数与历史'} style={{ width: 'min(840px, 92vw)', maxHeight: '85vh', overflow: 'auto',
       background: 'Canvas', color: 'CanvasText', border: '1px solid GrayText', borderRadius: 12, padding: 16, fontSize: 'var(--ds-size-body)' }}>
-      <div style={row}><strong style={{ marginRight: 'auto', fontSize: 'var(--ds-size-section)' }}>{rules[ruleKey]}参数与历史 {catalog && '· v' + catalog.version}</strong>
+      <div style={row}><strong style={{ marginRight: 'auto', fontSize: 'var(--ds-size-section)' }}>{name}参数与历史 {catalog && '· v' + catalog.version}</strong>
         <button type="button" disabled={busy} onClick={() => void run(refresh)}>重新读取</button>
         <button type="button" onClick={() => ref.current?.close()}>关闭</button></div>
       {message && <p role="status" style={{ whiteSpace: 'normal' }}>{message}</p>}

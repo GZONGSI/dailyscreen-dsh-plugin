@@ -361,7 +361,7 @@ export function DailyStatistics({
               </div>
             ))}
           </details>
-          {version && <small>重叠对照采用另外两榜各自的现行参数。</small>}
+          {version && <small>重叠对照采用其他内置榜各自的现行参数。</small>}
           <div className="db-panels">
             {keys
               .filter((k) => k !== rule)

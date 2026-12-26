@@ -13,7 +13,7 @@ import { test } from 'node:test'
 import { build } from 'esbuild'
 
 import { repoRoot } from './harness.ts'
-import { indicators, rankings } from '../src/client/daily-model.ts'
+import { boardModel, indicators, rankings } from '../src/client/daily-model.ts'
 import { ObservationGroupCache } from '../src/client/observation-group-cache.ts'
 
 /** 假 React：只提供组件函数在 render 期用到的成员。 */
@@ -303,6 +303,22 @@ test('三榜迷你折线按走向着色，缺口断线，末点跟随最后一�
   }
 })
 
+test('自定义榜沿用发布的列顺序和未单列的默认排序，读数独立于另一榜的同名版本', () => {
+  const custom = {
+    name: '缩量回踩', definition: { id: 'pullback' }, formula: '缩量',
+    fields: [{ label: '缩量比', unit: 'ratio' }, { label: '涨跌', unit: '%' }],
+    display: { columns: [1], sort: 0, direction: 'asc', chart: 60, type: '回踩' },
+  }
+  const model = boardModel('pullback', custom)
+  assert.deepEqual(model.columns, ['1'])
+  assert.deepEqual(model.defaultSort, { sort: '0', asc: true })
+  const m = { values: [{ value: 0.613 }, { value: -5 }] }
+  assert.equal(model.indicators['0']!.read(m), 0.613)
+  assert.equal(model.metric('0', m), '0.61')
+  assert.equal(model.metric('1', m), '-5.00%')
+  assert.deepEqual(boardModel('other', custom).columns, [])
+})
+
 test('量价榜默认只比较达标窗口最大量比，选择列后按该列原值排序', () => {
   const m = { single: { matched: false, multiple: 7 }, pair: { matched: true, multiple: 5 } }
   const primary = indicators[rankings.volumeMove.defaultSort.sort]
@@ -449,7 +465,7 @@ test('排序入口与表头联动，布局切换保留顺序，缺值始终排�
   try {
     const render = (view = 1) => collectElements(hooks.render(DailyBoards, { active: true, view, onCalendar() {} }))
     const rows = () => render().filter(n => n.props?.className === 'db-name').map(n => n.children[0])
-    const control = (n: ElementLike) => n.props?.rule === 'volumeMove' && 'sort' in n.props
+    const control = (n: ElementLike) => !!n.props?.model && 'sort' in n.props
     const click = (n: ElementLike) => (n.props!.onClick as () => void)()
     const choose = (label: string) => {
       const draw = () => collectElements(hooks.render(() => {

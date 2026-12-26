@@ -237,6 +237,13 @@ def calculate(core, now, key, days, floor, payload):
                 groups["gaps"][GAPS.get(item["status"], "未知")].append(idx)
                 continue
             assessed.append(idx)
+            if key not in builtin.DEFAULTS:
+                if item["matched"]:
+                    groups["命中类型"][kind].append(idx)
+                    if item["changed"] is not None:
+                        groups["条件变化"]["新进入" if item["changed"] else "持续符合"].append(idx)
+                elif item["measurements"].get("previous") is True:
+                    groups["条件变化"]["退出"].append(idx)
             if not item["matched"]:
                 continue
             matched.append(idx)
@@ -333,7 +340,7 @@ def report(core, now, key, days, floor, payload, stamp):
     while len(sessions) >= 4:
         sessions.pop(next(iter(sessions)))
     token = uuid4().hex
-    sessions[token] = dict(steps=steps, signature=stamp)
+    sessions[token] = dict(steps=steps, signature=stamp, ruleKey=key)
     return advance(core, dict(cursor=token))
 
 
@@ -372,10 +379,12 @@ def advance(core, payload):
     token = payload["cursor"]
     if not isinstance(token, str):
         raise invalid("统计查询编号无效")
+    session = sessions.get(token)
+    if session and payload.get("ruleKey", session["ruleKey"]) != session["ruleKey"]:
+        raise invalid("请选择原统计榜单")
     if payload.get("cancel"):
         sessions.pop(token, None)
         return dict(cancelled=True)
-    session = sessions.get(token)
     if not session:
         raise invalid("统计快照已释放，请重新查询")
     if "steps" in session:

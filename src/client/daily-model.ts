@@ -1,7 +1,7 @@
-export const rules = { volumeMove: '量价异动', steadyRise: '稳步上升', drawdownRepair: '回撤修复' }
-export type Rule = keyof typeof rules
+export const rules: Record<string, string> = { volumeMove: '量价异动', steadyRise: '稳步上升', drawdownRepair: '回撤修复' }
+export type Rule = string
 export const keys = Object.keys(rules) as Rule[]
-export const typeHeaders = { volumeMove: '异动类型', steadyRise: '量能变化', drawdownRepair: '修复阶段' }
+export const typeHeaders: Record<string, string> = { volumeMove: '异动类型', steadyRise: '量能变化', drawdownRepair: '修复阶段' }
 const kindLabels: Record<string, string> = {
   上涨: '放量上涨', 下跌: '放量下跌', 量增: '量增价升', 量平: '量平价升', 量缩: '量缩价升',
 }
@@ -14,7 +14,7 @@ export const states: Record<string, string> = {
   cleared: '已清理',
   unknown: '未知',
 }
-export const kinds = {
+export const kinds: Record<string, string[]> = {
   volumeMove: ['上涨', '下跌', '方向变化'],
   steadyRise: ['量增', '量平', '量缩', '量能未知'],
   drawdownRepair: ['初步反弹', '接近前高', '收复前高'],
@@ -28,6 +28,7 @@ export const origins: Record<string, string> = {
 }
 type Move = { matched: boolean | null; returnPct?: number; multiple?: number; reason?: string }
 interface Measures {
+  values?: { value: number | null; reason?: string }[]
   single?: Move
   pair?: Move
   direction?: string
@@ -72,6 +73,7 @@ export function signalNote(rule: Rule, stock: Stock) {
     const status = signal == null ? '信号未知' : !signal ? '持续' : stock.reason === '重新进入' ? '重新进入' : '新进入'
     return `连续${m.streakTruncated ? '至少' : ''} ${m.streak} 日 · ${status}`
   }
+  if (rule !== "drawdownRepair") return stock.reason
   return `前高后 ${m.age} 日 · ${signal ? '本轮首次' : '本轮已达'}`
 }
 interface Count {
@@ -81,6 +83,15 @@ interface Count {
   evaluated: number
 }
 export interface Board {
+  customs?: Record<string, { name: string; enabled: boolean; version: number }>
+  custom?: {
+    name: string
+    formula: string
+    definition: { id: string; base?: Rule }
+    baseParams?: Record<string, number>
+    fields: { label: string; unit: string }[]
+    display: { columns: number[]; sort: number; direction: string; chart: number; type: string }
+  } | null
   latest: string | null
   targetDate?: string
   dates: string[]
@@ -141,16 +152,12 @@ export const indicators = {
   age: { label: '距前高', unit: '日', read: m => m.age },
 } satisfies Record<string, Indicator>
 
-type IndicatorId = keyof typeof indicators
+type IndicatorId = string
 export interface BoardOrder {
   sort: IndicatorId
   asc: boolean
 }
-interface Ranking {
-  columns: IndicatorId[]
-  defaultSort: BoardOrder
-}
-export const rankings: Record<Rule, Ranking> = {
+export const rankings = {
   volumeMove: {
     columns: ['singleMultiple', 'singleReturn', 'pairMultiple', 'pairReturn'],
     defaultSort: { sort: 'matchedMultiple', asc: false },
@@ -163,12 +170,34 @@ export const rankings: Record<Rule, Ranking> = {
     columns: ['progressPct', 'depthPct', 'peak', 'low', 'age'],
     defaultSort: { sort: 'progressPct', asc: false },
   },
+} as const
+
+export function boardModel(key: Rule, custom?: Board['custom']) {
+  if (keys.includes(key)) {
+    const rank = rankings[key as keyof typeof rankings]
+    return { columns: [...rank.columns] as string[], defaultSort: rank.defaultSort, indicators: indicators as Record<string, Indicator>, metric }
+  }
+  const current = custom?.definition.id === key ? custom : undefined
+  const display = current?.display
+  const fields: Record<string, Indicator> = Object.fromEntries((current?.fields ?? [{ label: '指标', unit: '' }])
+    .map((f, i) => [String(i), {
+      label: f.label,
+      unit: f.unit === 'ratio' ? '' : f.unit === 'yuan' ? '元' : f.unit,
+      read: (m: Measures) => m.values?.[i]?.value,
+    }]))
+  return {
+    columns: (display?.columns ?? []).map(String),
+    defaultSort: { sort: String(display?.sort ?? 0), asc: display?.direction === 'asc' },
+    indicators: fields,
+    metric: (id: string, m: Measures, precise = false) => metric(id, m, precise, fields),
+  }
 }
 
-export function metric(id: IndicatorId, m: Measures, precise = false) {
-  const field: Indicator = indicators[id]
+export function metric(id: IndicatorId, m: Measures, precise = false, fields: Record<string, Indicator> = indicators) {
+  const field = fields[id]!
   const n = field.read(m)
   if (n == null) return '—'
+  if (field.unit === '是/否') return n === 1 ? '是' : '否'
   if (field.unit === '日') return (id === 'streak' && m.streakTruncated ? '≥' : '') + n + ' 日'
   const unit = field.unit ?? '%'
   if (precise) return (field.signed && n > 0 ? '+' : '') + Number(n.toPrecision(12)) + unit
