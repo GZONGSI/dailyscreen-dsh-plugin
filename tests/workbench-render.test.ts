@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import { build } from 'esbuild'
 
 import { repoRoot } from './harness.ts'
+import { indicators, rankings } from '../src/client/daily-model.ts'
 import { ObservationGroupCache } from '../src/client/observation-group-cache.ts'
 
 /** 假 React：只提供组件函数在 render 期用到的成员。 */
@@ -46,6 +47,8 @@ interface BuiltModule {
   ObservationGroupEditor: (props: Record<string, unknown>) => unknown
   GroupStarSection: (props: Record<string, unknown>) => unknown
   GroupPickerDialog: (props: Record<string, unknown>) => unknown
+  DailyParameters: (props: Record<string, unknown>) => unknown
+  DailyBoards: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   ResearchWorkspace: (props: Record<string, unknown>) => unknown
   BusinessStats: (props: Record<string, unknown>) => unknown
@@ -273,6 +276,184 @@ function collectElements(node: unknown, found: ElementLike[] = []): ElementLike[
   if (Array.isArray(element.children)) collectElements(element.children, found)
   return found
 }
+
+test('量价榜默认只比较达标窗口最大量比，选择列后按该列原值排序', () => {
+  const m = { single: { matched: false, multiple: 7 }, pair: { matched: true, multiple: 5 } }
+  const primary = indicators[rankings.volumeMove.defaultSort.sort]
+  assert.equal(primary.read(m), 5)
+  assert.equal(indicators.singleMultiple.read(m), 7)
+  m.single.matched = true
+  assert.equal(primary.read(m), 7)
+  assert.equal(indicators.pairMultiple.read(m), 5)
+})
+
+test('三榜卡片与切换入口共用信号日期和规则说明，零信号仍能切到全部符合', async () => {
+  const hooks = createHookRuntime()
+  hooks.react.useReducer = () => [0, () => undefined]
+  const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
+    "export { DailyBoards } from './src/client/daily-boards.tsx'",
+  ])
+  const restore = stubBrowserGlobals()
+  const latest = '2026-12-24'
+  let day = latest
+  let view = 0
+  const stub = stubFetch(() => ({
+    latest, targetDate: day, groups: {}, gaps: [], items: [], job: { state: 'idle' },
+    counts: { volumeMove: { subjects: 5, evaluated: 5, matched: 3, changed: 0 } },
+  }))
+  try {
+    const render = () => collectElements(hooks.render(DailyBoards, {
+      active: true, day, view, setView: (v: number) => { view = v }, onCalendar() {},
+    }))
+    for (const [date, label] of [[latest, '今日信号'], ['2026-12-23', '当日信号']] as const) {
+      day = date
+      render()
+      if (day !== latest) hooks.runPendingEffects()
+      await new Promise(resolve => setImmediate(resolve))
+      const tree = render()
+      const tabs = collectElements(tree.find(n => n.props?.className === 'db-tabs')).filter(n => n.type === 'button')
+      assert.equal(tabs.length, 3)
+      assert.ok(tabs.every(tab => elementText(tab).includes(label) && elementText(tab).includes('全部符合')))
+      assert.match(elementText(tabs[0]), /信号 0.*全部符合 3/)
+      assert.match(String(tabs[0]?.props?.title), /单日达标/)
+      assert.match(String(tabs[1]?.props?.title), /重新符合/)
+      assert.match(String(tabs[2]?.props?.title), /接近前高/)
+      const button = (text: string) => tree.find(n => n.type === 'button' && elementText(n) === text)!
+      assert.equal(button(label).props?.title, tabs[0]?.props?.title)
+      assert.ok(button('全部符合'))
+      assert.ok(tree.some(n => n.props?.className === 'db-empty' && elementText(n).includes('没有触发信号')))
+    }
+    const jump = render().find(n => n.type === 'button' && elementText(n) === '查看全部符合 3 只')!
+    ;(jump.props!.onClick as () => void)()
+    assert.equal(view, 1)
+  } finally { stub.restore(); restore() }
+})
+
+test('排序入口与表头联动，布局切换保留顺序，缺值始终排末尾', async () => {
+  const hooks = createHookRuntime()
+  hooks.react.useReducer = () => [0, () => undefined]
+  const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
+    "export { DailyBoards } from './src/client/daily-boards.tsx'",
+  ])
+  const restore = stubBrowserGlobals()
+  const stub = stubFetch(() => ({
+    counts: {}, groups: {}, gaps: [], job: { state: 'idle' },
+    items: [['B', 2], ['A', 2], ['C', 5], ['D', null]].map(([name, multiple], i) => ({
+      name, securityId: name, scope: { groupIds: [] }, currentGroups: [], changed: true,
+      measurements: { single: { matched: true, multiple }, pair: { matched: i === 0, multiple: 8 } },
+    })),
+  }))
+  try {
+    const render = (view = 1) => collectElements(hooks.render(DailyBoards, { active: true, view, onCalendar() {} }))
+    const rows = () => render().filter(n => n.props?.className === 'db-name').map(n => n.children[0])
+    const control = (n: ElementLike) => n.props?.rule === 'volumeMove' && 'sort' in n.props
+    const click = (n: ElementLike) => (n.props!.onClick as () => void)()
+    const choose = (label: string) => {
+      const draw = () => collectElements(hooks.render(() => {
+        const sort = collectElements(DailyBoards({ active: true, view: 1, onCalendar() {} })).find(control)!
+        return (sort.type as (props: unknown) => unknown)(sort.props)
+      }, {}))
+      click(draw().find(n => n.props?.['aria-label'] === '排序')!)
+      click(draw().find(n => n.props?.['aria-label'] === label || n.children.includes(label))!)
+    }
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(rows(), ['B', 'C', 'A', 'D'])
+    choose('单日量比升序')
+    assert.deepEqual(rows(), ['A', 'B', 'C', 'D'])
+    click(render().find(n => n.type === 'button' && n.children.includes('单日量比'))!)
+    assert.equal(render().find(control)?.props?.asc, false)
+    click(render().find(n => n.props?.['aria-label'] === '走势墙')!)
+    assert.deepEqual(rows(), ['C', 'A', 'B', 'D'])
+    choose('恢复默认排序')
+    assert.deepEqual(rows(), ['B', 'C', 'A', 'D'])
+    assert.equal(render(2).find(control), undefined)
+  } finally { stub.restore(); restore() }
+})
+
+test('三榜按判定日观察关系筛选，多组不重复，未知不归入未观察', async () => {
+  const hooks = createHookRuntime()
+  hooks.react.useReducer = () => [0, () => undefined]
+  const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
+    "export { DailyBoards } from './src/client/daily-boards.tsx'",
+  ])
+  const restore = stubBrowserGlobals()
+  const stub = stubFetch(() => ({
+    groups: { a: '甲组', b: '乙组' }, counts: {}, gaps: [], job: { state: 'idle' },
+    items: [['a', 'b'], ['b'], [], null].map((groupIds, i) => ({
+      securityId: String(i), name: '股票' + i, scope: { groupIds }, currentGroups: [],
+      changed: true, measurements: {},
+    })),
+  }))
+  try {
+    const render = () => collectElements(hooks.render(DailyBoards, { active: true, view: 0, onCalendar() {} }))
+    const selector = () => render().find(n => n.props?.['aria-label'] === '观察组')!
+    const rows = () => render().filter(n => n.props?.className === 'db-name').map(n => n.children[0])
+    const choose = (label: string) => {
+      const picker = selector()
+      const option = collectElements(picker).find(n => n.type === 'option' && elementText(n) === label)!
+      const change = picker.props!.onChange as (event: unknown) => void
+      change({ target: { value: option.props!.value } })
+    }
+    render()
+    for (const rule of ['量价异动', '稳步上升', '回撤修复']) {
+      if (rule !== '量价异动') {
+        const tab = render().find(n => n.type === 'button' && elementText(n).startsWith(rule))!
+        ;(tab.props!.onClick as () => void)()
+        render()
+        hooks.runPendingEffects()
+      }
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(selector().props!.value, '')
+      assert.deepEqual(collectElements(selector()).filter(n => n.type === 'option').map(elementText),
+        ['不限观察', '全部观察', '未观察', '甲组', '乙组'])
+      choose('全部观察')
+      assert.deepEqual(rows(), ['股票0', '股票1'])
+      choose('未观察')
+      assert.deepEqual(rows(), ['股票2'])
+      choose('甲组')
+      assert.deepEqual(rows(), ['股票0'])
+      choose('不限观察')
+      assert.equal(rows().length, 4)
+    }
+  } finally { stub.restore(); restore() }
+})
+
+test('打开参数窗口时其它入口发布新版本，保留已编辑值、替换未编辑值并撤销确认', async () => {
+  const hooks = createHookRuntime()
+  const { DailyParameters } = await buildWorkbenchModule(hooks.react, [
+    "export { DailyParameters } from './src/client/daily-parameters.tsx'",
+  ])
+  const original = globalThis.fetch
+  let version = 1
+  globalThis.fetch = async url => jsonResponse(String(url).endsWith('preview') ? { diff: [] } : {
+    version, config: { steadyRise: { days: version === 1 ? 20 : 15, residualPct: 2 } },
+    rules: { steadyRise: { name: '稳步上升' } }, history: [], job: {},
+    fields: { days: { label: '窗口' }, residualPct: { label: '波动' } },
+  })
+  try {
+    const render = () => collectElements(hooks.render(DailyParameters, { ruleKey: 'steadyRise', factsToken: version }))
+    const dialog = render().find(n => n.type === 'dialog')!.props!.ref as { current: unknown }
+    dialog.current = { open: true, showModal() {} }
+    const button = (name: string) => render().find(n => n.type === 'button' && n.children.includes(name))
+    const click = async (name: string) => {
+      ;(button(name)!.props!.onClick as () => void)()
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    await click('参数')
+    const fields = () => render().filter(n => n.props?.type === 'number')
+    const edit = fields()[1]!.props!.onChange as (e: unknown) => void
+    edit({ target: { valueAsNumber: 1.5 } })
+    await click('预览修改')
+    assert.ok(button('确认生效'))
+    version++
+    render()
+    hooks.runPendingEffects()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(fields().map(n => n.props?.value), [15, 1.5])
+    assert.equal(button('确认生效'), undefined)
+  } finally { globalThis.fetch = original }
+})
 
 test('工作台渲染不回归：保留证券详情入口，取消复盘预填', async () => {
   const workspace = await buildWorkbenchModule()
@@ -1499,6 +1680,42 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   assert.equal(label(), '2026-11-07 至 2026-11-08')
   click('全部')
   assert.equal(label(), '全部日期')
+})
+
+test('窄栏只留日历图标，快捷区间以选中的截止日计算，切页保留高亮和日期', async () => {
+  const runtime = createHookRuntime()
+  const { MonitoringWorkspace } = await buildWorkbenchModule(runtime.react)
+  const nodes = (narrow = true) => collectElements(runtime.render(MonitoringWorkspace, { active: true, narrow }))
+  const trigger = () => nodes().find(n => n.props?.className === 'ds-monitor-date')!
+  const board = () => nodes().find(n => n.props?.onCalendar)!.props!
+  const click = (node: ElementLike) => (node.props!.onClick as () => void)()
+  const page = (name: string) => click(nodes().find(n => n.type === 'button' && elementText(n) === name)!)
+  function shortcuts(anchor: string) {
+    click(trigger())
+    const calendar = nodes().find(n => n.props?.quickActions)!
+    return collectElements((calendar.props!.quickActions as (day: string) => unknown)(anchor))
+  }
+  const dates = [15, 16, 17, 18, 21, 22].map(d => '2026-12-' + d)
+  ;(board().onCalendar as (v: unknown) => void)({ dates, latest: dates[5], publishedDates: [] })
+  assert.equal(elementText(trigger()), '')
+  assert.equal(trigger().props?.title, dates[5])
+  assert.equal(trigger().props?.['data-highlight'], undefined)
+  assert.equal(nodes().filter(n => n.type === 'button').length, 4)
+  const menu = shortcuts('2026-12-21').find(n => n.type === 'select')!
+  ;(menu.props!.onChange as (e: unknown) => void)({ target: { value: '5' } })
+  assert.equal(board().view, 2)
+  assert.equal(trigger().props?.title, '2026-12-15 至 2026-12-21')
+  assert.equal(trigger().props?.['data-highlight'], true)
+  page('业务统计')
+  assert.equal(trigger().props?.['data-highlight'], undefined)
+  page('研究成果')
+  assert.equal(trigger().props?.title, '全部日期')
+  page('规则榜单')
+  assert.equal(trigger().props?.title, '2026-12-15 至 2026-12-21')
+  assert.equal(elementText(nodes(false).find(n => n.props?.className === 'ds-monitor-date')), trigger().props?.title)
+  click(shortcuts('2026-12-21').find(n => elementText(n) === '最新')!)
+  assert.equal(trigger().props?.['data-highlight'], undefined)
+  assert.equal(board().day, '')
 })
 
 test('监控一级页签依次是规则榜单、业务统计、研究成果', async () => {

@@ -28,51 +28,72 @@ class RuleTest(unittest.TestCase):
     def test_move_windows_and_consecutive_events(self):
         rows = series([100] * 10 + [103, 107, 111, 111], [100] * 10 + [150, 200, 300, 100])
         for n in (11, 12, 13):
-            r = rules.volume_move(rows[:n], MOVE)
+            r = rules.evaluate_volume_move(rows[:n], MOVE)
             self.assertTrue(r["changed"])
             self.assertEqual(r["measurements"]["direction"], "up")
-        first = rules.volume_move(rows[:11], MOVE)["measurements"]
+        first = rules.evaluate_volume_move(rows[:11], MOVE)["measurements"]
         self.assertEqual(first["single"]["returnPct"], 3)
         self.assertIsNone(first["pair"]["matched"])
         self.assertIsNone(first["extreme"])
-        both = rules.volume_move(rows[:13], MOVE)["measurements"]
+        both = rules.evaluate_volume_move(rows[:13], MOVE)["measurements"]
         self.assertTrue(both["pair"]["matched"])
         self.assertEqual(both["pair"]["multiple"], 250 / 105)
-        self.assertFalse(rules.volume_move(rows, MOVE)["matched"])
+        self.assertFalse(rules.evaluate_volume_move(rows, MOVE)["matched"])
         flat = series([100] * 11 + [106, 106], [100] * 11 + [200, 100])
-        continued = rules.volume_move(flat, MOVE)
+        continued = rules.evaluate_volume_move(flat, MOVE)
         self.assertTrue(continued["matched"])
         self.assertFalse(continued["changed"])
         self.assertIsNone(
-            rules.volume_move(series([100] * 10 + [102, 105], [100] * 10 + [200, 100]), MOVE)["changed"]
+            rules.evaluate_volume_move(series([100] * 10 + [102, 105], [100] * 10 + [200, 100]), MOVE)["changed"]
         )
+
+    def test_zero_cutoffs_require_a_direction_in_each_window(self):
+        params = dict(MOVE, singlePct=0, pairPct=0)
+        rows = series([100] * 14, [100] * 12 + [200, 200])
+        flat = rules.evaluate_volume_move(rows, params)
+        self.assertFalse(flat["matched"])
+        for key in ("single", "pair"):
+            self.assertIsNone(flat["measurements"][key]["direction"])
+        # 今日平盘，只有两日达标。不会凭空生成方向反转。
+        rows[-2:] = series([105, 105], [200, 200])
+        result = rules.evaluate_volume_move(rows, params)
+        self.assertEqual(result["measurements"]["direction"], "up")
+        self.assertFalse(result["changed"])
+
+    def test_short_calendar_is_distinct_from_listing_age_and_missing_bars(self):
+        rows = series([100] * 9)
+        for key, result in rules.evaluate_rules(rows, truncated=True).items():
+            self.assertEqual(result["status"], "calendar", key)
+            self.assertEqual(rules.evaluate_rules(rows)[key]["status"], "insufficient")
+        rows[-1] = rules.Day(rows[-1].date, None, None, "missing")
+        self.assertEqual({r["status"] for r in rules.evaluate_rules(rows, truncated=True).values()}, {"missing"})
 
     def test_conflict_uses_yesterday_single_and_extreme_is_strict(self):
         rows = series([100] * 21 + [110, 105, 104], [100] * 21 + [200, 200, 150])
-        conflict = rules.volume_move(rows[:-1], MOVE)
+        conflict = rules.evaluate_volume_move(rows[:-1], MOVE)
         self.assertEqual(conflict["measurements"]["direction"], "upThenDown")
         self.assertTrue(conflict["changed"])
-        today = rules.volume_move(rows, MOVE)
+        today = rules.evaluate_volume_move(rows, MOVE)
         self.assertEqual(today["measurements"]["direction"], "down")
         self.assertFalse(today["changed"])
-        self.assertEqual(rules.volume_move(rows[:21], MOVE)["measurements"]["extreme"], "none")
-        self.assertEqual(rules.volume_move(rows[:22], MOVE)["measurements"]["extreme"], "high")
+        self.assertEqual(rules.evaluate_volume_move(rows[:21], MOVE)["measurements"]["extreme"], "none")
+        self.assertEqual(rules.evaluate_volume_move(rows[:22], MOVE)["measurements"]["extreme"], "high")
 
     def test_steady_precision_volume_and_events(self):
         # +--+ 与截距、时间均正交，残差 RMS 精确等于指定振幅。
         def sample(pct):
             return [100 * 1.003**i * math.exp(pct / 100 * (1, -1, -1, 1)[i % 4]) for i in range(20)]
 
-        self.assertFalse(rules.steady_rise(series(sample(2.004)), RISE)["matched"])
-        hit = rules.steady_rise(series(sample(2), [100] * 10 + [80] * 10), RISE)
+        self.assertFalse(rules.evaluate_steady_rise(series(sample(2.004)), RISE)["matched"])
+        hit = rules.evaluate_steady_rise(series(sample(2), [100] * 10 + [80] * 10), RISE)
         self.assertTrue(hit["matched"])
         self.assertIsNone(hit["changed"])
         self.assertEqual(hit["measurements"]["volumeClass"], "flat")
-        odd = rules.steady_rise(series([100, 101, 102], [100, None, 120]), dict(RISE, days=3))
+        odd = rules.evaluate_steady_rise(series([100, 101, 102], [100, None, 120]), dict(RISE, days=3))
         self.assertEqual(odd["measurements"]["volumeClass"], "expand")
         prices = [100] * 20 + [100 * 1.01**i for i in range(1, 26)]
         rows = series(prices + [50] + prices, [None] * (len(prices) * 2 + 1))
-        events = [rules.steady_rise(rows[:n], RISE) for n in range(20, len(rows) + 1)]
+        events = [rules.evaluate_steady_rise(rows[:n], RISE) for n in range(20, len(rows) + 1)]
         self.assertEqual([r["reason"] for r in events if r["changed"]], ["可核实历史内首次进入", "重新进入"])
         self.assertTrue(any(r["measurements"].get("exited") for r in events))
         self.assertFalse(events[-1]["changed"])
@@ -85,7 +106,7 @@ class RuleTest(unittest.TestCase):
         changes = []
         for i in range(19, len(rows)):
             step = state.step(rows[i], rows[i].close == max(r.close for r in rows[i - 19 : i + 1]), REPAIR)
-            replay = rules.drawdown_repair(rows[: i + 1], REPAIR)
+            replay = rules.evaluate_drawdown_repair(rows[: i + 1], REPAIR)
             replay["measurements"].pop("coverageFrom")
             self.assertFalse(replay["measurements"].pop("truncated"))
             self.assertEqual(replay, step)
@@ -99,16 +120,16 @@ class RuleTest(unittest.TestCase):
     def test_hidden_peak_does_not_turn_into_false_rebound(self):
         config = dict(REPAIR, peakDays=2, maxDays=3)
         bars = series([90, 100, 80, 90, 75, 70, 80])
-        self.assertFalse(rules.drawdown_repair(bars, config)["matched"])
-        self.assertIsNone(rules.drawdown_repair(bars[-5:], config, truncated=True)["matched"])
+        self.assertFalse(rules.evaluate_drawdown_repair(bars, config)["matched"])
+        self.assertIsNone(rules.evaluate_drawdown_repair(bars[-5:], config, truncated=True)["matched"])
         bars[1] = rules.Day(bars[1].date, None, None, "missing")
-        self.assertIsNone(rules.drawdown_repair(bars, config)["matched"])
+        self.assertIsNone(rules.evaluate_drawdown_repair(bars, config)["matched"])
         recovered = series([80, 90, 75, 70, 80, 100, 80, 90])
-        self.assertTrue(rules.drawdown_repair(recovered, config, truncated=True)["changed"])
+        self.assertTrue(rules.evaluate_drawdown_repair(recovered, config, truncated=True)["changed"])
 
     def test_repair_reset_jump_and_expiry(self):
         def result(tail):
-            return rules.drawdown_repair(series([100] * 20 + tail), REPAIR)
+            return rules.evaluate_drawdown_repair(series([100] * 20 + tail), REPAIR)
 
         self.assertTrue(result([80, 90, 70, 80])["changed"])
         self.assertFalse(result([80, 90, 80, 90])["changed"])
@@ -121,16 +142,16 @@ class RuleTest(unittest.TestCase):
     def test_gaps_are_not_filled_and_missing_comparison_is_unknown(self):
         rows = series([100] * 30 + [103], [100] * 30 + [150])
         rows[-12] = rules.Day(rows[-12].date, None, None, "suspended")
-        results = rules.evaluate(rows)
+        results = rules.evaluate_rules(rows)
         self.assertTrue(results["volumeMove"]["changed"])
         self.assertEqual(results["steadyRise"]["status"], "suspended")
         self.assertEqual(results["drawdownRepair"]["status"], "suspended")
         rows[-1] = rules.Day(rows[-1].date, None, None, "missing")
-        self.assertEqual(rules.volume_move(rows, MOVE)["status"], "missing")
-        self.assertEqual(rules.volume_move(series([100] * 12, [0] * 12), MOVE)["status"], "error")
-        self.assertEqual(rules.steady_rise(rows[:10], RISE)["status"], "insufficient")
-        short = rules.evaluate(series([100] * 54), truncated=True)
-        self.assertEqual(short["drawdownRepair"]["status"], "missing")
+        self.assertEqual(rules.evaluate_volume_move(rows, MOVE)["status"], "missing")
+        self.assertEqual(rules.evaluate_volume_move(series([100] * 12, [0] * 12), MOVE)["status"], "error")
+        self.assertEqual(rules.evaluate_steady_rise(rows[:10], RISE)["status"], "insufficient")
+        short = rules.evaluate_rules(series([100] * 54), truncated=True)
+        self.assertEqual(short["drawdownRepair"]["status"], "calendar")
         self.assertEqual(short["steadyRise"]["status"], "evaluated")
 
 
@@ -156,13 +177,14 @@ class DailyCoreTest(MonitoringTestBase):
         before = self.publish()
         conn = self.core.storage.connection
         sig = history.signature(conn, TARGET)
-        with patch.object(rules, "ALGORITHM_VERSION", 3):
+        version = rules.ALGORITHM_VERSION
+        with patch.object(rules, "ALGORITHM_VERSION", version + 1):
             self.assertNotEqual(sig, history.signature(conn, TARGET))
             after = self.publish()
             self.assertNotEqual(before[0]["evaluationId"], after[0]["evaluationId"])
             self.assertEqual(after, self.publish())
             summaries = self.read_day(history=True, summary=True, ruleKey="volumeMove")
-            self.assertEqual([e["algorithmVersion"] for e in summaries], [2, 3])
+            self.assertEqual([e["algorithmVersion"] for e in summaries], [version, version + 1])
             self.assertNotIn("items", summaries[0])
             self.assertEqual(summaries[0]["matched"], 1)
             self.assertEqual(self.core.read(daily.READ, dict(

@@ -16,6 +16,7 @@ from .models import invalid, normalize_date
 
 HORIZONS = (5, 10, 20, 30, 60, 120)
 GAPS = {
+    "calendar": "交易日历不足",
     "missing": "行情缺失",
     "suspended": "停牌",
     "insufficient": "样本期不足",
@@ -67,12 +68,13 @@ def summarize(rows):
     )
 
 
-def performance(conn, days, events, horizons):
-    periods = boards.suspensions(conn)
+def performance(storage, days, events, horizons):
+    periods = daily.suspensions(storage.connection)
 
     @lru_cache(None)
     def bars(sid):
-        return daily.timeline(conn, sid, days, periods[sid])[0]
+        with storage.transaction(read_only=True) as conn:
+            return daily.timeline(conn, sid, days, periods[sid])[0]
 
     result = {}
     for h in horizons:
@@ -144,7 +146,7 @@ def repair_progress(m, goal, limit, following):
     return "未结束", None
 
 
-def calculate(conn, core, now, key, days, floor, payload):
+def calculate(core, now, key, days, floor, payload):
     horizons = payload.get("horizons", [5, 10, 20])
     if (
         not isinstance(horizons, list)
@@ -169,7 +171,7 @@ def calculate(conn, core, now, key, days, floor, payload):
     frames = []
     for i, day in enumerate(days):
         # 其它榜仅参与同日重叠，不留其完整逐股测量值。
-        frame = boards.frame(conn, day, now, version, selected=key)
+        frame = boards.frame(core.storage, day, now, version, selected=key)
         for peer, part in frame.items():
             for sid, row in part["rows"].items():
                 if peer != key:
@@ -187,7 +189,7 @@ def calculate(conn, core, now, key, days, floor, payload):
         if not part:
             return {}
         if part["version"] != v:
-            part = boards.frame(conn, days[i], now, v, only=key)[key]
+            part = boards.frame(core.storage, days[i], now, v, only=key)[key]
         return part["rows"]
 
     samples = []
@@ -195,10 +197,10 @@ def calculate(conn, core, now, key, days, floor, payload):
     daily_counts = []
     events = {}
     durations = defaultdict(list)
-    changed = Counter()
+    signal_counts = Counter()
     warnings = []
     for i, (day, frame) in enumerate(zip(days, frames)):
-        yield dict(stage="变化与转移", done=i, total=len(days))
+        yield dict(stage="信号与转移", done=i, total=len(days))
         part = frame.get(key)
         label = day.isoformat()
         if part is None:
@@ -215,7 +217,7 @@ def calculate(conn, core, now, key, days, floor, payload):
         params = part["params"]
         pool = part["rows"]
         for sid, item in pool.items():
-            if not boards.matches(item, key, filters, names):
+            if not boards.matches_board_filters(item, key, filters, names):
                 continue
             idx = len(samples)
             subjects.append(idx)
@@ -240,7 +242,7 @@ def calculate(conn, core, now, key, days, floor, payload):
             matched.append(idx)
             m = item["measurements"]
             if item["changed"] is None:
-                groups["uncertain"]["变化未知"].append(idx)
+                groups["uncertain"]["信号未知"].append(idx)
             if key == "steadyRise":
                 streak = m["streak"]
                 bucket = (
@@ -255,7 +257,7 @@ def calculate(conn, core, now, key, days, floor, payload):
                 groups["streak"][bucket + ("（前史截断）" if m["streakTruncated"] else "")].append(idx)
             if item["changed"]:
                 hits.append((sid, idx))
-                changed[sid] += 1
+                signal_counts[sid] += 1
                 parts[kind].append(idx)
                 groups["classification"][item["scope"]["classification"] or "unknown"].append(idx)
                 for other in builtin.DEFAULTS:
@@ -300,7 +302,7 @@ def calculate(conn, core, now, key, days, floor, payload):
         )
     comparable.cache_clear()
     frames.clear()
-    repeats = [idx for _, hits, _ in events.values() for sid, idx in hits if changed[sid] > 1]
+    repeats = [idx for _, hits, _ in events.values() for sid, idx in hits if signal_counts[sid] > 1]
     return dict(
         start=days[0].isoformat(),
         end=days[-1].isoformat(),
@@ -308,30 +310,31 @@ def calculate(conn, core, now, key, days, floor, payload):
         days=daily_counts,
         samples=samples,
         groups=groups,
-        stocks=len(changed),
+        stocks=len(signal_counts),
         repeat=repeats,
         durations=durations,
         warnings=warnings,
-        performance=(yield from performance(conn, days, events, horizons)),
+        performance=(yield from performance(core.storage, days, events, horizons)),
     )
 
-# 工作台按需拉取。生成器只在当前读事务内推进，等待下一页期间不持有事务或后台线程。
-def report(conn, core, now, key, days, floor, payload):
-    steps = calculate(conn, core, now, key, days, floor, payload)
+# 每日独立取快照、事务外计算。分页和最终交付时校验，避免混用不同时间的输入。
+def report(core, now, key, days, floor, payload, stamp):
+    steps = calculate(core, now, key, days, floor, payload)
     if not payload.get("paged"):
         # 本地只读回放直接消费同一个迭代器。
         try:
             while True:
                 next(steps)
         except StopIteration as end:
+            check_snapshot(core, stamp)
             return end.value
 
     sessions = core.monitoring.statistics_sessions
     while len(sessions) >= 4:
         sessions.pop(next(iter(sessions)))
     token = uuid4().hex
-    sessions[token] = dict(steps=steps, signature=snapshot_signature(conn, days[-1]))
-    return advance(conn, core, dict(cursor=token))
+    sessions[token] = dict(steps=steps, signature=stamp)
+    return advance(core, dict(cursor=token))
 
 
 def snapshot_signature(conn, end):
@@ -342,6 +345,12 @@ def snapshot_signature(conn, end):
         (end.isoformat(),),
     )
     return end, signature(conn, end.isoformat()), daily._digest([r[0] for r in ids])
+
+
+def check_snapshot(core, stamp):
+    with core.storage.transaction(read_only=True) as conn:
+        if snapshot_signature(conn, stamp[0]) != stamp:
+            raise invalid("统计期间输入已变化，请重新查询")
 
 
 def summary(session, result):
@@ -358,7 +367,7 @@ def summary(session, result):
     session["text"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
 
-def advance(conn, core, payload):
+def advance(core, payload):
     sessions = core.monitoring.statistics_sessions
     token = payload["cursor"]
     if not isinstance(token, str):
@@ -370,19 +379,21 @@ def advance(conn, core, payload):
     if not session:
         raise invalid("统计快照已释放，请重新查询")
     if "steps" in session:
-        if snapshot_signature(conn, session["signature"][0]) != session["signature"]:
-            sessions.pop(token)
-            raise invalid("统计期间输入已变化，请重新查询")
         deadline = monotonic() + 0.15
         try:
+            check_snapshot(core, session["signature"])
             for _ in range(10):
-                progress = next(session["steps"])
+                try:
+                    progress = next(session["steps"])
+                except StopIteration as end:
+                    check_snapshot(core, session["signature"])
+                    session.pop("steps")
+                    summary(session, end.value)
+                    break
                 if monotonic() >= deadline:
                     break
-            return dict(cursor=token, progress=progress)
-        except StopIteration as end:
-            session.pop("steps")
-            summary(session, end.value)
+            if "steps" in session:
+                return dict(cursor=token, progress=progress)
         except Exception:
             sessions.pop(token)
             raise

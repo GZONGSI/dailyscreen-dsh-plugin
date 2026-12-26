@@ -563,6 +563,8 @@ export interface DailyscreenReadArgs {
 
 export interface DailyscreenMonitorArgs {
   action: 'parameters' | 'trial' | 'daily'
+  dayOffset?: number
+  snapshot?: string
   variants?: import('./protocol.ts').JsonObject[]
   start?: string
   version?: number

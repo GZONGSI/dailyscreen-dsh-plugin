@@ -4,20 +4,21 @@ import { DailyParameters } from './daily-parameters.tsx'
 import { Chart, RuleDetail, Signal } from './daily-chart.tsx'
 import { DailyStatistics } from './daily-statistics.tsx'
 import { DetailIcon } from './icons.tsx'
+import { ToolbarPopup } from './toolbar-popup.tsx'
 import {
-  ascending,
   clearFilters,
-  fields,
+  indicators,
   keys,
   kindLabel,
   kinds,
   metric,
   origins,
+  rankings,
   rules,
   states,
   typeHeaders,
-  values,
   type Board,
+  type BoardOrder,
   type Filters,
   type Rule,
   type Stock,
@@ -29,7 +30,22 @@ const layouts = [
   { label: '走势墙', icon: 'grid' },
   { label: '左右分栏', icon: 'columns' },
 ] as const
-const views = ['今日变化', '当前符合', '统计']
+const signalHints: Record<Rule, string> = {
+  volumeMove: '单日达标即触发信号。仅两日达标时，首次触发或方向反转才计入。',
+  steadyRise: '首次符合或重新符合稳步上升条件时触发信号，持续符合不重复计入。',
+  drawdownRepair: '本轮低点后首次达到初步反弹、接近前高或收复前高时触发信号，同一阶段不重复计入。',
+}
+const allMatchesHint = '所选交易日符合规则的全部股票，包括触发信号和持续符合的股票。'
+const observationFilters: Record<string, string> = { '@observed': '全部观察', '@unobserved': '未观察' }
+
+function matchesGroup(group: string, ids: string[] | null) {
+  if (!group) return true
+  if (ids == null) return false
+  if (group === '@observed') return ids.length > 0
+  if (group === '@unobserved') return ids.length === 0
+  return ids.includes(group)
+}
+
 function preferences(key: Rule) {
   let layout = 0
   try {
@@ -38,11 +54,55 @@ function preferences(key: Rule) {
   return {
     layout: layouts[layout] ? layout : 0,
     filters: clearFilters,
-    sort: 0,
-    asc: ascending(key),
+    ...rankings[key].defaultSort,
     selected: '',
   }
 }
+
+function BoardSort({ rule, sort, asc, onChange }: BoardOrder & {
+  rule: Rule
+  onChange: (next: BoardOrder) => void
+}) {
+  const [open, setOpen] = React.useState(false)
+  const { columns, defaultSort } = rankings[rule]
+  const options = columns.includes(defaultSort.sort) ? columns : [defaultSort.sort, ...columns]
+  const isDefault = sort === defaultSort.sort && asc === defaultSort.asc
+  function apply(next: BoardOrder) {
+    onChange(next)
+    setOpen(false)
+  }
+  return (
+    <div className="db-sort">
+      <button type="button" aria-label="排序" aria-haspopup="dialog" aria-expanded={open}
+        title={'按' + indicators[sort].label + (asc ? '升序' : '降序')}
+        data-custom={!isDefault} onClick={() => setOpen(!open)}>
+        <DetailIcon name={asc ? 'sortUp' : 'sortDown'} />
+        <span>排序</span>
+      </button>
+      {open && (
+        <ToolbarPopup label="榜单排序" onClose={() => setOpen(false)}>
+          <div className="db-sort-heading">
+            <strong>排序指标</strong>
+            <button type="button" disabled={isDefault} onClick={() => apply(defaultSort)}>恢复默认排序</button>
+          </div>
+          {options.map(id => (
+            <div key={id} className="db-sort-row">
+              <span>{indicators[id].label}</span>
+              {[true, false].map(up => (
+                <button key={String(up)} type="button" aria-pressed={id === sort && asc === up}
+                  aria-label={indicators[id].label + (up ? '升序' : '降序')}
+                  onClick={() => apply({ sort: id, asc: up })}>
+                  {up ? '↑ 升序' : '↓ 降序'}
+                </button>
+              ))}
+            </div>
+          ))}
+        </ToolbarPopup>
+      )}
+    </div>
+  )
+}
+
 export function DailyBoards(props: MonitoringWorkspaceProps & {
   day: string
   view: number
@@ -61,6 +121,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   }))
   const pref = prefs[key]
   const { layout, filters, asc, sort, selected } = pref
+  const { columns, defaultSort } = rankings[key]
+  const sortMetric = indicators[sort]
+  const order = asc ? '升序' : '降序'
   const [board, setBoard] = React.useState<Board>()
   const [error, setError] = React.useState('')
   const [revision, bump] = React.useReducer((n: number) => n + 1, 0)
@@ -73,6 +136,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const update = (changes: Partial<typeof pref>) =>
     setPrefs((all) => ({ ...all, [key]: { ...all[key], ...changes } }))
   const filter = (changes: Partial<Filters>) => update({ filters: { ...filters, ...changes } })
+  function chooseSort(id: typeof sort) {
+    update({ sort: id, asc: id === sort ? !asc : defaultSort.asc })
+  }
   function chooseLayout(layout: number) {
     update({ layout })
     try {
@@ -138,6 +204,13 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   }, [props.active, key, view])
   const date = board?.targetDate ?? ''
   const count = board?.counts[key]
+  const dayLabel = date && board?.latest && date < board.latest ? '当日' : '今日'
+  const signalLabel = dayLabel + '信号'
+  const views = [
+    { label: signalLabel, hint: signalHints[key] },
+    { label: '全部符合', hint: allMatchesHint },
+    { label: '统计', hint: undefined },
+  ]
   const trendTitle = key === 'drawdownRepair'
     ? '调整周期走势'
     : `近${key === 'volumeMove' ? 15 : (board?.meta?.params.days ?? 20)}日走势`
@@ -147,12 +220,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         (view !== 0 || r.changed) &&
         (!filters.kind || filters.kind === r.kind) &&
         (!filters.state || filters.state === (r.scope.classification ?? 'unknown')) &&
-        (!filters.group || r.scope.groupIds?.includes(filters.group)) &&
+        matchesGroup(filters.group, r.scope.groupIds) &&
         (r.securityId + r.name).toLowerCase().includes(filters.query.trim().toLowerCase()),
     )
     .sort((a, b) => {
-      const x = values(key, a.measurements)[sort],
-        y = values(key, b.measurements)[sort]
+      const x = sortMetric.read(a.measurements),
+        y = sortMetric.read(b.measurements)
       const delta = x == null ? (y == null ? 0 : 1) : y == null ? -1 : (x - y) * (asc ? 1 : -1)
       return delta || a.securityId.localeCompare(b.securityId)
     })
@@ -188,10 +261,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   )
   const metrics = (s: Stock) => (
     <div className="db-values">
-      {fields[key].map((f, i) => (
+      {columns.map(f => (
         <span key={f}>
-          {f}
-          <b>{metric(key, s.measurements, i)}</b>
+          {indicators[f].label}
+          <b>{metric(f, s.measurements)}</b>
         </span>
       ))}
     </div>
@@ -230,6 +303,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const shortSeries = gaps.filter(g => g.status === 'insufficient')
   const missing = gaps.filter(g => g.status === 'missing')
   const filtered = Object.values(filters).some(Boolean)
+  const groupLabel = observationFilters[filters.group] ?? board?.groups[filters.group] ?? filters.group
   const empty = !board?.latest
     ? calendar ? '正在等待交易日历，暂时无法确定收盘日。' : '尚无已收盘行情，请先更新行情。'
     : !count
@@ -241,7 +315,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           : !count.matched
             ? '评估完成，当日没有符合条件的股票。'
             : !view && !count.changed
-              ? '今日没有新增变化。'
+              ? dayLabel + '没有触发信号。'
               : '没有符合筛选的股票。'
   async function retryCalendar() {
     setBusy(true)
@@ -274,6 +348,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         {keys.map((k) => (
           <button
             key={k}
+            title={signalHints[k]}
             aria-pressed={key === k}
             onClick={() => {
               if (k !== key) {
@@ -283,17 +358,18 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             }}
           >
             <strong>{rules[k]}</strong>
-            <span>
-              变化 <b>{board?.counts[k]?.changed ?? '—'}</b>　符合 {board?.counts[k]?.matched ?? '—'}
+            <span className="db-counts">
+              <span>{signalLabel} <b>{board?.counts[k]?.changed ?? '—'}</b></span>
+              <span title={allMatchesHint}>全部符合 {board?.counts[k]?.matched ?? '—'}</span>
             </span>
           </button>
         ))}
       </div>
       <div className={'db-tools db-bar' + (more ? ' db-expanded' : '')}>
         <div className="db-segment">
-          {views.map((v, i) => (
-            <button key={v} aria-pressed={view === i} onClick={() => setView(i)}>
-              {v}
+          {views.map(({ label, hint }, i) => (
+            <button key={i} title={hint} aria-pressed={view === i} onClick={() => setView(i)}>
+              {label}
             </button>
           ))}
         </div>
@@ -333,13 +409,20 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ))}
           </select>
           <select aria-label="观察组" value={filters.group} onChange={(e) => filter({ group: e.target.value })}>
-            <option value="">全部观察组</option>
+            <option value="">不限观察</option>
+            {Object.entries(observationFilters).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+            {board && Object.keys(board.groups).length > 0 && <hr />}
             {Object.entries(board?.groups ?? {}).map(([k, n]) => (
               <option key={k} value={k}>
                 {n}
               </option>
             ))}
           </select>
+          {view !== 2 && props.active && (
+            <BoardSort key={key} rule={key} sort={sort} asc={asc} onChange={update} />
+          )}
           <input
             type="search"
             aria-label="名称或代码"
@@ -351,12 +434,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             {busy ? '评估中…' : '评估'}
           </button>
         </div>
-        <DailyParameters key={key} ruleKey={key} onApplied={bump} />
+        <DailyParameters key={key} ruleKey={key} factsToken={props.factsToken ?? 0} onApplied={bump} />
       </div>
       {filtered && (
         <div className="db-tools">
           筛选 ·{' '}
-          {[filters.kind, states[filters.state], board?.groups[filters.group] ?? filters.group, filters.query]
+          {[filters.kind, states[filters.state], groupLabel, filters.query]
             .filter(Boolean)
             .join(' / ')}
           <button onClick={() => update({ filters: clearFilters })}>清除</button>
@@ -417,8 +500,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             <div className="db-summary">
               <span>
                 {board.meta ? (origins[board.meta.source] ?? '原发布') : '未发布'}{' '}
-                {board.meta && 'v' + board.meta.version}　
-                {count && `可评估 ${count.evaluated}/${count.subjects} · 显示 ${rows.length} 只`}
+                {board.meta && 'v' + board.meta.version}
+                {count && ` · 可评估 ${count.evaluated}/${count.subjects} · 显示 ${rows.length} 只`}
+                {count && ' · 按' + sortMetric.label + order}
               </span>
               {!!board.gaps.length && (
                 <details>
@@ -441,7 +525,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               <p className="db-empty">
                 {empty}{' '}
                 {!view && !!count?.matched && (
-                  <button onClick={() => setView(1)}>查看当前符合 {count.matched} 只</button>
+                  <button onClick={() => setView(1)}>查看全部符合 {count.matched} 只</button>
                 )}
               </p>
             ) : layout === 0 ? (
@@ -452,13 +536,11 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                       <th>证券</th>
                       <th>{typeHeaders[key]}</th>
                       <th className="db-trend-column">{trendTitle}</th>
-                      {fields[key].map((f, i) => (
-                        <th key={f}>
-                          <button
-                            onClick={() => update({ sort: i, asc: sort === i ? !asc : ascending(key) })}
-                          >
-                            {f}
-                            {sort === i ? (asc ? ' ↑' : ' ↓') : ''}
+                      {columns.map(f => (
+                        <th key={f} aria-sort={sort === f ? (asc ? 'ascending' : 'descending') : undefined}>
+                          <button onClick={() => chooseSort(f)}>
+                            {indicators[f].label}
+                            {sort === f ? (asc ? ' ↑' : ' ↓') : ''}
                           </button>
                         </th>
                       ))}
@@ -475,9 +557,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                         <td className="db-trend-column" data-trend={trendTitle}>
                           <Chart stock={s} rule={key} />
                         </td>
-                        {fields[key].map((f, i) => (
-                          <td data-label={f} key={f}>
-                            {metric(key, s.measurements, i)}
+                        {columns.map(f => (
+                          <td data-label={indicators[f].label} key={f}>
+                            {metric(f, s.measurements)}
                           </td>
                         ))}
                         <td>
@@ -529,7 +611,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                       {tags(s)}
                       <span className="db-line">
                         <Signal rule={key} stock={s} />
-                        <b>{metric(key, s.measurements, 0)}</b>
+                        <b title={sortMetric.label}>{metric(sort, s.measurements)}</b>
                       </span>
                     </button>
                   ))}

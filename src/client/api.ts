@@ -11,7 +11,7 @@ import {
   type ResearchMethod, type ResearchKind, type LocalResearchFile, type ResearchFileDescription, type ResearchFileRequest, type ResearchTextFile,
 } from '../contracts/research.ts'
 import {
-  API_PREFIX,
+  API_PREFIX, isDailyCommand, type DailyOperation,
   type SecurityRecords,
   type BatchesResponse,
   type CandidateActionOutcome,
@@ -634,9 +634,9 @@ async function postMonitoringCommand<T>(
   return result as T
 }
 
-export async function dailyRules<T>(op: 'signal' | 'parameters' | 'preview' | 'trial' | 'results' | 'apply' | 'control' | 'board' | 'statistics' | 'evaluate', input: object = {}): Promise<T> {
+export async function dailyRules<T>(op: DailyOperation, input: object = {}): Promise<T> {
   const path = '/monitoring/daily/' + op
-  if (op === 'apply' || op === 'control' || op === 'evaluate') return postMonitoringCommand<T>(path, crypto.randomUUID(), input)
+  if (isDailyCommand(op)) return postMonitoringCommand<T>(path, crypto.randomUUID(), input)
   const response = await request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) })
   return readJson<T>(response, path)
 }

@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 
 # 计算语义变化时递增。发布身份和后台检查签名均包含此版本。
-ALGORITHM_VERSION = 2
+ALGORITHM_VERSION = 3
 
 DEFAULTS = {
     "volumeMove": dict(baseDays=10, singlePct=3, pairPct=4.5, multiple=1.5, extremeDays=20),
@@ -34,8 +34,9 @@ def unknown(status, day, detail, **values):
     return dict(status=status, matched=None, changed=None, reason=f"{day} {detail}", measurements=values)
 
 
-def evaluated(matched, changed, reason, **values):
-    return dict(status="evaluated", matched=matched, changed=changed, reason=reason, measurements=values)
+def rule_result(reason, *, matched, signal, **values):
+    """matched 表示当日符合，signal 表示触发信号。旧发布和接口沿用 changed 字段。"""
+    return dict(status="evaluated", matched=matched, changed=signal, reason=reason, measurements=values)
 
 
 def gap_at(day):
@@ -50,18 +51,20 @@ def gap_at(day):
     return None
 
 
-def window_gap(rows, size):
+def window_gap(rows, size, *, truncated=False):
     for row in reversed(rows[-size:]):
         if problem := gap_at(row):
             return problem
     if len(rows) < size:
+        if truncated:
+            return unknown("calendar", rows[0].date, f"连续交易日历仅覆盖 {len(rows)} 日，需补足 {size} 日")
         return unknown("insufficient", rows[0].date, f"起仅有 {len(rows)} 日，需补足 {size} 个交易日")
     return None
 
 
-def move_window(rows, k, p):
+def evaluate_volume_window(rows, k, p, *, truncated=False):
     n = p["baseDays"]
-    if problem := window_gap(rows, n + k):
+    if problem := window_gap(rows, n + k, truncated=truncated):
         return problem
     bars = rows[-n - k :]
     for row in bars:
@@ -74,7 +77,8 @@ def move_window(rows, k, p):
         return unknown("error", bars[n - 1].date, "基准均量为零，请核对成交量")
     multiple = math.fsum(b.volume for b in bars[n:]) / k / base
     pct = 100 * (bars[-1].close - bars[n - 1].close) / bars[n - 1].close
-    hit = reached(abs(pct), p["singlePct" if k == 1 else "pairPct"]) and reached(multiple, p["multiple"])
+    # 允许将幅度门槛降为零，但平盘没有涨跌方向。
+    hit = pct != 0 and reached(abs(pct), p["singlePct" if k == 1 else "pairPct"]) and reached(multiple, p["multiple"])
     return dict(
         status="evaluated",
         matched=hit,
@@ -84,8 +88,8 @@ def move_window(rows, k, p):
     )
 
 
-def volume_move(rows, p):
-    one, two = (move_window(rows, k, p) for k in (1, 2))
+def evaluate_volume_move(rows, p, *, truncated=False):
+    one, two = (evaluate_volume_window(rows, k, p, truncated=truncated) for k in (1, 2))
     values = dict(single=one, pair=two, extreme=None)
     size = p["extremeDays"] + 1
     if not window_gap(rows, size):
@@ -102,34 +106,34 @@ def volume_move(rows, p):
             reason = "双窗同向达标"
         elif two["matched"] is None:
             reason += "，两日方向未知，" + two["reason"]
-        return evaluated(True, True, reason, direction=direction, **values)
+        return rule_result(reason, matched=True, signal=True, direction=direction, **values)
     if not two["matched"]:
         for window in (one, two):
             if window["matched"] is None:
                 return {**window, "measurements": values}
-        return evaluated(False, False, "两个窗口均未同时达到涨跌幅和放量要求", **values)
+        return rule_result("两个窗口均未同时达到涨跌幅和放量要求", matched=False, signal=False, **values)
 
     direction = values["direction"] = two["direction"]
     if one["matched"] is None:
-        return evaluated(True, None, "两日达标，单日未知，" + one["reason"], **values)
+        return rule_result("两日达标，单日未知，" + one["reason"], matched=True, signal=None, **values)
     # 昨日单日优先，双窗冲突时也不使用两日方向。
     for k in (1, 2):
-        previous = move_window(rows[:-1], k, p)
+        previous = evaluate_volume_window(rows[:-1], k, p, truncated=truncated)
         if previous["matched"] is None:
-            return evaluated(True, None, "两日达标，昨日方向未知，" + previous["reason"], **values)
+            return rule_result("两日达标，昨日方向未知，" + previous["reason"], matched=True, signal=None, **values)
         if previous["matched"]:
             reverse = previous["direction"] != direction
-            return evaluated(
-                True,
-                reverse,
+            return rule_result(
                 "两日方向反转" if reverse else "两日同向延续",
+                matched=True,
+                signal=reverse,
                 previousDirection=previous["direction"],
                 **values,
             )
-    return evaluated(True, True, "两日首次达标", **values)
+    return rule_result("两日首次达标", matched=True, signal=True, **values)
 
 
-def regression(bars, p):
+def evaluate_trend_window(bars, p):
     n = len(bars)
     mid = (n - 1) / 2
     y = [math.log(b.close) for b in bars]
@@ -142,12 +146,12 @@ def regression(bars, p):
     return hit, dict(slopePct=slope, residualPct=residual, intercept=alpha, beta=beta)
 
 
-def steady_rise(rows, p):
+def evaluate_steady_rise(rows, p, *, truncated=False):
     n = p["days"]
-    if problem := window_gap(rows, n):
+    if problem := window_gap(rows, n, truncated=truncated):
         return problem
     bars = rows[-n:]
-    hit, values = regression(bars, p)
+    hit, values = evaluate_trend_window(bars, p)
     half = n // 2
     values.update(
         returnPct=100 * (bars[-1].close / bars[0].close - 1),
@@ -173,9 +177,9 @@ def steady_rise(rows, p):
             )
     if not hit:
         previous = rows[-n - 1 : -1]
-        exited = None if len(previous) < n or window_gap(previous, n) else regression(previous, p)[0]
-        return evaluated(
-            False, False, "退出稳步上升" if exited else "斜率或残差波动率未达标", exited=exited, **values
+        exited = None if len(previous) < n or window_gap(previous, n) else evaluate_trend_window(previous, p)[0]
+        return rule_result(
+            "退出稳步上升" if exited else "斜率或残差波动率未达标", matched=False, signal=False, exited=exited, **values
         )
 
     streak = 1
@@ -185,22 +189,22 @@ def steady_rise(rows, p):
         if problem := gap_at(window[0]):
             gap = problem["reason"]
             break
-        if regression(window, p)[0]:
+        if evaluate_trend_window(window, p)[0]:
             streak += 1
             continue
         values.update(streak=streak, streakTruncated=False)
         if streak > 1:
-            return evaluated(True, False, "持续符合", **values)
+            return rule_result("持续符合", matched=True, signal=False, **values)
         for i in range(end - 1, n - 1, -1):
             earlier = rows[i - n : i]
-            if not window_gap(earlier, n) and regression(earlier, p)[0]:
-                return evaluated(True, True, "重新进入", **values)
-        return evaluated(True, True, "可核实历史内首次进入", **values)
+            if not window_gap(earlier, n) and evaluate_trend_window(earlier, p)[0]:
+                return rule_result("重新进入", matched=True, signal=True, **values)
+        return rule_result("可核实历史内首次进入", matched=True, signal=True, **values)
     values.update(streak=streak, streakTruncated=True, streakGap=gap)
-    return evaluated(
-        True,
-        False if streak > 1 else None,
+    return rule_result(
         "持续符合，连续天数仅计已知区间" if streak > 1 else "当前符合，昨日窗口不足，需补历史",
+        matched=True,
+        signal=False if streak > 1 else None,
         **values,
     )
 
@@ -218,7 +222,7 @@ class RepairCycle:
             self.age += 1
             if self.age > p["maxDays"]:
                 self.peak = None
-        result = evaluated(False, False, "尚无达到回撤门槛的调整")
+        result = rule_result("尚无达到回撤门槛的调整", matched=False, signal=False)
         if self.peak:
             if self.low is None or day.close < self.low.close:
                 self.low, self.highest = day, 0
@@ -230,20 +234,20 @@ class RepairCycle:
             if low < a and reached(depth, p["depthPct"]):
                 progress = 100 * (day.close - low) / (a - low)
                 stage = sum(reached(progress, t) for t in (p["reboundPct"], p["nearPct"], 100))
-                changed = stage > self.highest
+                new_stage = stage > self.highest
                 self.highest = max(self.highest, stage)
                 name = ("未达初步反弹", "初步反弹", "接近前高", "收复前高")[stage]
-                result = evaluated(
-                    stage > 0,
-                    changed,
-                    name if changed or not stage else name + "，本轮已到达",
+                result = rule_result(
+                    name if new_stage or not stage else name + "，本轮已到达",
+                    matched=stage > 0,
+                    signal=new_stage,
                     stage=stage,
                     highestStage=self.highest,
                     progressPct=progress,
                     **values,
                 )
             elif low < a:
-                result = evaluated(False, False, "回撤深度不足", **values)
+                result = rule_result("回撤深度不足", matched=False, signal=False, **values)
             if day.close >= a:
                 self.peak = None
         if not self.peak and qualifies:
@@ -251,7 +255,7 @@ class RepairCycle:
         return result
 
 
-def possible_peaks(bars, h, limit):
+def possible_peak_indices(bars, h, limit):
     """截断前可能存在更高的前高，最多再压制 limit 日。只追踪末日前仍可能有效的前高。"""
     peaks = {None}
     for i, day in enumerate(bars[:-1]):
@@ -273,14 +277,14 @@ def possible_peaks(bars, h, limit):
     return {j if j is not None and len(bars) - 1 - j <= limit else None for j in peaks}
 
 
-def drawdown_repair(rows, p, *, truncated=False):
+def evaluate_drawdown_repair(rows, p, *, truncated=False):
     h = p["peakDays"]
-    if problem := window_gap(rows, h):
+    if problem := window_gap(rows, h, truncated=truncated):
         return problem
     # 最老的有效前高仍可能在 T-D，确认它还需其前 H-1 日。
     needed = h + p["maxDays"]
     if truncated and len(rows) < needed:
-        return unknown("missing", rows[0].date, f"前日历覆盖未知，需补足 {needed} 个交易日以确认调整周期")
+        return unknown("calendar", rows[0].date, f"前日历覆盖未知，需补足 {needed} 个交易日以确认调整周期")
     cycle = RepairCycle()
     start = 0
     uncertain = truncated
@@ -293,7 +297,7 @@ def drawdown_repair(rows, p, *, truncated=False):
             uncertain = problem["status"] != "insufficient"
             break
     if uncertain:
-        peaks = possible_peaks(rows[start:], h, p["maxDays"])
+        peaks = possible_peak_indices(rows[start:], h, p["maxDays"])
         if len(peaks) != 1:
             return unknown("missing", rows[start].date, "前史缺失，无法确定局部新高是否被原前高压制")
     for i in range(start + h - 1, len(rows)):
@@ -303,18 +307,17 @@ def drawdown_repair(rows, p, *, truncated=False):
     return result
 
 
-def evaluate(rows, params=DEFAULTS, *, truncated=False):
+def evaluate_rules(rows, params=DEFAULTS, *, truncated=False):
     results = {}
     for key, compute in (
-        ("volumeMove", volume_move),
-        ("steadyRise", steady_rise),
-        ("drawdownRepair", drawdown_repair),
+        ("volumeMove", evaluate_volume_move),
+        ("steadyRise", evaluate_steady_rise),
+        ("drawdownRepair", evaluate_drawdown_repair),
     ):
         if key not in params:
             continue
         try:
-            options = {"truncated": truncated} if key == "drawdownRepair" else {}
-            results[key] = compute(rows, params[key], **options)
+            results[key] = compute(rows, params[key], truncated=truncated)
         except (ArithmeticError, ValueError) as exc:
             results[key] = unknown("error", rows[-1].date, f"计算异常，请核对行情与参数 ({exc})")
     return results

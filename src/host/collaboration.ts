@@ -1303,7 +1303,10 @@ export class CollaborationAdapter implements CollaborationToolHost {
         if (args.start !== undefined) input.start = args.start
         if (args.variants !== undefined) input.variants = args.variants
         if (args.version !== undefined) input.version = args.version
-        return this.#core.read('monitoring.daily.trial', input)
+        if (args.start === undefined && args.dayOffset === undefined && args.snapshot === undefined) {
+          return this.#core.read('monitoring.daily.trial', input)
+        }
+        return this.#trialPage(input, args, exec.signal)
       }
       if (args.evaluationId !== undefined) input.evaluationId = args.evaluationId
       if (args.securityId !== undefined) input.securityId = args.securityId
@@ -1312,6 +1315,33 @@ export class CollaborationAdapter implements CollaborationToolHost {
     throw new CollaborationToolFailure('invalid-input', `旧版监控操作已退役：${String(action)}`)
   }
 
+
+  /** 每次 Core 查询只取一个交易日。工具输出按完整交易日分页，避免截断名单。 */
+  async #trialPage(input: JsonObject, args: DailyscreenMonitorArgs, signal?: AbortSignal) {
+    let dayOffset = args.dayOffset ?? 0
+    if (args.snapshot !== undefined) input.snapshot = args.snapshot
+    const days: JsonObject[] = []
+    let size = 0
+    for (;;) {
+      if (signal?.aborted) throw new CollaborationToolFailure('cancelled', '本次试算已停止')
+      const page = await this.#core.read('monitoring.daily.trial', { ...input, dayOffset })
+      if (signal?.aborted) throw new CollaborationToolFailure('cancelled', '本次试算已停止')
+      const { total, snapshot } = page
+      const day = Array.isArray(page.days) ? page.days[0] : undefined
+      if (typeof total !== 'number' || typeof snapshot !== 'string' || typeof page.targetDate !== 'string' || !isRecord(day)) {
+        throw new CollaborationToolFailure('invalid-response', '未读到试算进度，请核对 Core 版本')
+      }
+      input.snapshot = snapshot
+      input.targetDate = page.targetDate
+      days.push(day)
+      dayOffset++
+      size += Buffer.byteLength(JSON.stringify(day))
+      if (dayOffset >= total || size >= 64 * 1024 || days.length >= 10) {
+        return { ...page, days, progress: { done: dayOffset, total },
+          nextOffset: dayOffset < total ? dayOffset : null }
+      }
+    }
+  }
 
   /**
    * `dailyscreen_outcome` 的真实实现（工单 02）：准备/保存/校验普通成果文件。

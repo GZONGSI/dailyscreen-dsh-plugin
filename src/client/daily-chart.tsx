@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { SecurityDetailOverlay } from './security-detail.tsx'
-import { fields, kindLabel, metric, origins, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
+import { indicators, kindLabel, metric, origins, rankings, rules, signalNote, states, thresholds, type Rule, type Stock, type Board } from './daily-model.ts'
 
 export function Signal({ rule, stock }: { rule: Rule; stock: Stock }) {
   return (
@@ -142,10 +142,10 @@ export function RuleDetail({
           {s.reason !== s.kind && <span>{s.reason}</span>}
         </div>
         <div className="db-values">
-          {fields[rule].map((f, i) => (
-            <span key={f} title={metric(rule, m, i, true)}>
-              {f}
-              <b>{metric(rule, m, i)}</b>
+          {rankings[rule].columns.map(f => (
+            <span key={f} title={metric(f, m, true)}>
+              {indicators[f].label}
+              <b>{metric(f, m)}</b>
             </span>
           ))}
         </div>

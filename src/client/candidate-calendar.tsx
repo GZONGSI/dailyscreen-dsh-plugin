@@ -26,6 +26,8 @@ export function CandidateCalendar(props: {
   tradingDays?: readonly string[]
   publishedDates?: readonly string[]
   startInRange?: boolean
+  /** 自定义快捷操作以正在选择的日期为准，未选择时由调用方决定默认日期。 */
+  quickActions?: (anchor: string) => React.ReactNode
   evaluated?: readonly string[]
   pending?: readonly string[]
   onApply: (start: string | null, end: string | null) => void
@@ -158,11 +160,13 @@ export function CandidateCalendar(props: {
     <p className="ds-candidate-calendar-summary" aria-live="polite">{summary}</p>
     {props.rangeSupported ? null : <p>切换到新版运行版本后可使用区间和本周。入口在「插件设置 → 运行与诊断」。</p>}
     <div className="ds-candidate-tool-footer">
-      {!trading && <div className="ds-candidate-date-presets">
-        <button type="button" onClick={() => pickPreset(false)}>本日</button>
-        <button type="button" disabled={!props.rangeSupported} onClick={() => pickPreset(true)}>本周</button>
-      </div>}
-      <button type="button" onClick={() => { setDraft({ start: '', end: '' }); setMode('single') }}>重置</button>
+      {props.quickActions ? props.quickActions(draft.end || draft.start) : <>
+        {!trading && <div className="ds-candidate-date-presets">
+          <button type="button" onClick={() => pickPreset(false)}>本日</button>
+          <button type="button" disabled={!props.rangeSupported} onClick={() => pickPreset(true)}>本周</button>
+        </div>}
+        <button type="button" onClick={() => { setDraft({ start: '', end: '' }); setMode('single') }}>重置</button>
+      </>}
       <button type="button" className="ds-candidate-apply" disabled={mode === 'range' && !draft.end}
         onClick={() => props.onApply(draft.start || null, draft.end && draft.end !== draft.start ? draft.end : null)}
       >应用</button>

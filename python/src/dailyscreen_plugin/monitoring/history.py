@@ -49,15 +49,21 @@ def progress(state, key):
     )
 
 
-def prepare_change(conn, now, payload):
+def capture_change(conn, now, payload):
     preview = p.preview(conn, payload)
     if not preview["diff"] and "restore" not in payload:
         raise invalid("配置未变化")
     target = p.latest(conn, now)
     versions = {k: v + 1 for k, v in preview["versions"].items()}
     inputs = signature(conn, target, preview["config"])
-    data = daily.compute_config(conn, target, now, versions, preview["config"]) if target else None
-    return preview, target, inputs, data
+    captured = daily.capture_config(conn, target, now, versions, preview["config"]) if target else None
+    return preview, target, inputs, captured
+
+
+def prepare_change(storage, now, payload):
+    with storage.transaction(read_only=True) as conn:
+        preview, target, inputs, captured = capture_change(conn, now, payload)
+    return preview, target, inputs, daily.compute_config(captured) if captured else None
 
 
 def verify_inputs(conn, now, expected, keys=None):
@@ -78,8 +84,7 @@ def change(core, request, payload, *, control=False):
             if not prepared:
                 raise invalid("请重新核对改参计划")
         else:
-            with core.storage.transaction(read_only=True) as conn:
-                prepared = prepare_change(conn, now, payload)
+            prepared = prepare_change(core.storage, now, payload)
     with core.storage.transaction() as conn:
         job = load(conn)
         if control:
@@ -146,6 +151,8 @@ def change(core, request, payload, *, control=False):
 
 def query(core, kind, payload):
     now = core._clock()
+    if kind == p.TRIAL:
+        return trial(core.storage, now, payload)
     with core.storage.transaction(read_only=True) as conn:
         if kind == p.CATALOG:
             if set(payload) - {"ruleKey"}:
@@ -158,13 +165,11 @@ def query(core, kind, payload):
             else:
                 result["jobs"] = {k: progress(state, k) for k in p.DEFAULTS}
             return result
-        if kind == p.PREVIEW:
-            return dict(**p.preview(conn, payload), targetDate=p.latest(conn, now))
-        return trial(conn, now, payload)
+        return dict(**p.preview(conn, payload), targetDate=p.latest(conn, now))
 
 
-def trial(conn, now, payload):
-    if set(payload) - {"targetDate", "start", "version", "variants", "ruleKey", "securityIds", "datesOnly"}:
+def trial_plan(conn, now, payload):
+    if set(payload) - {"targetDate", "start", "version", "variants", "ruleKey", "securityIds", "datesOnly", "dayOffset", "snapshot"}:
         raise invalid("未知试算字段")
     target = normalize_date(payload.get("targetDate") or p.latest(conn, now), "targetDate")
     start = normalize_date(payload.get("start", target), "start")
@@ -174,7 +179,6 @@ def trial(conn, now, payload):
     if not key and payload.get("version") not in (None, 1):
         raise invalid("指定版本时请选择榜单")
     versions, base = p.get(conn, payload.get("version"), key=key)
-    version = versions[key] if key else None
     variants = payload.get("variants", [])
     if not isinstance(variants, list):
         raise invalid("variants 必须为参数组数组")
@@ -186,22 +190,40 @@ def trial(conn, now, payload):
     floor, days = daily.calendar(conn, date.fromisoformat(target), now)
     if date.fromisoformat(start) < floor:
         raise invalid("区间内交易日历不完整，请先补齐日历")
+    dates = [day for day in days if day.isoformat() >= start]
+    stamp = signature(conn, target, versions)
+    snapshot = daily._digest([stamp, start, configs, sorted(allowed) if allowed is not None else None])
+    if payload.get("snapshot", snapshot) != snapshot:
+        raise invalid("试算依据已变化，请从头重新试算")
+    return versions, configs, allowed, dates, stamp, snapshot
+
+
+def trial(storage, now, payload):
+    """按交易日固定各档共同输入。续算不持有连接，也不依赖上次请求的权限。"""
+    with storage.transaction(read_only=True) as conn:
+        versions, configs, allowed, dates, stamp, snapshot = trial_plan(conn, now, payload)
+    key = payload.get("ruleKey")
+    version = versions[key] if key else None
     if payload.get("datesOnly") is True:
-        return dict(version=version, dates=[day.isoformat() for day in days if day.isoformat() >= start])
+        return dict(version=version, dates=[day.isoformat() for day in dates], snapshot=snapshot)
+    offset = payload.get("dayOffset")
+    if "dayOffset" in payload:
+        if type(offset) is not int or not 0 <= offset < len(dates) or (offset and not payload.get("snapshot")):
+            raise invalid("请按原试算依据及交易日进度继续")
+    target = dates[-1].isoformat()
+    periods = {values["importDays"] for config in configs for values in config.values()}
     reports = []
-    for day in days:
-        if day.isoformat() < start:
-            continue
-        # 期限改变时仍用同一份行情，按各自期限还原范围。
-        populations = {}
+    for day in dates if offset is None else [dates[offset]]:
+        with storage.transaction(read_only=True) as conn:
+            if signature(conn, target, versions) != stamp:
+                raise invalid("试算依据已变化，请从头重新试算")
+            populations = {n: daily.snapshot(conn, day, now, n, allowed=allowed) for n in periods}
         summaries = []
         for config in configs:
             params = p.enabled(config)
             summary = {}
             for name in config:
                 period = config[name]["importDays"]
-                if period not in populations:
-                    populations[period] = daily.snapshot(conn, day, now, period, allowed=allowed)
                 coverage, inputs = populations[period]
                 results = daily.calculate(inputs, {name: params[name]}) if name in params else {}
                 items = results.get(name, [])
@@ -221,13 +243,16 @@ def trial(conn, now, payload):
                 )
             summaries.append(summary)
         reports.append(dict(targetDate=day.isoformat(), coverage=summaries[0][key]["coverage"] if key else None, variants=summaries))
-    return dict(versions=versions, source="simulation" if variants else "replay", version=version, configs=configs, days=reports)
+    result = dict(versions=versions, source="simulation" if len(configs) > 1 else "replay",
+                  version=version, configs=configs, days=reports)
+    if offset is not None:
+        result.update(snapshot=snapshot, total=len(dates), targetDate=target)
+    return result
 
 
 def signature(conn, latest, keys=None):
     counts = conn.execute("""SELECT (SELECT max(rowid) FROM daily_selections),
-        (SELECT max(id) FROM candidate_history),(SELECT max(id) FROM observation_membership_events),
-        (SELECT max(rowid) FROM market_suspensions)""").fetchone()
+        (SELECT max(id) FROM candidate_history),(SELECT max(id) FROM observation_membership_events)""").fetchone()
     versions, _ = p.get(conn)
     selected = {k: versions[k] for k in (keys or versions)}
     return daily._digest([builtin.ALGORITHM_VERSION, market.signature(conn), latest, list(counts), selected])
@@ -266,7 +291,8 @@ def process(service, conn):
         keys = [k for k in p.DEFAULTS if pending.get(k) == target]
     try:
         with service._tx(conn, read_only=True):
-            data = daily.compute(conn, target, now, keys)
+            captured = daily.capture(conn, target, now, keys)
+        data = daily.compute_config(captured)
         with service._tx(conn):
             current = load(conn)
             if service._stop.is_set() or not service._auto_check:

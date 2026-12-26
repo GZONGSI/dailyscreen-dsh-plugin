@@ -14,7 +14,7 @@ interface Catalog {
   job: { state: string; done: number; total: number; error?: string; nextDate?: string }
 }
 type Summary = { matched: string[]; changed: string[]; added: string[]; removed: string[]; intersection: string[]; unknown: string[] }
-type Trial = { days: { targetDate: string; variants: Record<string, Summary>[] }[]; version: number; dates: string[] }
+type Trial = { snapshot: string; days: { targetDate: string; variants: Record<string, Summary>[] }[]; version: number; dates: string[] }
 type Actual = { evaluations: { ruleKey: string; version: number; source: string; publishedAt: string; evaluationId: string; matched: number; changed: number; algorithmVersion: number }[] }
 function Publication({ day, entry }: { day: string; entry: Actual['evaluations'][number] }) {
   const [ids, setIds] = React.useState<string[]>([])
@@ -44,10 +44,17 @@ const sources: Record<string, string> = {
 const value = (v: boolean | number) => typeof v === 'boolean' ? (v ? '启用' : '停用') : String(v)
 const diffText = (rows: Diff[]) => rows.map(d => d.label + ' ' + value(d.before) + ' → ' + value(d.after)).join('，')
 
-export function DailyParameters({ ruleKey, onApplied }: { ruleKey: Rule; onApplied?: () => void }) {
+export function DailyParameters({ ruleKey, factsToken, onApplied }: {
+  ruleKey: Rule
+  factsToken: number
+  onApplied?: () => void
+}) {
   const ref = React.useRef<HTMLDialogElement>(null)
   const [catalog, setCatalog] = React.useState<Catalog>()
-  const [draft, setDraft] = React.useState<Values>({})
+  // 只保存本人编辑的字段，外部发布后其余读数随新版本更新。
+  const [edits, setEdits] = React.useState<Values>({})
+  const draft: Values = { [ruleKey]: { ...catalog?.config[ruleKey], ...edits[ruleKey] } }
+  const synced = React.useRef(factsToken)
   const [pending, setPending] = React.useState<{ input: object; diff: Diff[] }>()
   const [variants, setVariants] = React.useState<Values[]>([])
   const [day, setDay] = React.useState('')
@@ -66,19 +73,31 @@ export function DailyParameters({ ruleKey, onApplied }: { ruleKey: Rule; onAppli
     try { await action() } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) }
     finally { setBusy(false) }
   }
-  async function refresh() {
+  async function refresh(keepEdits = false) {
     const data = await dailyRules<Catalog>('parameters', { ruleKey })
     setCatalog(data)
-    setVersion(data.version)
-    setDraft(data.config)
+    synced.current = factsToken
+    if (keepEdits && catalog?.version === data.version) return
     setPending(undefined)
+    setTrial(undefined)
+    setActual(undefined)
+    if (keepEdits && catalog) {
+      if (version === catalog.version) setVersion(data.version)
+      setMessage('本榜已更新至 v' + data.version + '，已保留编辑的字段，请核对并重新预览。')
+      return
+    }
+    setVersion(data.version)
+    setEdits({})
     setVariants([])
     setReason('')
     setDay(data.latest ?? '')
     setStart('')
-    setTrial(undefined)
-    setActual(undefined)
   }
+  React.useEffect(() => {
+    if (busy || !ref.current?.open || synced.current === factsToken) return
+    synced.current = factsToken
+    void run(() => refresh(true))
+  }, [factsToken, busy])
   const changes: Values = {}
   for (const [key, fields] of Object.entries(draft)) {
     for (const [name, v] of Object.entries(fields)) {
@@ -97,21 +116,27 @@ export function DailyParameters({ ruleKey, onApplied }: { ruleKey: Rule; onAppli
     setRunning(true)
     stop.current = false
     try {
-      const dates = previous?.dates ?? (await dailyRules<{ dates: string[] }>('trial',
-        { ruleKey, targetDate: day, start: start || day, version, variants, datesOnly: true })).dates
+      const input = { ruleKey, targetDate: day, start: start || day, version, variants }
+      const { dates, snapshot } = previous ?? await dailyRules<Pick<Trial, 'dates' | 'snapshot'>>(
+        'trial', { ...input, datesOnly: true })
       const days = [...(previous?.days ?? [])]
-      setTrial({ days, dates, version })
-      for (const targetDate of dates.slice(days.length)) {
-        if (stop.current) break
-        const batch = await dailyRules<Trial>('trial', { ruleKey, targetDate, version, variants })
+      setTrial({ snapshot, days, dates, version })
+      while (!stop.current && days.length < dates.length) {
+        const batch = await dailyRules<Pick<Trial, 'days'>>('trial', { ...input, dayOffset: days.length, snapshot })
+        if (batch.days.length !== 1 || batch.days[0]?.targetDate !== dates[days.length]) {
+          throw new Error('回算日期有变化，请重新开始。')
+        }
         days.push(...batch.days)
-        setTrial({ version, dates, days: [...days] })
+        setTrial({ snapshot, version, dates, days: [...days] })
       }
     } finally { setRunning(false) }
   }
   const job = catalog?.job
   function edit(key: string, field: string, v: boolean | number) {
-    setDraft({ ...draft, [key]: { ...draft[key], [field]: v } })
+    const fields = { ...edits[key] }
+    if (v === catalog?.config[key]?.[field]) delete fields[field]
+    else fields[field] = v
+    setEdits({ [key]: fields })
     setPending(undefined)
     setTrial(undefined)
     setMessage('')
@@ -135,10 +160,7 @@ export function DailyParameters({ ruleKey, onApplied }: { ruleKey: Rule; onAppli
             setCatalog({ ...catalog, job: next })
             onApplied?.()
           })}>{['paused','failed'].includes(job.state) ? '继续补算' : '暂停补算'}</button>
-          <button type="button" onClick={() => void run(async () => {
-            const data = await dailyRules<Catalog>('parameters', { ruleKey })
-            setCatalog({ ...catalog, job: data.job })
-          })}>刷新进度</button></div>
+          <button type="button" onClick={() => void run(() => refresh(true))}>刷新进度</button></div>
         {Object.entries(catalog.rules).map(([key, rule]) => <section key={key} style={{ borderTop: '1px solid GrayText', paddingTop: 8 }}>
           <strong>{rule.name}</strong> · 跟踪期限按交易日计算，观察组成员始终纳入。　{typeof draft[key]?.enabled === 'boolean' &&
           <label><input type="checkbox" checked={Boolean(draft[key].enabled)} onChange={e => edit(key, 'enabled', e.target.checked)} />启用</label>}
@@ -154,7 +176,7 @@ export function DailyParameters({ ruleKey, onApplied }: { ruleKey: Rule; onAppli
           <button type="button" onClick={() => preview('default')}>预览恢复默认</button>
           <button type="button" onClick={() => void run(async () => {
             await dailyRules('preview', { ruleKey, expectedVersion: catalog.version, changes })
-            setVariants([...variants, changes]); setDraft(catalog.config); setPending(undefined); setTrial(undefined)
+            setVariants([...variants, changes]); setEdits({}); setPending(undefined); setTrial(undefined)
           })}>加入试算档</button>
         </div>
         {pending && <div style={row}>{diffText(pending.diff) || '配置相同，恢复仍会生成新版本'}
@@ -184,12 +206,12 @@ export function DailyParameters({ ruleKey, onApplied }: { ruleKey: Rule; onAppli
           <button type="button" onClick={() => { setVariants(variants.filter((_,index) => index !== i)); setTrial(undefined) }}>移除</button></div>)}
         {actual && !actual.evaluations.length && <p>当日暂无正式发布</p>}
         {actual?.evaluations.map(a => <details key={a.evaluationId}>
-          <summary>{sources[a.source] ?? '原发布'} · {new Date(a.publishedAt).toLocaleString()} · v{a.version} · 算法 {a.algorithmVersion} · {catalog.rules[a.ruleKey]?.name} · 符合 {a.matched} · 变化 {a.changed}</summary>
+          <summary>{sources[a.source] ?? '原发布'} · {new Date(a.publishedAt).toLocaleString()} · v{a.version} · 算法 {a.algorithmVersion} · {catalog.rules[a.ruleKey]?.name} · 当日信号 {a.changed} · 全部符合 {a.matched}</summary>
           <Publication day={day} entry={a} />
         </details>)}
         {trial?.days.map(d => <section key={d.targetDate}><h4>{d.targetDate} · v{trial.version} 只读回算</h4>
           {d.variants.map((v,i) => Object.entries(v).map(([k,s]) => <details key={i+k}>
-            <summary>{i ? '第 ' + i + ' 档' : '基准'} · {catalog.rules[k]?.name} · 符合 {s.matched.length} · 变化 {s.changed.length} · 未知 {s.unknown.length} · 新增 {s.added.length} · 减少 {s.removed.length}</summary>
+            <summary>{i ? '第 ' + i + ' 档' : '基准'} · {catalog.rules[k]?.name} · 当日信号 {s.changed.length} · 全部符合 {s.matched.length} · 未知 {s.unknown.length} · 新增 {s.added.length} · 减少 {s.removed.length}</summary>
             {(['intersection','added','removed','unknown'] as const).map((f,j) => <p key={f}>{['交集','新增','减少','未知'][j]}　{s[f].join('、') || '无'}</p>)}
           </details>))}</section>)}
       </fieldset>}

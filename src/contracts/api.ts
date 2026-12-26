@@ -13,6 +13,11 @@ import type { MaintenancePhase } from './runtime.ts'
 /** 路由前缀；插件 id 命名空间的一部分，改动需同步面板与验收脚本。 */
 export const API_PREFIX = '/dailyscreen/api'
 
+export const DAILY_QUERIES = ['signal', 'parameters', 'preview', 'trial', 'results', 'board', 'statistics'] as const
+export const DAILY_COMMANDS = ['apply', 'control', 'evaluate'] as const
+export type DailyOperation = typeof DAILY_QUERIES[number] | typeof DAILY_COMMANDS[number]
+export const isDailyCommand = (op: string) => DAILY_COMMANDS.some(name => name === op)
+
 /** 插件 id（与 package.json 名称、loader 行 id、客户端模块 id 一致）。 */
 export const PLUGIN_ID = 'dailyscreen-dsh-plugin'
 

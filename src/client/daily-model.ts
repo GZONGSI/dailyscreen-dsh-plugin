@@ -63,16 +63,16 @@ export interface Stock {
   matched: boolean | null
 }
 export function signalNote(rule: Rule, stock: Stock) {
-  const { measurements: m, changed } = stock
+  const { measurements: m, changed: signal } = stock
   if (rule === 'volumeMove') {
     const windows = m.single?.matched && m.pair?.matched ? '单日及两日' : m.single?.matched ? '单日' : '两日'
-    return windows + ' · ' + (stock.moveChange ?? '变化未知')
+    return windows + ' · ' + (stock.moveChange ?? '信号未知')
   }
   if (rule === 'steadyRise') {
-    const status = changed == null ? '变化未知' : !changed ? '持续' : stock.reason === '重新进入' ? '重新进入' : '新进入'
+    const status = signal == null ? '信号未知' : !signal ? '持续' : stock.reason === '重新进入' ? '重新进入' : '新进入'
     return `连续${m.streakTruncated ? '至少' : ''} ${m.streak} 日 · ${status}`
   }
-  return `前高后 ${m.age} 日 · ${changed ? '本轮首次' : '本轮已达'}`
+  return `前高后 ${m.age} 日 · ${signal ? '本轮首次' : '本轮已达'}`
 }
 interface Count {
   matched: number
@@ -109,40 +109,74 @@ export interface Filters {
 export const clearFilters: Filters = { query: '', state: '', group: '', kind: '' }
 export const fmt = (n?: number | null, suffix = '%', signed = false) =>
   n == null ? '—' : (signed && n > 0 ? '+' : '') + n.toFixed(2) + suffix
-export const fields = {
-  volumeMove: ['单日量比', '单日涨跌', '两日量比', '两日涨跌'],
-  steadyRise: ['残差波动', '日斜率', '窗口涨幅', '量能比', '连续天数'],
-  drawdownRepair: ['修复进度', '回撤深度', '前高', '低点', '距前高'],
+// 列、排序菜单与详情共用指标定义。排序按原始读数，显示时才舍入。
+interface Indicator {
+  label: string
+  read: (m: Measures) => number | null | undefined
+  unit?: string
+  signed?: boolean
 }
-export const ascending = (key: Rule) => key === 'steadyRise'
-export function values(key: Rule, m: Measures) {
-  if (key === 'steadyRise') return [m.residualPct, m.slopePct, m.returnPct, m.volumeRatio, m.streak]
-  if (key === 'drawdownRepair') return [m.progressPct, m.depthPct, m.peak, m.low, m.age]
-  return [m.single?.multiple, m.single?.returnPct, m.pair?.multiple, m.pair?.returnPct]
+export const indicators = {
+  matchedMultiple: {
+    label: '达标窗口最大量比', unit: '×',
+    read(m) {
+      const single = m.single?.matched ? m.single.multiple : undefined
+      const pair = m.pair?.matched ? m.pair.multiple : undefined
+      return single == null ? pair : pair == null ? single : Math.max(single, pair)
+    },
+  },
+  singleMultiple: { label: '单日量比', unit: '×', read: m => m.single?.multiple },
+  singleReturn: { label: '单日涨跌', signed: true, read: m => m.single?.returnPct },
+  pairMultiple: { label: '两日量比', unit: '×', read: m => m.pair?.multiple },
+  pairReturn: { label: '两日涨跌', signed: true, read: m => m.pair?.returnPct },
+  residualPct: { label: '残差波动', read: m => m.residualPct },
+  slopePct: { label: '日斜率', signed: true, read: m => m.slopePct },
+  returnPct: { label: '窗口涨幅', signed: true, read: m => m.returnPct },
+  volumeRatio: { label: '量能比', unit: '×', read: m => m.volumeRatio },
+  streak: { label: '连续天数', unit: '日', read: m => m.streak },
+  progressPct: { label: '修复进度', read: m => m.progressPct },
+  depthPct: { label: '回撤深度', read: m => m.depthPct },
+  peak: { label: '前高', unit: '', read: m => m.peak },
+  low: { label: '低点', unit: '', read: m => m.low },
+  age: { label: '距前高', unit: '日', read: m => m.age },
+} satisfies Record<string, Indicator>
+
+type IndicatorId = keyof typeof indicators
+export interface BoardOrder {
+  sort: IndicatorId
+  asc: boolean
 }
-export function metric(key: Rule, m: Measures, i: number, precise = false) {
-  const n = values(key, m)[i]
+interface Ranking {
+  columns: IndicatorId[]
+  defaultSort: BoardOrder
+}
+export const rankings: Record<Rule, Ranking> = {
+  volumeMove: {
+    columns: ['singleMultiple', 'singleReturn', 'pairMultiple', 'pairReturn'],
+    defaultSort: { sort: 'matchedMultiple', asc: false },
+  },
+  steadyRise: {
+    columns: ['residualPct', 'slopePct', 'returnPct', 'volumeRatio', 'streak'],
+    defaultSort: { sort: 'residualPct', asc: true },
+  },
+  drawdownRepair: {
+    columns: ['progressPct', 'depthPct', 'peak', 'low', 'age'],
+    defaultSort: { sort: 'progressPct', asc: false },
+  },
+}
+
+export function metric(id: IndicatorId, m: Measures, precise = false) {
+  const field: Indicator = indicators[id]
+  const n = field.read(m)
   if (n == null) return '—'
-  if (i === 4) return (m.streakTruncated ? '≥' : '') + n + ' 日'
-  const unit =
-    key === 'volumeMove'
-      ? i % 2 === 0
-        ? '×'
-        : '%'
-      : key === 'steadyRise'
-        ? i === 3
-          ? '×'
-          : '%'
-        : i >= 2
-          ? ''
-          : '%'
-  const signed = (key === 'volumeMove' && i % 2 === 1) || (key === 'steadyRise' && [1, 2].includes(i))
-  if (precise) return (signed && n > 0 ? '+' : '') + Number(n.toPrecision(12)) + unit
-  return fmt(n, unit, signed)
+  if (field.unit === '日') return (id === 'streak' && m.streakTruncated ? '≥' : '') + n + ' 日'
+  const unit = field.unit ?? '%'
+  if (precise) return (field.signed && n > 0 ? '+' : '') + Number(n.toPrecision(12)) + unit
+  return fmt(n, unit, field.signed)
 }
 export function thresholds(key: Rule, p: Record<string, number>) {
   if (key === 'volumeMove')
-    return `单日绝对涨跌 ≥ ${p.singlePct}% 或两日 ≥ ${p.pairPct}%，对应量比 ≥ ${p.multiple}×，基准为此前 ${p.baseDays} 日均量。新高新低对比此前 ${p.extremeDays} 日。`
+    return `单日绝对涨跌 ≥ ${p.singlePct}% 或两日 ≥ ${p.pairPct}%，对应量比 ≥ ${p.multiple}×，基准为此前 ${p.baseDays} 日均量，平盘不触发。新高新低对比此前 ${p.extremeDays} 日。`
   if (key === 'steadyRise')
     return `${p.days} 日对数回归，日斜率 ≥ ${p.slopePct}%，残差波动 ≤ ${p.residualPct}%。量比 < ${p.shrink} 缩量，≥ ${p.expand} 增量，仅作分类。`
   return `${p.peakDays} 日前高，最长调整 ${p.maxDays} 日，回撤 ≥ ${p.depthPct}%。初步反弹 ≥ ${p.reboundPct}%，接近 ≥ ${p.nearPct}%，收复 ≥ 100%。`

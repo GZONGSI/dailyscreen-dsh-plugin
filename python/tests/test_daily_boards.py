@@ -11,7 +11,7 @@ from test_daily_evaluation import series
 from dailyscreen_plugin.monitoring import boards, board_statistics as stats, builtin, daily, parameters
 
 
-class MoveChangeTest(unittest.TestCase):
+class VolumeSignalLabelTest(unittest.TestCase):
     def test_labels_compare_previous_windows_without_changing_hit(self):
         params = builtin.DEFAULTS["volumeMove"]
         for closes, volumes, label in [
@@ -22,11 +22,11 @@ class MoveChangeTest(unittest.TestCase):
             ([102, 105], [180, 180], "新进入"),
         ]:
             rows = series([100] * 12 + closes, [100] * 12 + volumes)
-            item = builtin.volume_move(rows, params)
+            item = builtin.evaluate_volume_move(rows, params)
             self.assertTrue(item["matched"])
-            self.assertEqual(boards.move_change(item, rows, params), label)
+            self.assertEqual(boards.volume_signal_label(item, rows, params), label)
             if item["measurements"]["single"]["matched"]:
-                self.assertEqual(boards.move_change(item, [], params), "前值未知")
+                self.assertEqual(boards.volume_signal_label(item, [], params), "前值未知")
 
 
 class PerformanceTest(unittest.TestCase):
@@ -56,6 +56,26 @@ class PerformanceTest(unittest.TestCase):
 
 
 class BoardTest(MonitoringTestBase):
+    def test_observation_filter_uses_membership_on_each_day(self):
+        self.import_codes(["000001", "600519"])
+        self.observe("000001.SZ")
+        self.refresh_market()
+        self.observe("600519.SH")  # 截止日后才加入，不改变历史筛选。
+
+        def samples(group, query=""):
+            report = self.core.read(boards.STATISTICS, dict(
+                ruleKey="volumeMove", targetDate=TARGET, period=1, version=1,
+                filters=dict(group=group, query=query),
+            ))
+            return sorted(row["securityId"] for row in report["samples"])
+
+        self.assertEqual(samples(""), ["000001.SZ", "600519.SH"])
+        self.assertEqual(samples("@observed"), ["000001.SZ"])
+        self.assertEqual(samples("@unobserved"), ["600519.SH"])
+        self.assertEqual(samples(self.default_group()["groupId"]), ["000001.SZ"])
+        self.assertEqual(samples("@observed", "600519"), [])
+        self.assertFalse(boards.matches_group("@unobserved", None))
+
     def test_paged_replay_matches_full_report_and_can_release(self):
         import json
         from dailyscreen_plugin.core import CoreError

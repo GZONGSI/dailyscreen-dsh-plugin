@@ -7,7 +7,6 @@ from collections import defaultdict
 from datetime import date
 
 from ..market import store as market
-from ..market.models import SUSPENSION_CONTINUOUS
 from ..statistics.store import current_groups
 from . import builtin, daily, parameters as p
 from .models import invalid, normalize_date
@@ -16,12 +15,14 @@ BOARD = "monitoring.daily.board"
 STATISTICS = "monitoring.daily.statistics"
 
 
-def frame(conn, day, now, version=None, *, selected=None, only=None, evaluation_id=None):
+def frame(storage, day, now, version=None, *, selected=None, only=None, evaluation_id=None):
     if evaluation_id is not None and (not isinstance(evaluation_id, str) or not evaluation_id.startswith("daily-")):
         raise invalid("旧版监控引用已退役，请重新选择三榜发布")
     if evaluation_id is not None and version is not None:
         raise invalid("已固定发布的查询不能同时指定回算版本")
-    if version is not None:
+    with storage.transaction(read_only=True) as conn:
+        if version is None:
+            return published(conn, day, evaluation_id, only)
         key = only or selected
         versions, config = p.get(conn)
         chosen, values = p.get(conn, version, key=key)
@@ -32,12 +33,16 @@ def frame(conn, day, now, version=None, *, selected=None, only=None, evaluation_
             # 其它榜以各自现行参数作对照，不套用本榜版本号。
             versions.update(chosen)
             config.update(values)
-        _, params, coverage, results = daily.compute_config(conn, day.isoformat(), now, versions, config)
-        return {
-            k: dict(version=versions[k], params=params[k], coverage=coverage[k], source="replay",
-                    rows={item["securityId"]: item for item in items})
-            for k, items in results.items()
-        }
+        captured = daily.capture_config(conn, day.isoformat(), now, versions, config)
+    _, params, coverage, results = daily.compute_config(captured)
+    return {
+        k: dict(version=versions[k], params=params[k], coverage=coverage[k], source="replay",
+                rows={item["securityId"]: item for item in items})
+        for k, items in results.items()
+    }
+
+
+def published(conn, day, evaluation_id, only):
     result = {}
     for eid, definition in conn.execute(
         """SELECT e.evaluation_id,e.definition FROM daily_evaluations e
@@ -70,19 +75,19 @@ def kind(key, item):
     return ["未达标", "初步反弹", "接近前高", "收复前高"][m["stage"]]
 
 
-def move_change(item, bars, params):
-    """仅补充榜单说明。单日命中必计变化，原发布没有保存昨日方向。"""
+def volume_signal_label(item, bars, params):
+    """仅补充榜单说明。单日达标必触发信号，原发布没有保存昨日方向。"""
     m = item["measurements"]
     if not m["single"]["matched"]:
         if item["changed"] is None:
-            return "变化未知"
+            return "信号未知"
         if not item["changed"]:
             return "持续"
         return "转向" if m.get("previousDirection") else "新进入"
     if len(bars) < 2:
         return "前值未知"
     for size in (1, 2):
-        previous = builtin.move_window(bars[:-1], size, params)
+        previous = builtin.evaluate_volume_window(bars[:-1], size, params)
         if previous["matched"] is None:
             return "前值未知"
         if previous["matched"]:
@@ -90,26 +95,30 @@ def move_change(item, bars, params):
     return "新进入"
 
 
-def matches(item, key, filters, names):
+def matches_group(group, ids):
+    if not group:
+        return True
+    if ids is None:
+        return False
+    if group == "@observed":
+        return bool(ids)
+    if group == "@unobserved":
+        return not ids
+    return group in ids
+
+
+def matches_board_filters(item, key, filters, names):
     sid = item["securityId"]
     scope = item["scope"]
     return (
         filters.get("query", "").strip().casefold() in (sid + names.get(sid, "")).casefold()
-        and (not filters.get("group") or filters["group"] in (scope.get("groupIds") or []))
+        and matches_group(filters.get("group"), scope.get("groupIds"))
         and (not filters.get("state") or filters["state"] == (scope["classification"] or "unknown"))
         and (not filters.get("kind") or filters["kind"] == kind(key, item))
     )
 
 
-def suspensions(conn):
-    periods = defaultdict(list)
-    for item in market.suspension_history(conn):
-        if item.kind == SUSPENSION_CONTINUOUS:
-            periods[item.security_id].append(item)
-    return periods
-
-
-def board(conn, core, now, key, days, frames, payload):
+def board(conn, core, key, days, frames, payload):
     counts = {}
     for rule, part in frames.items():
         rows = part["rows"].values()
@@ -122,7 +131,7 @@ def board(conn, core, now, key, days, frames, payload):
     part = frames.get(key)
     rows = part["rows"] if part else {}
     names = core.catalog.names_for(list(rows))
-    periods = suspensions(conn)
+    periods = daily.suspensions(conn)
     groups = current_groups(conn)
     current = defaultdict(list)
     for sid, gid, star in conn.execute("SELECT security_id,group_id,starred FROM observation_memberships"):
@@ -144,7 +153,7 @@ def board(conn, core, now, key, days, frames, payload):
         if item["basis"]["digest"] == basis["digest"]:
             chart = [[b.date, b.close, b.volume] for b in bars[-size:]]
         if key == "volumeMove" and item["matched"]:
-            item = dict(item, moveChange=move_change(item, bars if chart else [], part["params"]))
+            item = dict(item, moveBars=bars[-part["params"]["baseDays"] - 3:] if chart else [])
         items.append(
             dict(
                 **item,
@@ -183,9 +192,9 @@ def read(core, operation, payload):
     if key not in tuple(p.DEFAULTS):
         raise invalid("请选择内置榜单")
     now = core._clock()
+    if operation == STATISTICS and "cursor" in payload:
+        return board_statistics.advance(core, payload)
     with core.storage.transaction(read_only=True) as conn:
-        if operation == STATISTICS and "cursor" in payload:
-            return board_statistics.advance(conn, core, payload)
         latest = p.latest(conn, now)
         target = payload.get("targetDate") or latest
         job = history.progress(history.load(conn), key)
@@ -202,15 +211,20 @@ def read(core, operation, payload):
         floor, days = daily.calendar(conn, end, now)
         version = payload.get("version")
         if operation == STATISTICS:
-            return board_statistics.report(conn, core, now, key, days, floor, payload)
-        frames = frame(conn, end, now, version, selected=key, evaluation_id=payload.get("evaluationId"))
+            stamp = board_statistics.snapshot_signature(conn, end)
+        elif version is not None:
+            stamp = history.signature(conn, latest)
+        else:
+            # 读取正式发布时，榜单、前值和走势图共用同一事务。
+            frames = frame(core.storage, end, now, selected=key, evaluation_id=payload.get("evaluationId"))
+            result = board(conn, core, key, days, frames, payload)
         months = market.calendar_months(conn)
         dates = [
             d.isoformat()
             for d in market.trade_dates(conn, end=max(end, date.fromisoformat(latest or target)))
             if d.isoformat()[:7] in months
         ]
-        return dict(
+        calendar = dict(
             targetDate=target,
             latest=latest,
             dates=dates,
@@ -219,5 +233,15 @@ def read(core, operation, payload):
                 (key, latest or target),
             )],
             job=job,
-            **board(conn, core, now, key, days, frames, payload),
         )
+    if operation == STATISTICS:
+        return board_statistics.report(core, now, key, days, floor, payload, stamp)
+    if version is not None:
+        frames = frame(core.storage, end, now, version, selected=key, evaluation_id=payload.get("evaluationId"))
+        with core.storage.transaction(read_only=True) as conn:
+            history.verify_inputs(conn, now, stamp)
+            result = board(conn, core, key, days, frames, payload)
+    for item in result["items"]:
+        if "moveBars" in item:
+            item["moveChange"] = volume_signal_label(item, item.pop("moveBars"), result["meta"]["params"])
+    return dict(**calendar, **result)

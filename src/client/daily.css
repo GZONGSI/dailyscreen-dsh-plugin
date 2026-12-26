@@ -59,8 +59,14 @@
   & .db-tabs strong {
     font-size: var(--ds-size-body);
   }
-  & .db-tabs span {
+  & .db-counts {
+    display: flex;
+    align-items: baseline;
+    gap: 4px 12px;
+    flex-wrap: wrap;
     font-size: var(--ds-size-caption);
+  }
+  & .db-counts > span {
     white-space: nowrap;
   }
   & .db-tabs b {
@@ -162,6 +168,57 @@
   }
   & .db-segment button[aria-pressed='true'] {
     z-index: 1;
+  }
+  & .db-sort > button,
+  & .db-sort-heading {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  & .db-sort > button {
+    border-radius: 12px;
+  }
+  & .db-sort > button:is([aria-expanded='true'], [data-custom='true']) {
+    color: var(--ds-accent);
+    border-color: var(--ds-accent);
+    background: var(--ds-selected);
+  }
+  & .db-sort .ds-sort-options:popover-open {
+    grid-template-columns: minmax(0, 1fr);
+    width: 260px;
+    padding: 8px;
+    border-radius: 12px;
+  }
+  & .db-sort-heading {
+    justify-content: space-between;
+    border-bottom: var(--line);
+    padding: 0 0 4px 8px;
+  }
+  & .db-sort-heading button,
+  & .db-sort-row button {
+    border: 0;
+    background: transparent;
+  }
+  & .db-sort-row button[aria-pressed='true'] {
+    background: var(--ds-selected);
+  }
+  & .db-sort-heading button {
+    color: var(--ds-accent);
+  }
+  & .db-sort-heading button:disabled {
+    color: var(--ds-muted);
+  }
+  & .db-sort-row {
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    padding-left: 8px;
+    gap: 4px;
+    overflow-wrap: anywhere;
+  }
+  & .db-sort-row:has([aria-pressed='true']) > span {
+    color: var(--ds-accent);
+    font-weight: 600;
   }
   & .db-layout {
     flex: none;
@@ -527,13 +584,17 @@
       margin-left: auto;
     }
     & .db-extras {
+      display: contents;
+    }
+    & .db-extras > :not(.db-sort) {
+      order: 1;
+    }
+    & .db-bar:not(.db-expanded) .db-extras > :not(.db-sort) {
       display: none;
     }
-    & .db-expanded .db-extras {
-      display: flex;
-      order: 1;
-      flex: 1 0 100%;
-      flex-wrap: wrap;
+    & .db-expanded::after {
+      content: '';
+      flex-basis: 100%;
     }
   }
 }
@@ -585,6 +646,11 @@
     }
   }
 }
+@container daily (max-width:420px) {
+  .dailyscreen-workbench .db-root .db-sort > button span {
+    display: none;
+  }
+}
 @container daily (max-width:570px) {
   .dailyscreen-workbench .db-root {
     & .db-tabs {
@@ -597,9 +663,9 @@
       text-align: center;
       font-size: var(--ds-size-caption);
     }
-    & .db-tabs span {
-      font-size: var(--ds-size-caption);
-      white-space: normal;
+    & .db-counts {
+      flex-direction: column;
+      align-items: center;
     }
     & .db-bar {
       gap: 4px;

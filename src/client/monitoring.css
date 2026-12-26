@@ -227,6 +227,38 @@
 .dailyscreen-workbench .ds-monitor-date svg { color: var(--ds-muted); }
 .dailyscreen-workbench .ds-monitor-date:hover { background: var(--ds-hover); }
 .dailyscreen-workbench .ds-monitor-date[aria-expanded=true] { border-color: var(--ds-accent); }
+.dailyscreen-workbench .ds-monitor-topbar[data-compact] {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.dailyscreen-workbench .ds-monitor-topbar[data-compact] .ds-monitor-range {
+  flex: none;
+}
+.dailyscreen-workbench .ds-monitor-topbar[data-compact] .ds-monitor-date {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+}
+.dailyscreen-workbench .ds-monitor-date[data-highlight] {
+  background: var(--ds-selected);
+  border-color: var(--ds-accent);
+}
+.dailyscreen-workbench .ds-monitor-date[data-highlight] svg { color: var(--ds-accent); }
+.dailyscreen-workbench .ds-monitor-topbar[data-compact] .ds-candidate-tool-footer {
+  flex-wrap: wrap;
+}
+.dailyscreen-workbench .ds-monitor-topbar[data-compact] .ds-candidate-tool-footer select {
+  margin-inline-end: auto;
+  min-height: 32px;
+  max-width: 100%;
+  padding-inline: 8px;
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  background: var(--ds-surface);
+  color: var(--ds-ink);
+  font: inherit;
+}
 .dailyscreen-workbench .ds-date-legend { display: flex; gap: 12px; font-size: var(--ds-size-caption); }
 .dailyscreen-workbench [data-evaluation] { --mark: var(--ds-accent); }
 .dailyscreen-workbench [data-evaluation="待评估"] { --mark: var(--ds-muted); }

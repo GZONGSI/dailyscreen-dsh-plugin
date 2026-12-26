@@ -46,7 +46,7 @@ POSITIVE = {"multiple", "shrink", "expand", "reboundPct", "nearPct", "depthPct"}
 RULES = {
     "volumeMove": (
         "量价异动",
-        "单日或两日 |收盘涨跌幅| 和窗口均量 / 此前基准均量同时达到下限。新高新低仅辅助。",
+        "单日或两日 |收盘涨跌幅| 和窗口均量 / 此前基准均量同时达到下限，平盘不触发。新高新低仅辅助。",
         ["前复权收盘价", "原始成交量"],
     ),
     "steadyRise": (

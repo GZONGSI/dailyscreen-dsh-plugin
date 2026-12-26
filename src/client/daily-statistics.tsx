@@ -81,7 +81,7 @@ function release(ruleKey: Rule, cursor: string) {
 
 const ratio = (a: number, b: number) => (b ? fmt((a * 100) / b) : '—')
 const labels: Record<string, string> = {
-  classification: '变化时归类',
+  classification: '信号触发时归类',
   streak: '连续符合 · 股日',
   gaps: '不可评估股日',
   uncertain: '对照缺口',
@@ -256,7 +256,7 @@ export function DailyStatistics({
   const days = report?.days.filter((d) => !d.missing) ?? []
   const assessed = days.flatMap((d) => d.assessed),
     matched = days.flatMap((d) => d.matched),
-    changes = days.flatMap((d) => d.changed)
+    signals = days.flatMap((d) => d.changed)
   const unique = (indices: number[]) => new Set(indices.map((i) => report?.securities[i])).size
   const stock = detail?.items.find((i) => i.securityId === focus?.securityId)
   const max = Math.max(1, ...days.map((d) => d.changed.length))
@@ -296,8 +296,8 @@ export function DailyStatistics({
                 ['范围股日', days.flatMap((d) => d.subjects)],
                 ['可评估股日', assessed],
                 ['符合股日', matched],
-                ['变化事件', changes],
-                ['变化股票', changes, report.stocks],
+                ['信号次数', signals],
+                ['触发信号的股票', signals, report.stocks],
                 ['重复股票', report.repeat, unique(report.repeat)],
               ] as [string, number[], number?][]
             ).map(([label, ids, count]) => (
@@ -311,7 +311,7 @@ export function DailyStatistics({
             </div>
           </div>
           <h3>
-            每日变化 <small>按交易日，虚线表示没有发布</small>
+            每日信号 <small>按交易日，虚线表示没有发布</small>
           </h3>
           <div className="db-scroll" ref={timeline}>
             <div className="db-bars">
@@ -369,7 +369,7 @@ export function DailyStatistics({
                 const groups = report.groups[k] ?? {},
                   same = groups['重叠'] ?? [],
                   unknown = groups['未知'] ?? [],
-                  n = changes.length - unknown.length
+                  n = signals.length - unknown.length
                 return (
                   <article key={k}>
                     <h3>同日符合 · {rules[k]}</h3>
@@ -416,7 +416,7 @@ export function DailyStatistics({
               })}
           </div>
           <h3>
-            变化后的表现 <small>每次变化等权 · 观察期可重叠</small>
+            信号后的表现 <small>每次信号等权 · 观察期可重叠</small>
           </h3>
           <div className="db-tools">
             {horizons.map((h) => (

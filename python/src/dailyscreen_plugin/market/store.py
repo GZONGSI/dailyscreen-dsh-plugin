@@ -41,7 +41,7 @@ def scope_ids(conn: sqlite3.Connection) -> list[str]:
 
 
 def signature(conn: sqlite3.Connection) -> str:
-    """已提交日线及交易日历的事实版本，供监控判断是否需要重算。"""
+    """日线、交易日历与连续停牌依据。重复快照不改变同一组有效区间。"""
     row = conn.execute(
         "select count(*) as n, coalesce(sum(series_version), 0) as v,"
         " coalesce(max(fetched_at), '') as fetched, coalesce(max(latest_date), '') as latest"
@@ -49,7 +49,13 @@ def signature(conn: sqlite3.Connection) -> str:
     ).fetchone()
     calendar = "|".join([*sorted(calendar_months(conn)), *(day.isoformat() for day in trade_dates(conn))])
     calendar_digest = hashlib.sha256(calendar.encode()).hexdigest()
-    return f"{int(row['n'])}:{int(row['v'])}:{row['fetched']}:{row['latest']}:{calendar_digest}"
+    intervals = conn.execute(
+        "SELECT DISTINCT security_id,start_date,end_date FROM market_suspensions"
+        " WHERE kind=? ORDER BY security_id,start_date,end_date",
+        (models.SUSPENSION_CONTINUOUS,),
+    )
+    suspension_digest = hashlib.sha256(json.dumps([tuple(i) for i in intervals]).encode()).hexdigest()
+    return f"{int(row['n'])}:{int(row['v'])}:{row['fetched']}:{row['latest']}:{calendar_digest}:{suspension_digest}"
 
 
 def latest_trade_date(conn: sqlite3.Connection) -> str | None:

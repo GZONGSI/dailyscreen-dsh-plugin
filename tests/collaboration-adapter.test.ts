@@ -1383,6 +1383,46 @@ test('三榜参数试算与正式结果沿用输入范围，改参经单个业�
   adapter.dispose()
 })
 
+test('会话区间试算逐日读取、按原范围续查，可在两日之间取消', async () => {
+  const ref = makeRefCore()
+  const abort = new AbortController()
+  let cancel = false
+  let large = false
+  const { adapter, ctx, calls } = makeAdapter({ ...ref, read: async (kind, input) => {
+    if (kind !== 'monitoring.daily.trial') return ref.read!(kind, input)
+    if (cancel) abort.abort()
+    const day = large ? { codes: '600000.SH,'.repeat(2600) } : { index: input?.dayOffset }
+    return { targetDate: '2026-12-22', total: 12, snapshot: 'same', days: [day] }
+  } })
+  try {
+    const agent = fakeAgent('session-1')
+    await enterWithReference(ctx, agent, 'compare', [CONTEXT_REF])
+    const tool = ctx.tools.find(t => t.name === 'dailyscreen_monitor')!
+    const args = { action: 'trial', start: '2026-12-07', date: '2026-12-22', ruleKey: 'steadyRise' }
+    const exec = { agent, callId: 'compare', signal: abort.signal }
+    const first = await tool.execute(args, exec) as JsonObject
+    assert.deepEqual(first.progress, { done: 10, total: 12 })
+    const more = await tool.execute({ ...args, dayOffset: first.nextOffset, snapshot: first.snapshot }, exec) as JsonObject
+    assert.deepEqual(more.days, [{ index: 10 }, { index: 11 }])
+    assert.equal(more.nextOffset, null)
+    const reads = () => calls.filter(c => c.kind === 'monitoring.daily.trial')
+    for (const [i, request] of reads().entries()) {
+      assert.deepEqual(request.input?.securityIds, ['600000.SH'])
+      assert.equal(request.input?.dayOffset, i)
+      if (i) assert.equal(request.input?.snapshot, 'same')
+    }
+    large = true
+    const dense = await tool.execute(args, exec) as JsonObject
+    assert.deepEqual(dense.progress, { done: 3, total: 12 })
+    assert.equal(dense.nextOffset, 3)
+    assert.deepEqual(dense.days, Array(3).fill({ codes: '600000.SH,'.repeat(2600) }))
+    cancel = true
+    const stopped = await tool.execute(args, exec) as { error: { code: string } }
+    assert.equal(stopped.error.code, 'cancelled')
+    assert.equal(reads().length, 16)
+  } finally { adapter.dispose() }
+})
+
 test('业务工具只转发真实输入、调用和固定对象，忽略伪造批准字段', async () => {
   const { adapter, ctx, calls } = makeAdapter(makeRefCore())
   const agent = fakeAgent('session-1')

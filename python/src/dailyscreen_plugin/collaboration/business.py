@@ -348,16 +348,19 @@ def manage(core, request, data):
     prepared_change = None
     if op == "commit":
         from ..monitoring.history import prepare_change
+        change_args = None
         with core.storage.transaction(read_only=True) as conn:
             plan = latest(conn, key)
             if (plan and plan["id"] == data.get("planId") and plan["task"] == data.get("task")
                     and plan["status"] == "running" and len(plan["changes"]) == 1):
                 item = plan["changes"][0]
                 if item.get("started") and item.get("command") == parameters.APPLY:
-                    try:
-                        prepared_change = prepare_change(conn, request.now, item["args"])
-                    except DomainError as exc:
-                        prepared_change = exc
+                    change_args = item["args"]
+        if change_args is not None:
+            try:
+                prepared_change = prepare_change(core.storage, request.now, change_args)
+            except DomainError as exc:
+                prepared_change = exc
     with core.storage.transaction() as conn:
         mode = get_mode(conn, key)
         conn.execute("INSERT OR IGNORE INTO business_modes VALUES(?,?)", (key, mode))

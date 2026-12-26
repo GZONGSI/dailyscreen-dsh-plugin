@@ -132,6 +132,62 @@ class ParameterTest(MonitoringTestBase):
         self.assertEqual(other["version"], 2)
         self.assertEqual(other["config"]["steadyRise"]["importDays"], 42)
 
+    def test_suspension_signature_tracks_evidence_not_snapshot_ids(self):
+        from datetime import date
+        from dailyscreen_plugin.market import models, store
+        day = date.fromisoformat(TARGET)
+        with self.core.storage.transaction() as conn:
+            def add(index, sid):
+                record = models.Suspension(sid, models.SUSPENSION_CONTINUOUS, day, day)
+                snap = models.StatusSnapshot(day, "test", None, (), (), (record,))
+                store.insert_snapshot(conn, snap, snapshot_id=str(index), created_at=f"2099-01-0{index}")
+                return history.signature(conn, TARGET)
+
+            first = add(1, "600519.SH")
+            second = add(2, "000001.SZ")
+            self.assertNotEqual(first, second)
+            self.assertEqual(second, add(3, "000001.SZ"))
+            store.prune_snapshots(conn, keep=2)
+            self.assertNotEqual(second, history.signature(conn, TARGET))
+
+    def test_trial_pages_pin_rule_scope_and_inputs(self):
+        args = dict(ruleKey="steadyRise", start="2026-11-12", targetDate=TARGET,
+                    variants=[dict(steadyRise=dict(residualPct=1.5))])
+        report = self.core.read(p.TRIAL, args)
+        plan = self.core.read(p.TRIAL, dict(args, datesOnly=True))
+        for offset, day in enumerate(report["days"]):
+            page = self.core.read(p.TRIAL, dict(args, dayOffset=offset, snapshot=plan["snapshot"]))
+            self.assertEqual(page["days"], [day])
+            self.assertEqual(page["total"], 2)
+        next_page = dict(args, dayOffset=1, snapshot=plan["snapshot"])
+        with self.assertRaisesRegex(CoreError, "试算依据"):
+            self.core.read(p.TRIAL, dict(next_page, securityIds=[]))
+        with self.assertRaisesRegex(CoreError, "试算依据"):
+            self.core.read(p.TRIAL, dict(next_page, variants=[]))
+        self.command(p.APPLY, dict(expectedVersion=1, changes=args["variants"][0]))
+        with self.assertRaisesRegex(CoreError, "试算依据"):
+            self.core.read(p.TRIAL, next_page)
+
+    def test_calculation_runs_after_snapshot_transaction(self):
+        from dailyscreen_plugin.monitoring import boards
+        worker = self.core.storage.connect_worker()
+        self.addCleanup(worker.close)
+        original = daily.calculate
+        def calculate(*args):
+            self.assertFalse(self.core.storage.connection.in_transaction)
+            self.assertFalse(worker.in_transaction)
+            return original(*args)
+        args = dict(targetDate=TARGET, ruleKey="steadyRise", version=1)
+        with patch.object(daily, "calculate", side_effect=calculate) as calls:
+            self.command(daily.RUN, dict(targetDate=TARGET))
+            self.command(p.APPLY, dict(expectedVersion=1, changes=dict(steadyRise=dict(importDays=40))))
+            self.core.read(p.TRIAL, args)
+            self.core.read(boards.BOARD, args)
+            self.core.read(boards.STATISTICS, dict(args, period=2))
+            self.core.monitoring._auto_check = True
+            history.process(self.core.monitoring, worker)
+            self.assertGreaterEqual(calls.call_count, 7)
+
     def test_precompute_without_write_lock_and_recheck(self):
         from unittest.mock import patch
         worker = self.core.storage.connect_worker()

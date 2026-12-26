@@ -244,7 +244,7 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
   const monitor = toolDefinition(
     'dailyscreen_monitor',
     [
-      'parameters 搭配 ruleKey 查本榜参数与独立版本历史，省略时只查各榜现状、daily 查指定 date 正式结果、trial 只读回算或比较。variants 首项结果为基准，其后按输入顺序。改参用 dailyscreen_business 的 parameters 动作。',
+      'parameters 搭配 ruleKey 查本榜参数与独立版本历史，省略时只查各榜现状、daily 查指定 date 正式结果、trial 只读回算或比较。variants 首项结果为基准，其后按输入顺序。区间试算按交易日分批返回，查看 progress。若有 nextOffset，保留原参数并传 dayOffset=nextOffset 和 snapshot 取下一页。改参用 dailyscreen_business 的 parameters 动作。',
     ].join(''),
     {
       type: 'object',
@@ -258,6 +258,8 @@ export function createCollaborationToolDefinitions(host: CollaborationToolHost):
         date: { type: 'string', description: '评估交易日 YYYY-MM-DD' },
         ruleKey: { type: 'string', description: '新版 volumeMove、steadyRise、drawdownRepair' },
         start: { type: 'string', description: '试算开始日期，截止 date，默认单日' },
+        dayOffset: { type: 'integer', minimum: 0, description: '继续区间试算时传上页 nextOffset' },
+        snapshot: { type: 'string', description: '继续区间试算时传上页 snapshot' },
         version: { type: 'integer', description: '指定 ruleKey 的本榜回算版本，默认当前' },
         securityId: { type: 'string', description: '在本次范围内筛选证券' },
         evaluationId: { type: 'string', description: '回读指定的每日发布' },

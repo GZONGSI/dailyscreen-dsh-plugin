@@ -142,18 +142,23 @@ def timeline(conn, sid, days, suspensions):
     return rows, basis
 
 
+def suspensions(conn):
+    periods = defaultdict(list)
+    for item in market.suspension_history(conn):
+        if item.kind == SUSPENSION_CONTINUOUS:
+            periods[item.security_id].append(item)
+    return periods
+
+
 def snapshot(conn, target, now, limit=IMPORT_DAYS, *, allowed=None):
     start, days = calendar(conn, target, now)
     scope, warning = scope_at(conn, start, days, limit)
-    suspensions = defaultdict(list)
-    for item in market.suspension_history(conn):
-        if item.kind == SUSPENSION_CONTINUOUS:
-            suspensions[item.security_id].append(item)
+    periods = suspensions(conn)
     inputs = {}
     for sid, facts in scope.items():
         if allowed is not None and sid not in allowed:
             continue
-        rows, basis = timeline(conn, sid, days, suspensions[sid])
+        rows, basis = timeline(conn, sid, days, periods[sid])
         inputs[sid] = (facts, rows, basis)
     coverage = dict(
         calendarFrom=start.isoformat(),
@@ -171,29 +176,38 @@ def calculate(inputs, params):
         if facts["scopeGap"]:
             outcomes = {key: builtin.unknown("business", rows[-1].date, facts["scopeGap"]) for key in params}
         else:
-            outcomes = builtin.evaluate(rows, params, truncated=basis.get("calendarTruncated", False))
+            outcomes = builtin.evaluate_rules(rows, params, truncated=basis.get("calendarTruncated", False))
         for key, outcome in outcomes.items():
             results[key].append(dict(securityId=sid, scope=facts, basis=basis, **outcome))
     return results
 
 
-def compute(conn, target, now, keys=None):
+def capture(conn, target, now, keys=None):
     versions, config = parameters.get(conn, day=target)
     if keys is not None:
         versions = {k: versions[k] for k in keys}
-    return compute_config(conn, target, now, versions, config)
+    return capture_config(conn, target, now, versions, config)
 
 
-def compute_config(conn, target, now, versions, config):
+def capture_config(conn, target, now, versions, config):
     active = parameters.enabled({k: config[k] for k in versions})
     day = date.fromisoformat(target)
     if not active:
         calendar(conn, day, now)
-    coverage, results = {}, {}
-    # 同期限共用一次行情快照，不同期限分别还原导入范围。
+    # 相同期限只读一次。返回的输入不持有连接或游标。
+    groups = []
     for limit in dict.fromkeys(config[k]["importDays"] for k in active):
         group = {k: v for k, v in active.items() if config[k]["importDays"] == limit}
         info, inputs = snapshot(conn, day, now, limit)
+        groups.append((group, info, inputs))
+    return versions, active, groups
+
+
+def compute_config(captured):
+    """从已固定的输入计算。调用方须先结束读取事务。"""
+    versions, active, groups = captured
+    coverage, results = {}, {}
+    for group, info, inputs in groups:
         coverage.update(dict.fromkeys(group, info))
         results.update(calculate(inputs, group))
     return versions, active, coverage, results
@@ -276,7 +290,8 @@ def run(storage, request, payload):
         if target < first:
             raise invalid("上线前的交易日仅支持统一回算，不能发布为正式结果")
         signature = history.signature(conn, latest, keys)
-        data = compute(conn, target, request.now, keys)
+        captured = capture(conn, target, request.now, keys)
+    data = compute_config(captured)
     stamp = utc_stamp(request.now)
     with storage.transaction() as conn:
         history.verify_inputs(conn, request.now, signature, keys)
