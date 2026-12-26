@@ -1248,6 +1248,216 @@ class MarketReviewRegressionTest(MarketTestBase):
                 self.assertEqual(self.refresh("retry")["status"], "up-to-date")
 
 
+class MarketPendingFirstTest(MarketTestBase):
+    """全量补取先处理待归类股票，再让其余股票在同一个后台轮次继续。"""
+
+    def _add_third_security(self) -> None:
+        data = json.loads(self.fixture.read_text(encoding="utf-8"))
+        data["series"]["000002.SZ"] = data["series"]["000001.SZ"]
+        self.fixture.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def _set_state(self, security_id: str, state: str) -> None:
+        with self.core.storage.transaction() as conn:
+            conn.execute(
+                "update candidates set state=? where security_id=?", (state, security_id)
+            )
+
+    def test_priority_signal_is_visible_before_remaining_download(self):
+        self.import_codes(["000001", "600000"])
+        self._set_state("000001.SZ", "dismissed")
+        daily = self.core.market.sources.daily
+        prepare = daily.prepare
+        seen = []
+
+        def observe(*args, **kwargs):
+            seen.append(self.status()["lastRun"])
+            return prepare(*args, **kwargs)
+
+        with mock.patch.object(daily, "prepare", side_effect=observe):
+            self.refresh()
+        self.assertEqual(len(seen), 2)
+        self.assertNotIn("priorityPublished", seen[0])
+        self.assertEqual(seen[1]["status"], "running")
+        self.assertEqual(seen[1]["done"], 1)
+        self.assertEqual(seen[1]["priorityPublished"], ["600000.SH"])
+        self.assertNotIn("priorityPublished", self.status()["lastRun"])
+
+    def test_manual_update_prepares_pending_classification_stocks_first(self):
+        self._add_third_security()
+        self.import_codes(["000001", "000002", "600000"])
+        # 待决定和稍后处理都属于待归类；已归类的 000001 即使代码更靠前也排在后面。
+        self._set_state("000001.SZ", "dismissed")
+        self._set_state("600000.SH", "later")
+        daily = self.core.market.sources.daily
+        original_fetch = daily.fetch
+        fetched: list[str] = []
+
+        def record_fetch(**kwargs):
+            fetched.append(f"{kwargs['code']}.{kwargs['exchange']}")
+            return original_fetch(**kwargs)
+
+        with (
+            mock.patch.object(daily, "prepare", wraps=daily.prepare) as prepare,
+            mock.patch.object(daily, "fetch", side_effect=record_fetch),
+        ):
+            result = self.refresh()
+        self.assertEqual(
+            [call.kwargs["securities"] for call in prepare.call_args_list],
+            [["000002.SZ", "600000.SH"], ["000001.SZ"]],
+        )
+        self.assertEqual(fetched, ["000002.SZ", "600000.SH", "000001.SZ"])
+        update = self.core.read("market.update", {"runId": result["runId"]})
+        self.assertEqual(update["run"]["status"], "success")
+        self.assertEqual((update["run"]["done"], update["run"]["total"]), (3, 3))
+        self.assertEqual([item["securityId"] for item in update["items"]], fetched)
+
+    def test_auto_update_uses_the_same_pending_first_batches(self):
+        build_fixture(self.fixture, through=date(2026, 11, 16))
+        self._add_third_security()
+        self.import_codes(["000001", "000002", "600000"])
+        self._set_state("000001.SZ", "observed")
+        self._set_state("000002.SZ", "pending")
+        self._set_state("600000.SH", "later")
+        self.clock.value = beijing("2026-11-16T17:00:00+08:00")
+        daily = self.core.market.sources.daily
+        with mock.patch.object(daily, "prepare", wraps=daily.prepare) as prepare:
+            result = self.refresh("auto")
+        self.assertEqual(result["status"], "started")
+        self.assertEqual(
+            [call.kwargs["securities"] for call in prepare.call_args_list],
+            [["000002.SZ", "600000.SH"], ["000001.SZ"]],
+        )
+        update = self.core.read("market.update", {"runId": result["runId"]})
+        self.assertEqual(update["run"]["status"], "success")
+        self.assertEqual(update["run"]["done"], 3)
+
+    def test_retry_update_uses_pending_first_batches(self):
+        build_fixture(self.fixture, fail={"000001.SZ", "600000.SH"})
+        self._add_third_security()
+        self.import_codes(["000001", "000002", "600000"])
+        failed = self.core.read("market.update", {"runId": self.refresh()["runId"]})
+        self.assertEqual(
+            (failed["run"]["status"], failed["run"]["done"], failed["run"]["failed"]),
+            ("failed", 3, 3),
+        )
+
+        # 重试的候选顺序是 000001、000002、600000；待归类目标仍须先于已归类目标。
+        self._set_state("000001.SZ", "dismissed")
+        self._set_state("000002.SZ", "pending")
+        self._set_state("600000.SH", "later")
+        build_fixture(self.fixture)
+        self._add_third_security()
+        daily = self.core.market.sources.daily
+        original_fetch = daily.fetch
+        fetched: list[str] = []
+
+        def record_fetch(**kwargs):
+            fetched.append(f"{kwargs['code']}.{kwargs['exchange']}")
+            return original_fetch(**kwargs)
+
+        with (
+            mock.patch.object(daily, "prepare", wraps=daily.prepare) as prepare,
+            mock.patch.object(daily, "fetch", side_effect=record_fetch),
+        ):
+            result = self.refresh("retry")
+        self.assertEqual(
+            [call.kwargs["securities"] for call in prepare.call_args_list],
+            [["000002.SZ", "600000.SH"], ["000001.SZ"]],
+        )
+        self.assertEqual(fetched, ["000002.SZ", "600000.SH", "000001.SZ"])
+        update = self.core.read("market.update", {"runId": result["runId"]})
+        self.assertEqual(update["run"]["status"], "success")
+        self.assertEqual((update["run"]["done"], update["run"]["total"]), (3, 3))
+        self.assertEqual([item["securityId"] for item in update["items"]], fetched)
+
+    def test_cancel_after_priority_batch_leaves_remaining_stocks_unstarted(self):
+        self._add_third_security()
+        self.import_codes(["000001", "000002", "600000"])
+        self._set_state("000001.SZ", "dismissed")
+        self._set_state("600000.SH", "later")
+        daily = self.core.market.sources.daily
+        original_fetch = daily.fetch
+        fetched: list[str] = []
+
+        def fetch_then_cancel(**kwargs):
+            security_id = f"{kwargs['code']}.{kwargs['exchange']}"
+            fetched.append(security_id)
+            capture = original_fetch(**kwargs)
+            if security_id == "600000.SH":
+                self.core.market.cancel({}, now=self.clock())
+            return capture
+
+        with (
+            mock.patch.object(daily, "prepare", wraps=daily.prepare) as prepare,
+            mock.patch.object(daily, "fetch", side_effect=fetch_then_cancel),
+        ):
+            result = self.refresh()
+        self.assertEqual(
+            [call.kwargs["securities"] for call in prepare.call_args_list],
+            [["000002.SZ", "600000.SH"]],
+        )
+        self.assertEqual(fetched, ["000002.SZ", "600000.SH"])
+        update = self.core.read("market.update", {"runId": result["runId"]})
+        self.assertEqual(
+            (update["run"]["status"], update["run"]["done"], update["run"]["total"]),
+            ("cancelled", 2, 3),
+        )
+        self.assertEqual([item["securityId"] for item in update["items"]], fetched)
+
+    def test_prepare_failure_in_priority_batch_does_not_leak_to_the_remaining_batch(self):
+        self._add_third_security()
+        self.import_codes(["000001", "000002", "600000"])
+        self._set_state("000001.SZ", "dismissed")
+        self._set_state("600000.SH", "later")
+        daily = self.core.market.sources.daily
+        original_prepare = daily.prepare
+        original_fetch = daily.fetch
+        prepared: list[list[str]] = []
+        fetched: list[str] = []
+
+        def prepare_first_batch_without_package(target, **kwargs):
+            prepared.append(list(kwargs["securities"]))
+            if len(prepared) == 1:
+                raise RuntimeError("首日包准备失败（注入）")
+            return original_prepare(target, **kwargs)
+
+        def record_fetch(**kwargs):
+            fetched.append(f"{kwargs['code']}.{kwargs['exchange']}")
+            return original_fetch(**kwargs)
+
+        with (
+            mock.patch.object(
+                daily, "prepare", side_effect=prepare_first_batch_without_package
+            ),
+            mock.patch.object(daily, "fetch", side_effect=record_fetch),
+        ):
+            result = self.refresh()
+        self.assertEqual(
+            prepared, [["000002.SZ", "600000.SH"], ["000001.SZ"]]
+        )
+        self.assertEqual(fetched, ["000002.SZ", "600000.SH", "000001.SZ"])
+        update = self.core.read("market.update", {"runId": result["runId"]})
+        self.assertEqual(update["run"]["status"], "success")
+        self.assertEqual((update["run"]["done"], update["run"]["total"]), (3, 3))
+        self.assertEqual([item["status"] for item in update["items"]], ["ok"] * 3)
+        self.assertTrue(
+            all("使用已校验缓存" in item["message"] for item in update["items"][:2])
+        )
+        self.assertNotIn("使用已校验缓存", update["items"][2]["message"] or "")
+
+    def test_explicit_new_security_list_keeps_its_requested_order(self):
+        self._add_third_security()
+        self.import_codes(["000001", "000002", "600000"])
+        self._set_state("000001.SZ", "dismissed")
+        daily = self.core.market.sources.daily
+        with mock.patch.object(daily, "prepare", wraps=daily.prepare) as prepare:
+            self.refresh("new", securityIds=["000001.SZ", "600000.SH"])
+        self.assertEqual(
+            [call.kwargs["securities"] for call in prepare.call_args_list],
+            [["000001.SZ", "600000.SH"]],
+        )
+
+
 class MarketValidationTest(MarketTestBase):
     def test_series_rejects_unknown_period_and_bad_dates(self):
         from dailyscreen_plugin.core import CoreError

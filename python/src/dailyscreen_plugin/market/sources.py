@@ -18,7 +18,8 @@ import tempfile
 import time
 import zipfile
 import zlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -210,6 +211,16 @@ def parse_day(payload: bytes, start: date, end: date) -> list[Bar]:
     return bars
 
 
+@dataclass
+class _BatchScope:
+    requested: list[tuple[str, str | None]]
+    number: int = 0
+    version: tuple[str, date] | None = None
+    session: _TdxRangeSession | None = None
+    index: dict[str, _ZipMember] | None = None
+    staged: dict | None = None
+
+
 class TdxDailySource:
     """通达信原始日包 + 独立新浪前复权因子；可只取跟踪证券成员并按版本复用。"""
 
@@ -237,6 +248,30 @@ class TdxDailySource:
         self.range_timeout = range_timeout
         self.range_attempts = range_attempts
         self.range_retry_delay = range_retry_delay
+        self._batch: _BatchScope | None = None
+
+    @contextmanager
+    def batch_scope(self, securities: list[str]) -> Iterator[None]:
+        """同一更新通道的两批共用日包身份。首批换版只暂存，次批失败仍能读旧包。"""
+        batch = _BatchScope(self._requested_members(securities))
+        self._batch = batch
+        try:
+            yield
+        finally:
+            self._batch = None
+            if batch.staged:
+                shutil.rmtree(self.directory / batch.staged["dir"], ignore_errors=True)
+
+    def _remote_version(self) -> tuple[str, date]:
+        if self._batch and self._batch.version:
+            return self._batch.version
+        meta = self._http(
+            build_url(f"{self.package_base}/_hsjdayinfo.js", {"v": str(time.time_ns())}), 15.0,
+        ).decode("utf-8", errors="replace")
+        version = self._package_version(meta)
+        if self._batch:
+            self._batch.version = version
+        return version
 
     @property
     def package(self) -> Path:
@@ -271,6 +306,8 @@ class TdxDailySource:
         if securities is None:
             self._prepare_full(target, force=force, check_cancelled=check_cancelled)
             return
+        if self._batch:
+            self._batch.number += 1
         self._prepare_selected(target, list(dict.fromkeys(securities)), force, check_cancelled)
 
     def _prepare_full(
@@ -286,11 +323,7 @@ class TdxDailySource:
         ):
             return
         self.directory.mkdir(parents=True, exist_ok=True)
-        key = str(time.time_ns())
-        meta = self._http(
-            build_url(f"{self.package_base}/_hsjdayinfo.js", {"v": key}), 15.0
-        ).decode("utf-8", errors="replace")
-        version, version_day = self._package_version(meta)
+        version, version_day = self._remote_version()
         required = min(target, version_day)
         if (
             not force
@@ -410,10 +443,16 @@ class TdxDailySource:
     ) -> None:
         check_cancelled()
         requested = self._requested_members(securities)
-        current = self.selected_manifest()
+        current = (self._batch.staged if self._batch else None) or self.selected_manifest()
         cached = self._cached_dates(current, requested, check_cancelled) if current and not force else {}
         if all(cached.get(key, date.min) >= target for key, _ in requested):
-            return
+            if not self._batch or self._batch.number != 1:
+                return
+            # 只有全轮命中才能跳过版本核对，否则次批补缺时可能与首批使用不同版本。
+            remaining = [item for item in self._batch.requested if item[0] not in cached]
+            rest = self._cached_dates(current, remaining, check_cancelled)
+            if all(rest.get(key, date.min) >= target for key, _ in remaining):
+                return
         legacy = self.manifest()
         if (
             not force
@@ -423,10 +462,7 @@ class TdxDailySource:
         ):
             return
         self.directory.mkdir(parents=True, exist_ok=True)
-        meta = self._http(
-            build_url(f"{self.package_base}/_hsjdayinfo.js", {"v": str(time.time_ns())}), 15.0,
-        ).decode("utf-8", errors="replace")
-        version, version_day = self._package_version(meta)
+        version, version_day = self._remote_version()
         required = min(target, version_day)
         if not current or current.get("version") != version:
             cached.clear()
@@ -506,8 +542,17 @@ class TdxDailySource:
             session: _TdxRangeSession | None = None
             index: dict[str, _ZipMember] = {}
             if to_fetch:
-                session = _TdxRangeSession(self, url, check_cancelled)
-                index = self._read_sparse_directory(session, {name for _, name in to_fetch})
+                batch = self._batch
+                if batch and batch.session and batch.index is not None:
+                    session, index = batch.session, batch.index
+                    # 两批间的逐股因子和换手率请求不计入日包准备时限。
+                    session.deadline = time.monotonic() + self.prepare_timeout
+                else:
+                    session = _TdxRangeSession(self, url, check_cancelled)
+                    names = {name for _, name in (batch.requested if batch else to_fetch) if name}
+                    index = self._read_sparse_directory(session, names)
+                    if batch:
+                        batch.session, batch.index = session, index
             for security_id, member_name in to_fetch:
                 check_cancelled()
                 entry = index.get(member_name) if member_name is not None else None
@@ -552,6 +597,11 @@ class TdxDailySource:
                     etag=session.etag,
                     lastModified=session.last_modified,
                 )
+            if self._batch and self._batch.number == 1 and previous_dir is None:
+                # 跨版本不能把旧成员标成新版；暂存目录只供首批读取，磁盘指针保持不变。
+                self._batch.staged = manifest
+                committed = True
+                return
             temporary = self.directory / f"{_MEMBER_POINTER}.tmp"
             temporary.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
             os.replace(temporary, self.selected_manifest_path)
@@ -737,6 +787,8 @@ class TdxDailySource:
         return actual
 
     def fetch(self, *, code: str, exchange: str, start: date, end: date) -> DailyCapture:
+        if self._batch and self._batch.number == 1 and self._batch.staged:
+            return self._fetch_selected(self._batch.staged, code, exchange, start, end)
         selected = self.selected_manifest()
         if selected is not None:
             return self._fetch_selected(selected, code, exchange, start, end)

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 
@@ -94,6 +95,9 @@ class FixtureSources:
         ]
 
     # --- 日线 ---
+
+    def batch_scope(self, securities: list[str]):
+        return nullcontext()
 
     def prepare(
         self, target: date, *, securities=None, force: bool = False,

@@ -46,6 +46,18 @@ def observed_ids(conn: sqlite3.Connection) -> set[str]:
     return {row["security_id"] for row in conn.execute("SELECT DISTINCT security_id FROM observation_memberships")}
 
 
+def pending_classification_ids(conn: sqlite3.Connection) -> set[str]:
+    """待归类（待决定、稍后处理）的证券；供其他模块安排处理先后。"""
+    marks = ",".join("?" for _ in UNPROCESSED_STATES)
+    return {
+        str(row[0])
+        for row in conn.execute(
+            f"select security_id from candidates where state in ({marks})",
+            UNPROCESSED_STATES,
+        )
+    }
+
+
 def _to_candidate(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "candidateId": row["candidate_id"],

@@ -203,6 +203,58 @@ def _offline_http(url: str, timeout: float) -> bytes:
 class TdxSparseMemberTest(unittest.TestCase):
     target = date(2026, 11, 18)
 
+    def test_batches_share_version_directory_and_commit_both_members(self):
+        server = _RangeServer(_tdx_member_package()[0])
+        http = mock.Mock(side_effect=_offline_http)
+        with tempfile.TemporaryDirectory() as directory:
+            source = TdxDailySource(Path(directory), http=http, range_http=server)
+            with source.batch_scope(["600519.SH", "000001.SZ"]):
+                source.prepare(self.target, securities=["600519.SH"])
+                first = source.fetch(code="600519", exchange="SH", start=self.target, end=self.target)
+                self.assertEqual(len(first.bars), 1)
+                source.prepare(self.target, securities=["000001.SZ"])
+            self.assertEqual(sum("_hsjdayinfo" in c.args[0] for c in http.call_args_list), 1)
+            self.assertEqual(server.calls.count((0, 0)), 1)
+            self.assertEqual(set(source.selected_manifest()["members"]), {"600519.SH", "000001.SZ"})
+            self.assertEqual(len(list((Path(directory) / "tdx-members").iterdir())), 1)
+
+    def test_second_batch_failure_or_cancel_keeps_previous_verified_cache(self):
+        server = _RangeServer(_tdx_member_package()[0])
+        with tempfile.TemporaryDirectory() as directory:
+            source = TdxDailySource(Path(directory), http=_offline_http, range_http=server, range_attempts=1)
+            source.prepare(self.target, securities=["000001.SZ"])
+            previous = source.selected_manifest()
+            source._http = lambda url, timeout: _offline_http(url, timeout).replace(b"15:59", b"17:00")
+            for cancel in (True, False):
+                with source.batch_scope(["600519.SH", "000001.SZ"]):
+                    source.prepare(self.target, securities=["600519.SH"])
+                    if not cancel:
+                        with mock.patch.object(source, "_range_http", side_effect=MarketSourceError("断网")):
+                            with self.assertRaisesRegex(MarketSourceError, "断网"):
+                                source.prepare(self.target, securities=["000001.SZ"])
+                        capture = source.fetch(code="000001", exchange="SZ", start=self.target, end=self.target)
+                        self.assertEqual(capture.artifacts["packageVersion"], previous["version"])
+                self.assertEqual(source.selected_manifest(), previous)
+                self.assertEqual(len(list((Path(directory) / "tdx-members").iterdir())), 1)
+
+    def test_partial_cache_checks_version_before_publishing_priority(self):
+        server = _RangeServer(_tdx_member_package()[0])
+        with tempfile.TemporaryDirectory() as directory:
+            source = TdxDailySource(Path(directory), http=_offline_http, range_http=server)
+            source.prepare(self.target, securities=["600519.SH"])
+            source._http = lambda url, timeout: _offline_http(url, timeout).replace(b"15:59", b"17:00")
+            with source.batch_scope(["600519.SH", "000001.SZ"]):
+                source.prepare(self.target, securities=["600519.SH"])
+                first = source.fetch(code="600519", exchange="SH", start=self.target, end=self.target)
+                source.prepare(self.target, securities=["000001.SZ"])
+                second = source.fetch(code="000001", exchange="SZ", start=self.target, end=self.target)
+            self.assertEqual(first.artifacts["packageVersion"], "2026-11-18 17:00:04")
+            self.assertEqual(first.artifacts["packageVersion"], second.artifacts["packageVersion"])
+            with mock.patch.object(source, "_http", side_effect=AssertionError("全命中不应联网")):
+                with source.batch_scope(["600519.SH", "000001.SZ"]):
+                    source.prepare(self.target, securities=["600519.SH"])
+                    source.prepare(self.target, securities=["000001.SZ"])
+
     def test_selected_prepare_fetches_only_requested_members_and_keeps_raw_semantics(self):
         package, members = _tdx_member_package()
         server = _RangeServer(package)

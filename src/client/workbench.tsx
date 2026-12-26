@@ -482,6 +482,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           refreshFacts()
           return
         }
+        // 优先批完成时待补数可能不变，不能等整轮结束或依赖列表签名。
+        watchMarket.publishPriority(chartPages, status.lastRun)
         const signature = marketFactsSignature(status)
         if (watchMarket.observe(chartPages, signature) === 'changed') {
           const run = status.lastRun

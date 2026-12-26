@@ -1018,6 +1018,8 @@ export interface MarketRun {
   skipped: number
   currentSecurity: string | null
   currentSecurityName?: string | null
+  /** 优先批已提交的证券。超过 100 只时只通知整批刷新。 */
+  priorityPublished?: string[] | true
   message: string | null
   cancelRequested: boolean
   startedAt: string

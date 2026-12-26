@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -27,6 +28,8 @@ from .sources import (
 
 class DailySource(Protocol):
     source_id: str
+
+    def batch_scope(self, securities: list[str]) -> AbstractContextManager[None]: ...
 
     def prepare(self, target, *, securities=None, force: bool = False, check_cancelled: Callable[[], None]) -> None: ...
 

@@ -1,4 +1,5 @@
 import type { ChartPages } from './chart-pages.ts'
+import type { MarketRun } from '../contracts/api.ts'
 
 export type MarketWatchVerdict = 'initial' | 'unchanged' | 'changed'
 
@@ -11,6 +12,14 @@ export type MarketWatchVerdict = 'initial' | 'unchanged' | 'changed'
  * 当成“已看过”，离页期间的外部修订可能永远漏掉缓存失效。
  */
 export class MarketWatch {
+  private priorityRun?: string
+
+  publishPriority(pages: ChartPages, run: Pick<MarketRun, 'runId' | 'priorityPublished'> | null): void {
+    if (!run?.priorityPublished || this.priorityRun === run.runId) return
+    this.priorityRun = run.runId
+    pages.publish(run.priorityPublished === true ? undefined : new Set(run.priorityPublished))
+  }
+
   private owner: ChartPages | null = null
   private signature: string | null = null
 

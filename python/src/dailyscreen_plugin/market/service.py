@@ -19,11 +19,12 @@ import time
 import uuid
 from concurrent.futures import Future
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from .. import protocol
+from ..classification import store as classification_store
 from ..domain import DomainError
 from ..securities import SecurityCatalog
 from ..storage import Storage
@@ -70,6 +71,9 @@ ITEM_FAILED = "failed"
 ITEM_NO_DATA = "no_data"
 
 AUTO_WINDOW_LABEL = "16:30–22:30 每小时补取，22:30 最后一轮；白天启动补更"
+
+#: 这些全量补取先处理待归类股票，再在后台继续处理其余股票；单股与显式名单保持原顺序。
+PENDING_FIRST_TRIGGERS = ("manual", "auto", "retry")
 
 
 def _sid_parts(security_id: str) -> tuple[str, str]:
@@ -127,6 +131,7 @@ class MarketService:
         self.cleanup_revision = uuid.uuid4().hex
         self._threads_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
+        self._priority_published: dict[str, list[str] | bool] = {}
         #: 所有已启动、尚未退出的行情后台轮次。
         #: 一轮在 finally 里领取排队轮次时会启动下一轮，旧线程此时还没返回。
         self._threads: set[threading.Thread] = set()
@@ -280,6 +285,10 @@ class MarketService:
             rounds = store.auto_rounds(conn, now.astimezone(BEIJING).date().isoformat())
             catalog_states = security_lists.read_states(conn)
             last_run = store.active_run(conn) or store.queued_run(conn) or store.latest_finished_run(conn)
+            if last_run and last_run["status"] == RUN_RUNNING:
+                priority = self._priority_published.get(last_run["runId"])
+                if priority:
+                    last_run["priorityPublished"] = priority
             failure_map = store.unresolved_failures(conn)
             turnover_latest = store.turnover_latest(conn, scope)
             suspension_history = store.suspension_history(conn)
@@ -1839,7 +1848,7 @@ class MarketService:
             else:
                 # 重试的 requested 已经只含失败/未完成项；不能再按覆盖过滤一次，
                 # 否则「来源失败但日线日期仍是目标日」的证券会被跳过并以零目标报成功。
-                targets = (
+                daily_pending = (
                     requested
                     if mode == "retry"
                     else self._needs_update(conn, requested, target)
@@ -1857,11 +1866,14 @@ class MarketService:
                         conn=conn,
                     )
                 )
-                targets.extend(
+                # 两类欠账共用受理时的顺序：待归类股票及其换手率欠账都排在前面。
+                needed = set(daily_pending)
+                targets = [
                     security_id
-                    for security_id in turnover_pending
-                    if security_id not in targets and security_id in heads
-                )
+                    for security_id in requested
+                    if security_id in needed
+                    or (security_id in turnover_pending and security_id in heads)
+                ]
             total = len(processed) + len(targets)
             self._update_run(
                 conn,
@@ -1872,72 +1884,83 @@ class MarketService:
                 skipped=max(len(security_ids) - total, 0),
                 phase="quotes",
             )
-            prepare_error: str | None = None
-            if targets and not event.is_set() and not self._shutdown.is_set():
-                self._update_run(
-                    conn,
-                    run_id,
-                    message="正在准备通达信日线；期间界面、取消与普通会话仍可响应。",
-                )
-                try:
-                    self.sources.daily.prepare(
-                        target,
-                        securities=targets,
-                        force=force,
-                        check_cancelled=lambda: self._check_cancelled(event),
-                    )
-                except UpdateCancelled:
-                    raise
-                except Exception as exc:
-                    prepare_error = f"通达信日线准备失败，使用已校验缓存：{exc}"
-                self._check_cancelled(event)
-                self._update_run(conn, run_id, message="日线已准备，开始逐股读取行情。")
-            for index, security_id in enumerate(targets, start=next_position):
-                if event.is_set() or self._shutdown.is_set():
-                    break
-                self._update_run(conn, run_id, current_security=security_id, phase="quotes")
-                item = self._update_one(
-                    conn,
-                    security_id,
-                    target,
-                    force=force,
-                    prepare_error=prepare_error,
-                    trade_days=trade_days,
-                    snapshot=snapshot,
-                    history=history,
-                )
-                processed.append(security_id)
-                if item["status"] == ITEM_FAILED:
-                    failed += 1
-                elif item["status"] == ITEM_NO_DATA:
-                    no_data += 1
-                if not event.is_set() and not self._shutdown.is_set():
-                    self._update_run(conn, run_id, phase="turnover")
-                    try:
-                        missing = self._update_turnover(
-                            conn, security_id, target, trade_days, snapshot, history
-                        )
-                        turnover_error = None if not missing else (
-                            "缺少换手率：" + "、".join(day.isoformat() for day in missing[:5])
-                        )
-                    except Exception as exc:
-                        turnover_error = f"换手率来源失败：{exc}"
-                    if turnover_error:
-                        if item["status"] == ITEM_OK:
-                            turnover_failed += 1
-                        item["status"] = ITEM_FAILED
-                        item["message"] = "；".join(
-                            part for part in (item["message"], turnover_error[:240]) if part
-                        )
-                with self._transaction(conn):
-                    store.insert_run_item(conn, run_id, index, item)
-                    store.update_run(
+            # 日包准备会一次读取整批成员；先准备并发布待归类股票，再准备其余股票，
+            # 否则排序不会让待归类股票更早拿到新行情。准备失败时仍按原逻辑使用已校验缓存。
+            batches = self._update_batches(conn, targets, mode=mode)
+            position = next_position
+            with self.sources.daily.batch_scope(targets) if len(batches) > 1 else nullcontext():
+                for index, batch in enumerate(batches):
+                    if event.is_set() or self._shutdown.is_set():
+                        break
+                    if index == 1:
+                        # 首批逐股事务均已提交。大批次只发失效标记，避免轮询重复携带长名单。
+                        self._priority_published[run_id] = batches[0] if len(batches[0]) <= 100 else True
+                    prepare_error: str | None = None
+                    self._update_run(
                         conn,
                         run_id,
-                        done=len(processed),
-                        failed=failed + turnover_failed,
-                        current_security=None,
+                        message="正在准备通达信日线；期间界面、取消与普通会话仍可响应。",
                     )
+                    try:
+                        self.sources.daily.prepare(
+                            target,
+                            securities=batch,
+                            force=force,
+                            check_cancelled=lambda: self._check_cancelled(event),
+                        )
+                    except UpdateCancelled:
+                        raise
+                    except Exception as exc:
+                        prepare_error = f"通达信日线准备失败，使用已校验缓存：{exc}"
+                    self._check_cancelled(event)
+                    self._update_run(conn, run_id, message="日线已准备，开始逐股读取行情。")
+                    for security_id in batch:
+                        if event.is_set() or self._shutdown.is_set():
+                            break
+                        self._update_run(conn, run_id, current_security=security_id, phase="quotes")
+                        item = self._update_one(
+                            conn,
+                            security_id,
+                            target,
+                            force=force,
+                            prepare_error=prepare_error,
+                            trade_days=trade_days,
+                            snapshot=snapshot,
+                            history=history,
+                        )
+                        processed.append(security_id)
+                        if item["status"] == ITEM_FAILED:
+                            failed += 1
+                        elif item["status"] == ITEM_NO_DATA:
+                            no_data += 1
+                        if not event.is_set() and not self._shutdown.is_set():
+                            self._update_run(conn, run_id, phase="turnover")
+                            try:
+                                missing = self._update_turnover(
+                                    conn, security_id, target, trade_days, snapshot, history
+                                )
+                                turnover_error = None if not missing else (
+                                    "缺少换手率：" + "、".join(day.isoformat() for day in missing[:5])
+                                )
+                            except Exception as exc:
+                                turnover_error = f"换手率来源失败：{exc}"
+                            if turnover_error:
+                                if item["status"] == ITEM_OK:
+                                    turnover_failed += 1
+                                item["status"] = ITEM_FAILED
+                                item["message"] = "；".join(
+                                    part for part in (item["message"], turnover_error[:240]) if part
+                                )
+                        with self._transaction(conn):
+                            store.insert_run_item(conn, run_id, position, item)
+                            position += 1
+                            store.update_run(
+                                conn,
+                                run_id,
+                                done=len(processed),
+                                failed=failed + turnover_failed,
+                                current_security=None,
+                            )
             self._update_run(conn, run_id, phase="finish")
             heads = {row["securityId"]: row for row in store.series_rows(conn)}
             recent = self._recent_trade_days(trade_days, target)
@@ -2016,6 +2039,7 @@ class MarketService:
                 elapsed_ms=round((time.perf_counter() - started_perf) * 1000),
             )
         finally:
+            self._priority_published.pop(run_id, None)
             self._cancel_events.pop(run_id, None)
             conn.close()
             self._start_queued_run()
@@ -2505,6 +2529,23 @@ class MarketService:
         return False
 
     # ------------------------------------------------------------------ 内部：覆盖与目标
+
+    def _update_batches(
+        self, conn: sqlite3.Connection, targets: list[str], *, mode: str
+    ) -> list[list[str]]:
+        """全量补取先准备、先发布待归类股票，其余股票随后在同一后台轮次继续。
+
+        分批只改变处理顺序，不改变受理时登记的更新范围。显式指定的单股和新证券
+        名单保持原顺序；没有待归类目标时仍一次准备整批。
+        """
+        if not targets:
+            return []
+        if mode not in PENDING_FIRST_TRIGGERS:
+            return [targets]
+        pending = classification_store.pending_classification_ids(conn)
+        priority = [security_id for security_id in targets if security_id in pending]
+        rest = [security_id for security_id in targets if security_id not in pending]
+        return [batch for batch in (priority, rest) if batch]
 
     def _scope(self) -> list[str]:
         with self._read() as conn:
