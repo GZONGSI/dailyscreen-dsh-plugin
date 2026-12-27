@@ -16,6 +16,15 @@ function workspaceFile(home) {
   return path.join(home, 'storages', 'workspace.json')
 }
 
+// 旧隔离 Home 首次启动 RC1 时会从 v2 升到 v3。只切换主目录，保留其他资源。
+function mainDirectory(data, workspace) {
+  if (!workspace) return null
+  const directory = workspace.defaultEnvironmentId === undefined
+    ? workspace
+    : data.tables.environments?.[workspace.defaultEnvironmentId]?.resources?.[0]
+  return typeof directory?.path === 'string' ? directory : null
+}
+
 function readWorkspaceData(file) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
@@ -44,21 +53,23 @@ export function switchProfileWorkspace(home, workspaceDir, { title = 'release-se
   const data = JSON.parse(original)
   const id = data?.global?.defaultWorkspaceId
   const workspace = id === undefined ? undefined : data?.tables?.workspaces?.[id]
-  if (typeof id !== 'string' || workspace === undefined || typeof workspace.path !== 'string') return null
+  const directory = mainDirectory(data, workspace)
+  if (typeof id !== 'string' || !directory) return null
   const record = {
     file,
     id,
-    path: workspace.path,
+    path: directory.path,
     title: typeof workspace.title === 'string' ? workspace.title : null,
     nextPath: path.resolve(workspaceDir),
   }
-  workspace.path = record.nextPath
+  directory.path = record.nextPath
   workspace.title = title
   const backup = `${file}.release-backup-${process.pid}`
   writeFileSync(backup, original, { flag: 'wx' })
   try {
     writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
-    const written = readWorkspaceData(file)?.tables?.workspaces?.[id]
+    const saved = readWorkspaceData(file)
+    const written = mainDirectory(saved, saved.tables?.workspaces?.[id])
     if (typeof written?.path !== 'string' || path.resolve(written.path) !== record.nextPath) {
       throw new Error(`切换隔离工作区后回读不一致：${written?.path ?? '缺少记录'}`)
     }
@@ -89,11 +100,12 @@ export function restoreProfileWorkspace(record) {
     return { restored: false, reason: error instanceof Error ? error.message : String(error) }
   }
   const workspace = data?.tables?.workspaces?.[record.id]
-  if (workspace === undefined) return { restored: false, reason: '隔离 profile 里找不到原工作区记录' }
-  if (path.resolve(workspace.path) !== path.resolve(record.nextPath)) {
-    return { restored: false, reason: `工作区已被改成 ${workspace.path}，不覆盖` }
+  const directory = mainDirectory(data, workspace)
+  if (!directory) return { restored: false, reason: '隔离 profile 里找不到原工作区主目录' }
+  if (path.resolve(directory.path) !== path.resolve(record.nextPath)) {
+    return { restored: false, reason: `工作区已被改成 ${directory.path}，不覆盖` }
   }
-  workspace.path = record.path
+  directory.path = record.path
   if (record.title === null) delete workspace.title
   else workspace.title = record.title
   writeFileSync(record.file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
@@ -112,9 +124,10 @@ export function workspaceSessionState(home, sessionId) {
   }
   const id = data?.global?.defaultWorkspaceId
   const workspace = id === undefined ? undefined : data?.tables?.workspaces?.[id]
-  if (typeof id !== 'string' || workspace === undefined || typeof workspace.path !== 'string') return null
+  const directory = mainDirectory(data, workspace)
+  if (typeof id !== 'string' || !directory) return null
   return {
-    path: workspace.path,
+    path: directory.path,
     listed: Array.isArray(workspace.sessionIds) && workspace.sessionIds.includes(sessionId),
   }
 }

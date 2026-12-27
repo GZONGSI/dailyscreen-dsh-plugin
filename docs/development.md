@@ -4,6 +4,19 @@
 
 DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升级适配](../.scratch/dsh-upgrade-adaptation/ticket.md)；每个宿主版本只在该工单追加记录，不另建按版本命名的工单。
 
+## DSH 0.4.0-rc.1 适配（2026-12-27）
+
+官方 Web CLI 与 Electron 内置宿主均已从 `0.3.0-rc.4` 升至 [`0.4.0-rc.1`](../host-lock.json)。从 `0.9.0-core.210` 起，`dsh.engines.dsh` 要求 `>=0.4.0-rc.1`。旧版宿主使用字符串参数，RC1 的 [Workspace Files](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.2/explicit-hostid-workspace-files/guide.zh.md) 要求带绝对路径的对象。两端使用同一候选包，无版本豁免。
+
+会话右栏根据当前会话的原始本机工作目录列出和预览 `dailyscreen/outcomes/` 下的成果，与 Host 的读写目录一致。项目 Skill 沿用其绝对路径。插件内部编辑和收录仍使用相对路径，保留原有版本检查和写入权限。Cordis 关联服务改用 `remote:workspaceFiles`、`remote:skills`。隔离验收脚本兼容工作区存储 v2 和 v3，只切换默认环境的主目录。
+
+| 项目 | 当前基线 |
+| --- | --- |
+| 环境 | Node 26.13.1、pnpm 12.3.4、Python 3.14.6。桌面随附 Node 24.22.3、pnpm 11.28.5。 |
+| 候选包 | `dailyscreen-dsh-plugin-0.9.0-core.210.tgz`，125 个文件，1,394,462 B，SHA-256 `09a0e040962c2de4d6ccdd840d0afee7bbc5396121461b2b6212b891a26fbf60`。 |
+| 全量回归 | `pnpm run test:all` 复跑通过，类型检查、Node 511 项、Python 772 项和 344 个子测试通过。 |
+| 双端验收 | 两端隔离安装逐文件核对通过。每端接入 9/9、候选业务 24/24、研究成果文件 8/8，`pnpm run verify:stats` 通过。桌面端使用官方 Electron 内置宿主的 Node 模式，未重跑原生窗口。详见[适配报告](../.local/acceptance/2026-12-27-rc1-adapt/report.md)。 |
+
 ## 投研中枢与 schema 44
 
 候选 `0.9.0-core.184` 沿用 DSH 公共插件接口和独立 Core。入口与升级见 [README](../README.md#投研中枢)，方案、规则和指标的边界见[架构](architecture.md#方案评估持续跟踪与历史)。修改发布、跟踪、定义或协作契约后先执行全量回归，再打包做双端核对。跨 core.181 的升级另用 `pnpm run migration:verify --plans`。
@@ -20,7 +33,7 @@ DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升�
 
 ## 历史发布基线（2026-12-18）
 
-| 项 | 当前 |
+| 项 | 2026-12-18 发布时 |
 | --- | --- |
 | DSH | [host-lock.json](../host-lock.json) 锁定官方 Web CLI 与 Electron 内置宿主为 `0.3.0-rc.4`。2026-12-18 按用户授权从 `0.3.0-rc.3` 调整到本机已安装的 rc.4；`.113` 在隔离 Web 与官方 Electron 内置宿主分别通过 24 项业务链、9 项主区/会话右栏接入烟测和 14 项归类完成页实界面探针，证据在 `.local/acceptance/2026-12-18-v113-release/`；适配过程见 [rc.4 适配报告](../.local/acceptance/2026-12-18-rc4-adapt/report.md)。官方 Electron 原生可见窗口本轮未重跑，见下。 |
 | Node / pnpm | 26.13.1 / 12.3.4（插件构建允许 `^22.19.0 \|\| >=24.0.0`）；官方桌面 rc.4 随附运行时 Node 24.22.3 / pnpm 11.28.5 |
@@ -34,7 +47,7 @@ DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升�
 
 首轮包的共享知识/结构化成果说明已随 Research 退役；当前跨会话发送使用只读页面引用，旧委派标记不再生效。业务授权和操作记录见[架构说明](architecture.md)。原生右栏工作台、页面对象引用、临时详情与业务游标分离已由[后续工单 01](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/01-native-session-workbench.md)落地；监控、组内星标与周期复盘见[后续工单 03](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/03-monitoring-stars-and-period-review.md)，导入、归类与观察组的日周月业务统计见[后续工单 04](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/04-business-statistics.md)；Research 运行时已由[后续工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)退役，资料导出见 [`docs/research-retirement/`](research-retirement/README.md)。
 
-插件包的 `dsh.engines.dsh` 仍允许已验证过的最低版本 `0.2.2-rc.1`；开发期间默认把本机 Web CLI 和官方桌面端留在 `host-lock.json` 的验收版本，跳过中间候选版。只有确实需要新版时，才用同一个插件包、两端各自的测试数据跑 `host:verify` 与 `desktop:verify`，通过后记录新基线。
+该历史发布包的 `dsh.engines.dsh` 最低版本为 `0.2.2-rc.1`。当前宿主要求见[插件声明](../package.json)，验收版本见[宿主锁](../host-lock.json)。
 
 2026-12-15 的 `0.3.0-rc.2` 适配未改运行时代码：升级指南只涉及自动电脑操作内置化与源码树清理，不在插件使用面；插件仍被现行宿主接受，未用版本豁免。当前界面的业务链在隔离 Web 与桌面内置宿主各 24/24 通过，运行中日用桌面端的领域工具读取与未认证路由 401 正常；旧 `host:verify` 失败在 v0.9.93 的「开始归类」旧断言（当前界面先弹出继续/最新归类确认框），不是 rc.2 新回归，旧 `desktop:verify` 共用该断言，因此本轮没有把它们当作通过证据。完整记录与未覆盖窗口验收见[rc.2 适配报告](../.local/acceptance/2026-12-15-rc2-adapt/report.md)。
 

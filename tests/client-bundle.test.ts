@@ -364,6 +364,7 @@ test('客户端半体在假宿主里注册工作台槽位与右栏「开始」�
 
   assert.ok(shipped.state.loaded !== null, 'dist/client.js 必须通过 __ModuleLoader__ 自注册')
   assert.equal(shipped.state.entryId, 'dailyscreen-dsh-plugin')
+  assert.ok(shipped.state.loaded.inject?.includes('remote:workspaceFiles'))
   const startup = shipped.state.loaded.apply
   assert.equal(typeof startup, 'function', '客户端半体必须导出 apply')
   assert.ok(startup !== undefined)

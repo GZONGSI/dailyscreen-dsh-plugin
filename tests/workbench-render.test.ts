@@ -1970,8 +1970,18 @@ test('研究成果只提供成果文件和研究方法', async () => {
 
 test('切换会话后不能把草稿保存到另一工作区，返回原会话可继续编辑', async () => {
   const runtime = createHookRuntime()
-  const list = async () => ({ ok: true, value: { entries: [{ type: 'file', name: 'a.md' }], truncated: false } })
-  const attachment = { sessionId: 'original', host: { get: () => ({ workspaceFiles: { list } }) } }
+  const list = async (id: string, location: unknown) => {
+    assert.equal(id, 'original')
+    assert.deepEqual(location, { path: 'D:/研究 记录/dailyscreen/outcomes' })
+    return { ok: true, value: { entries: [{ type: 'file', name: 'a.md' }], truncated: false } }
+  }
+  let opened = ''
+  const services: Record<string, unknown> = {
+    sessions: { binding: (id: string) => id === 'original' ? { session: { getSnapshot: () => ({ cwd: 'D:\\研究 记录\\' }) } } : undefined },
+    remote: { workspaceFiles: { list } },
+    sidebarRight: { openResource: (address: string) => { opened = address } },
+  }
+  const attachment = { sessionId: 'original', host: { get: (name: string) => services[name] } }
   runtime.react.useContext = (ctx: { _current: unknown }) => ctx._current === null ? attachment : ctx._current
   const workspace = await buildWorkbenchModule(runtime.react)
   const api = stubFetch(() => ({ path: 'dailyscreen/outcomes/a.md', text: '原文', version: '1', stamp: null, title: 'a' }))
@@ -1980,6 +1990,8 @@ test('切换会话后不能把草稿保存到另一工作区，返回原会话�
   try {
     render()
     await tick()
+    assert.ok(clickButton(render(), '打开文件'))
+    assert.equal(opened, `dsh-resource://file/session/original/D:/${encodeURIComponent('研究 记录')}/dailyscreen/outcomes/a.md`)
     assert.ok(clickButton(render(), '编辑文件'))
     await tick()
     const editor = render().find(el => el.type === 'textarea')
