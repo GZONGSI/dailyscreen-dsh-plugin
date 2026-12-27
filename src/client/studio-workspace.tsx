@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { HubIcon } from './hub-icons.tsx'
+import { OriginLink } from './hub-navigation.tsx'
 import { HubSearch } from './hub-list.tsx'
 import { UpgradePanel } from './studio-upgrade.tsx'
 import { messageOf } from './error.ts'
@@ -358,7 +359,8 @@ function RuleDetail({ hub, rule: r }: { hub: Hub; rule: RuleInfo }) {
   const [trial, setTrial] = React.useState<Trial>()
   const { evaluationId, basis, securityId: sid } = hub.route
   const focusStock = React.useRef(!!sid)
-  const setSid = (id: string) => hub.replace({ ...hub.route, securityId: id })
+  const setSid = (id: string, filter = hub.route.filter) =>
+    hub.replace({ ...hub.route, securityId: id, filter })
   const [error, setError] = React.useState('')
   const source = trial?.plan ?? basis
   const d = r.definition?.kind === 'rule' ? normalized(r.definition) : undefined
@@ -500,11 +502,15 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
             )}
           </div>
           <div className="ih-actions">
+            <OriginLink hub={hub} />
             <select
               aria-label="查看版本"
               value={current.version}
               onChange={(e) =>
-                hub.replace({ ...route, version: +e.target.value, evaluationId: undefined, basis: undefined })
+                hub.replace({
+                  ...route, version: +e.target.value, evaluationId: undefined, basis: undefined,
+                  metricParams: undefined, filter: undefined,
+                })
               }
             >
               {versions.map((r) => (

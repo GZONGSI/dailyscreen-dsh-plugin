@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { HubIcon } from './hub-icons.tsx'
+import { OriginLink } from './hub-navigation.tsx'
 import { StockTrend, useTrends } from './hub-trend.tsx'
 import { HubSearch, PageControls, SampleList } from './hub-list.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
@@ -942,7 +943,8 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
           </p>
         </div>
         <div className="ih-actions">
-          {(route.batchId || route.securityId) && (
+          <OriginLink hub={hub} />
+          {(route.batchId || route.securityId) && !(review && hub.origin?.section === 'review') && (
             <button onClick={() => hub.go({ section: route.section })}>全部批次</button>
           )}
           {!review && (

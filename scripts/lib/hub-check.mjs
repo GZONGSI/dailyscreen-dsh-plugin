@@ -104,11 +104,11 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     assert(noHint, label + ' · ' + surface + ' · ' + name + '悬停股票不显示键盘说明')
   }
   const click = async (name) => {
-    const navigate = ['今日关注', '选股监控', '策略工坊', '统计复盘', '跟踪复盘', '方案表现', '研究方案库', '规则库', '指标库'].includes(name)
+    const navigate = ['今日关注', '持续跟踪', '选股监控', '策略工坊', '统计复盘', '跟踪复盘', '方案表现', '研究方案库', '规则库', '指标库'].includes(name)
     if (navigate && await run('return !!find(".ih-drawer-trigger") && find(".ih-nav").hidden')) {
       await check('find(".ih-drawer-trigger").click();return true', '展开投研导航')
     }
-    const group = { 今日关注: '选股监控', 研究方案库: '策略工坊', 规则库: '策略工坊', 指标库: '策略工坊',
+    const group = { 今日关注: '选股监控', 持续跟踪: '选股监控', 研究方案库: '策略工坊', 规则库: '策略工坊', 指标库: '策略工坊',
       跟踪复盘: '统计复盘', 方案表现: '统计复盘' }[name]
     if (group) await run(`find('.ih-area [aria-label="展开${group}"]')?.click();return true`)
     await check(
@@ -192,6 +192,14 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       '点击第二只股票',
     )
     await check('return find(".ih-quote")?.dataset.security==="301446.SZ"', '切到福事特')
+    await check('const list=find(".ih-today .ih-samples");list.scrollTop=36;return list.scrollTop===36', '滚动当日证券名单')
+    await click('持续跟踪')
+    await has('逐日依据')
+    await click('今日关注')
+    await check(
+      'return find(".ih-quote")?.dataset.security==="301446.SZ" && find(".ih-today .ih-samples")?.scrollTop===36',
+      '切页后恢复名单内部滚动位置和选中股票',
+    )
     await click('下一页')
     await check(
       'return text.includes("2 / 3")&&find(".ih-quote")?.dataset.security==="002086.SZ"&&!find(".ih-samples").contains(document.activeElement)',
@@ -211,11 +219,19 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         '保留排序、搜索、证券与两份相反依据',
       )
     await restore()
+    await click('持续跟踪')
+    await has('逐日依据')
+    await click('今日关注')
+    await restore()
     await capture('两条依据-' + surface)
     await click('当日方案名单')
     await check(
       'return text.includes("原发布")&&[...page.querySelectorAll("[data-selected=true]")].some(el=>el.innerText.includes("兆丰股份"))',
       '原发布定位到兆丰股份',
+    )
+    await check(
+      'return !find(".ds-monitor-head .ih-back, .ds-monitor-head .ih-origin-link") && !!find(".ih-content button.ih-origin-link")',
+      '顶部没有通用返回，名单内保留业务来源',
     )
     await click('走势墙')
     await check(
@@ -262,7 +278,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     )
     await click('查看原规则')
     await has(picked + ' · 发布依据', '工坊查看改选证券的原发布依据')
-    await click('‹ 返回方案看板')
+    await click('回到方案看板')
     await check(
       'return find(".db-wall [data-selected=true] .db-wall-name")?.textContent===' + JSON.stringify(picked),
       '工坊返回看板保留改选',
@@ -295,7 +311,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     )
     await fits()
     await click('走势墙')
-    await click('‹ 返回今日关注')
+    await click('回到今日关注')
     await restore()
     await click('查看本轮依据')
     await has('逐日依据')
@@ -319,8 +335,8 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       'return text.includes("等量能")||!!page.querySelector(\'input[value="等量能"]\')',
       '阶段方法带回工坊',
     )
-    await click('‹ 返回持续跟踪')
-    await click('‹ 返回今日关注')
+    await click('放弃编辑')
+    await click('回到今日关注')
     await restore()
     await click('原规则 v1')
     await check(
@@ -329,7 +345,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     )
     await fits()
     await capture('原规则-' + surface)
-    await click('‹ 返回今日关注')
+    await click('回到今日关注')
     await restore()
     await click('当日方案名单')
     await check(
@@ -409,11 +425,18 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       'return text.includes("逐股进度 1 轮") && text.includes("已按条件结束 1 轮") && find(".ih-quote")?.dataset.security==="300695.SZ"',
       '搜索限定复盘分母和价格依据',
     )
-    await click('‹ 返回跟踪复盘')
+    await click('今日关注')
+    await restore()
+    await click('跟踪复盘')
+    await check(
+      `return find('[aria-label="证券、目标或发起日"]')?.value==='兆丰' && text.includes('逐股进度 1 轮')`,
+      '侧栏切回后保留批次、筛选和返回来源',
+    )
+    await click('回到批次列表')
     await click('已失效 8 轮')
     await has('逐股进度 8 轮')
     await has('已按条件结束 8 轮')
-    await click('‹ 返回跟踪复盘')
+    await click('回到批次列表')
     await has('查看本轮')
     await click('方案表现')
     if (surface === 'main') await run('find(\'.ih-node [aria-label="展开方案表现"]\')?.click();return true')
@@ -463,10 +486,17 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       )
       await has('正在查看指定版本回算 · 方案 v1')
       await has('002043.SZ')
-      await click('‹ 返回方案表现')
+      await click('回到比较结果')
       await check(
         'return find(".ih-comparison-sample")?.innerText.includes("002043.SZ")&&text.includes("2 / 71")',
         '回到原比较的第二页',
+      )
+      await click('跟踪复盘')
+      await has('查看本轮')
+      await click('方案表现')
+      await check(
+        'return find(".ih-comparison-sample")?.innerText.includes("002043.SZ")&&text.includes("2 / 71")',
+        '侧栏切回后仍在同一份比较的第二页',
       )
     }
     await click('返回单方案统计')
@@ -503,6 +533,23 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
   }
   await fits()
   await capture('指标库-' + surface)
+  if (surface === 'main') {
+    await check('const el=find(".ih-viewport");el.scrollTop=90;return el.scrollTop>=89', '滚动指标库')
+    await click('研究方案库')
+    await has('新建研究方案')
+    await click('新建研究方案')
+    await fill('[aria-label="方案名称"]', '临时方案')
+    await click('规则库')
+    await has('有尚未保存的修改')
+    await click('继续编辑')
+    await check('return find(\'[aria-label="方案名称"]\')?.value==="临时方案"', '继续编辑保留草稿')
+    await click('放弃编辑')
+    await click('放弃修改并离开')
+    await has('新建研究方案')
+    await click('指标库')
+    await check('return find(".ih-viewport").scrollTop>=89', '切页后恢复指标库阅读位置')
+    await run('find(".ih-viewport").scrollTop=0;return true')
+  }
   await click('趋势稳不稳')
   await check(
     `const topics=find('.ih-questions'),input=find('[aria-label="查找指标"]')
@@ -531,7 +578,11 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         && !!find('.ih-histogram [data-active=true]')`,
       '核对证券与分布区间同步切换',
     )
-    if (surface === 'main') await verifyStudio({ check, checkList, fill, click, has, fits, capture })
+    if (surface === 'main') {
+      await fill('[aria-label="观察周期"]', '30')
+      await has('最少 30 根')
+      await verifyStudio({ check, checkList, fill, click, has, fits, capture })
+    }
   }
   await click('选股监控')
   if (process.env.DAILYSCREEN_REPLAY_HUB === '1') {
@@ -756,6 +807,7 @@ async function verifyStudio({ check, checkList, fill, click, has, fits, capture 
   await click('放弃规则编辑')
   await click('放弃修改并离开')
   await count(45)
+  await fill('[aria-label="查找试算证券"]', '300')
   await verifyNested({ check, fill, click, has, fits, capture })
 }
 
@@ -813,9 +865,20 @@ async function verifyNested({ check, fill, click, has, fits, capture }) {
   await has('方案详情 · 只读')
   await has('未启用')
   await click('指标库')
+  await check(
+    `return find('[aria-label="核对证券"]')?.value==='300695.SZ' && text.includes('最少 30 根')`,
+    '回到指标档案保留核对证券和试调窗口',
+  )
+  await check('find(\'.ih-node [aria-label="展开指标库"]\')?.click();return true', '展开指标目录')
+  await click('查看全部指标')
+  await check(`return find('[aria-label="查找指标"]')?.value==='趋势拟合'`, '指标列表保留原搜索')
   await fill('[aria-label="查找指标"]', '仅此规则的收盘')
   await has('没有找到匹配的指标')
   await click('规则库')
+  await check(`return find('[aria-label="查找试算证券"]')?.value==='300'`, '回到规则详情保留试算搜索')
+  await check('find(\'.ih-node [aria-label="展开规则库"]\')?.click();return true', '展开规则目录')
+  await click('查看全部规则')
+  await check(`return find('[aria-label="查找规则"]')?.value==='稳步上升'`, '规则列表保留原搜索')
   await fill('[aria-label="查找规则"]', '放弃整条规则')
   await has('没有找到匹配的规则')
   await fill('[aria-label="查找规则"]', '回踩与临时读数')

@@ -40,7 +40,7 @@
     margin: 0;
     white-space: nowrap;
   }
-  & :is(.ih-nav button, .ih-drawer-trigger, .ih-back) {
+  & :is(.ih-nav button, .ih-drawer-trigger) {
     display: flex;
     gap: 8px;
     align-items: center;
@@ -57,11 +57,16 @@
     &:active { background: var(--ds-selected); }
     &:focus-visible { outline: 2px solid var(--ds-blue); outline-offset: -2px; }
   }
-  & .ih-back {
+  & .ih button.ih-origin-link {
+    background: transparent;
+    border-color: transparent;
     font-size: var(--ds-size-secondary);
     color: var(--ds-accent);
     white-space: nowrap;
+    gap: 4px;
+    padding-inline: 4px;
   }
+  & .ih button.ih-origin-link:hover { background: var(--ds-hover); }
   & .ih-day {
     color: var(--ds-muted);
     font-size: var(--ds-size-caption);
@@ -283,7 +288,6 @@
     & .ih-shell { --ih-pad: 12px; }
     & .ds-monitor-topbar { gap: 4px 8px; padding-block: 4px; }
     & .ds-monitor-topbar[data-compact] { min-height: 42px; }
-    & .ih-back span { display: none; }
   }
 }
 @container (max-width: 540px) {
@@ -292,10 +296,6 @@
     & .ih-content { padding: 8px; }
     & .ds-monitor-topbar h2 { font-size: var(--ds-size-body); }
   }
-}
-@container (max-width: 340px) {
-  .dailyscreen-workbench .ds-monitor-page .ih-back ~ .ih-day { display: none; }
-  .dailyscreen-workbench .ds-monitor-page .ih-back ~ .ds-monitor-range { margin-left: auto; }
 }
 @media (pointer: coarse) {
   .dailyscreen-workbench .ds-monitor-page .ih-nav :is(.ih-disclose, .ih-toggle) { min-width: 44px; }

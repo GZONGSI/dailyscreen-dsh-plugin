@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { children, sections, type Hub, type Location, type Section } from './hub-model.ts'
+import { children, parent, sections, type Hub, type Location, type Section } from './hub-model.ts'
 import { boardChoices, monitorPages, type MonitorPreferences, type PageId } from './monitor-preferences.ts'
 import { keys } from './daily-model.ts'
 import { HubIcon } from './hub-icons.tsx'
@@ -72,6 +72,20 @@ function Entries({ hub, options, section, select }: Pick<Props, 'hub' | 'options
       查看全部方案<HubIcon name={library ? 'next' : 'open'} size={13}/>
     </button>
   </>
+}
+
+// 业务来源属于当前记录的操作区。目录切页和库内浏览使用侧栏，不显示历史按钮。
+export function OriginLink({ hub }: { hub: Hub }) {
+  const { origin, route } = hub
+  if (!origin || (origin.section === route.section && parent(route.section) === 'creation')) return null
+  const label = origin.tab === 'compared' ? '比较结果'
+    : origin.section === 'review' && route.section === 'review' ? '批次列表'
+    : origin.section === 'tracking' && route.section === 'tracking'
+      ? origin.batchId ? '原跟踪批次' : '跟踪列表'
+      : sections[origin.section]
+  return <button type="button" className="ih-origin-link" onClick={hub.back}>
+    <HubIcon name="prev" size={14}/>回到{label}
+  </button>
 }
 
 export function HubNavigation(props: Props) {

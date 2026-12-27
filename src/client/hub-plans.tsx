@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { HubIcon } from './hub-icons.tsx'
+import { OriginLink } from './hub-navigation.tsx'
 import { HubSearch } from './hub-list.tsx'
 import { HubReference } from './hub-reference.tsx'
 import { Differences, ParameterFields, Parameters, ScopeFields } from './hub-fields.tsx'
@@ -403,6 +404,7 @@ export function PlanLibrary({ hub }: { hub: Hub }) {
             <h2>{current.name}</h2>
           </div>
           <div className="ih-actions">
+            <OriginLink hub={hub} />
             <HubReference
               label={current.name + ' · v' + current.version}
               object={{ kind: 'plan', id: current.id, version: current.version }}

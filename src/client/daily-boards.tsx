@@ -29,6 +29,7 @@ import { planSummary, query, ruleFor, type Hub, type Params } from './hub-model.
 import { pageSize, useResultPage } from './hub-page.ts'
 import { PageControls } from './hub-list.tsx'
 import { HubIcon } from './hub-icons.tsx'
+import { OriginLink } from './hub-navigation.tsx'
 import { Parameters } from './hub-fields.tsx'
 import { boardTrack, BoardSettings, BoardHistory, SlicePicker, Slices, Tune } from './board-tools.tsx'
 
@@ -469,6 +470,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             </select>
             <small aria-description={planSummary(hub.catalog,hub.plan)}>{planSummary(hub.catalog,hub.plan)}</small>
           </div>
+          <OriginLink hub={hub}/>
           <BoardSettings hub={hub} key={'settings:'+key}/>
           {board&&date&&view!==2&&!adjust&&props.active&&<BoardHistory key={'history:'+key} hub={hub} board={board}/>}
           {view!==2 && !hub.route.evaluationId && !hub.route.version?

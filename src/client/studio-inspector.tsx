@@ -171,14 +171,15 @@ export function TrialView({
   hub: Hub
   d: Study
   trial: Trial
-  select: (s: string) => void
+  select: (s: string, filter?: Record<string, string>) => void
   sid?: string
 }) {
   const rule = d.kind === 'rule'
+  const saved = hub.route.edit ? undefined : hub.route.filter
   const [filter, setFilter] = React.useState(() =>
-    rule && t.matched && (!sid || t.items.some((r) => r.securityId === sid && r.matched)) ? 'matched' : 'all',
+    saved?.mode ?? (rule && t.matched && (!sid || t.items.some((r) => r.securityId === sid && r.matched)) ? 'matched' : 'all'),
   )
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = React.useState(saved?.search ?? '')
   const needle = search.trim().toLowerCase()
   const filtered = t.items.filter((r) => {
     if (needle && !(r.name + r.securityId).toLowerCase().includes(needle)) return false
@@ -208,9 +209,10 @@ export function TrialView({
     ['unknown', '未知', t.unknown],
   ] as const
   const field = d.readings.find((r) => r.id === d.display?.sort) ?? d.readings[0]
-  function changeMode(id: string) {
-    setFilter(id)
-    select('')
+  function changeMode(mode: string, value = search, id = '') {
+    setFilter(mode)
+    setSearch(value)
+    select(id, { mode, search: value })
   }
   return (
     <aside className="ih-stack ih-trial" aria-label={t.plan ? '原发布结果' : '试算结果'}>
@@ -252,11 +254,7 @@ export function TrialView({
         <Differences
           diff={t.diff}
           name={(id) => t.items.find((row) => row.securityId === id)?.name}
-          open={(id) => {
-            setFilter('all')
-            setSearch('')
-            select(id)
-          }}
+          open={(id) => changeMode('all', '', id)}
         />
       )}
       <div className="ih-list ih-watch">
@@ -266,10 +264,7 @@ export function TrialView({
               label="查找试算证券"
               placeholder="搜索名称或代码"
               value={search}
-              onChange={(value) => {
-                setSearch(value)
-                select('')
-              }}
+              onChange={(value) => changeMode(filter, value)}
             />
             <small>{filtered.length} 只</small>
           </div>
@@ -319,12 +314,7 @@ export function TrialView({
             <div className="ih-no-results">
               <p>此范围没有匹配的证券。</p>
               {(filter !== 'all' || search) && (
-                <button
-                  onClick={() => {
-                    changeMode('all')
-                    setSearch('')
-                  }}
-                >
+                <button onClick={() => changeMode('all', '')}>
                   查看全部
                 </button>
               )}
@@ -430,8 +420,10 @@ export function MetricDetail({
   metric: Metric
   derive: (params: Params) => void
 }) {
-  const [params, setParams] = React.useState(m.params)
-  const [sid, setSid] = React.useState(hub.route.securityId)
+  const { metricParams: params = m.params, securityId: sid } = hub.route
+  const setParams = (next: Params) =>
+    hub.replace({ ...hub.route, metricParams: next === m.params ? undefined : next })
+  const setSid = (securityId: string) => hub.replace({ ...hub.route, securityId })
   const focusStock = React.useRef(!!sid)
   const selected = React.useRef(sid)
   selected.current = sid

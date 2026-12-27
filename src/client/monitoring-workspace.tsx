@@ -36,6 +36,9 @@ import { messageOf } from './error.ts'
 
 type RangeMode = 'day' | 'week' | 'month' | 'custom' | number
 type Selection = { anchor: string; mode: RangeMode; start?: string }
+type ScrollPosition = { selector: string; top: number; left: number }
+type Visit = { route: Location; date: Selection; view: number; scroll: ScrollPosition[] }
+const scrollAreas = ['', '.ih-samples', '.ih-details', '.db-quotes', '.db-wall', '.db-split aside', '.db-split article']
 type Range = { start: string; end: string }
 const periods = { day: '日', week: '周', month: '月', custom: '自定义' } as const
 const naturalDefault: Selection = { anchor: '', mode: 'day' }
@@ -119,9 +122,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const [problem, setProblem] = React.useState('')
   const [refresh, setRefresh] = React.useState(0)
   const reload = () => setRefresh((n) => n + 1)
-  const [stack, setStack] = React.useState<{ route: Location; date: Selection; view: number; scroll: number }[]>(
-    [],
-  )
+  const [stack, setStack] = React.useState<Visit[]>([])
+  const visits = React.useRef<Partial<Record<Section, { current: Visit; stack: Visit[] }>>>({})
+  const lists = React.useRef<Partial<Record<Section, Visit>>>({})
   const [leaving, setLeaving] = React.useState<() => void>()
   const dirty = React.useRef(false)
   const root = React.useRef<HTMLDivElement>(null)
@@ -147,43 +150,46 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     observer.observe(page)
     return () => observer.disconnect()
   }, [props.active, surface])
-  const previousScroll = React.useRef(0)
+  const previousScroll = React.useRef<ScrollPosition[]>([])
   React.useLayoutEffect(() => {
     const container = viewport.current
-    const top = previousScroll.current
-    if (!container || !root.current || !top || typeof ResizeObserver === 'undefined') return
-    previousScroll.current = 0
-    // 返回列表时数据可能仍在读取。等容器长到目标位置后只恢复一次。
-    const observer = new ResizeObserver(() => {
-      if (container.scrollHeight - container.clientHeight >= top - 1) {
-        container.scrollTop = top
-        observer.disconnect()
-      }
-    })
-    const content = container.firstElementChild
-    if (content) observer.observe(content)
-    const cancel = () => observer.disconnect()
-    container.addEventListener('pointerdown', cancel)
-    container.addEventListener('wheel', cancel)
-    return () => {
+    let pending = previousScroll.current
+    previousScroll.current = []
+    if (!container || !pending.length) return
+    // 名单和详情可能分批到达。只在恢复期间观察，用户开始滚动或操作后立即停止。
+    const cancel = () => {
       observer.disconnect()
+      resize.disconnect()
       container.removeEventListener('pointerdown', cancel)
       container.removeEventListener('wheel', cancel)
     }
+    const restore = () => {
+      pending = pending.filter(({ selector, top, left }) => {
+        const el = selector ? container.querySelector<HTMLElement>(selector) : container
+        if (!el || !el.clientHeight) return true
+        el.scrollTop = top
+        el.scrollLeft = left
+        return el.scrollTop < top - 1 || el.scrollLeft < left - 1
+      })
+      if (!pending.length) cancel()
+    }
+    const observer = new MutationObserver(restore)
+    const resize = new ResizeObserver(restore)
+    observer.observe(container, { childList: true, subtree: true })
+    if (container.firstElementChild) resize.observe(container.firstElementChild)
+    container.addEventListener('pointerdown', cancel)
+    container.addEventListener('wheel', cancel)
+    restore()
+    return cancel
   }, [route])
   const section = route.section
   const page = parent(section)
   const [drawer, setDrawer] = React.useState(false)
   const rail = wide && !folded
   const modeNav = wide ? (folded ? 'icons' : 'full') : 'drawer'
-  const previous = stack.at(-1)?.route.section
+  const previous = stack.at(-1)?.route
   const [today, setToday] = React.useState<{ day: string; refresh: number; count: number }>()
-  const last = React.useRef<Partial<Record<PageId, Location>>>({})
-  React.useEffect(() => {
-    // 工作区切换只记住稳定的页面和对象，不恢复未保存的表单、试算或历史快照。
-    const { section, detail, planId, batchId } = route
-    last.current[page] = { section, detail: route.edit || route.source ? undefined : detail, planId, batchId }
-  }, [page, route])
+  const last = React.useRef<Partial<Record<PageId, Section>>>({})
   const stats = section === 'performance'
   const daily = page === 'daily' || stats || section === 'review' || page === 'creation'
   const activeBoard = section === 'board' || stats
@@ -261,10 +267,39 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     if (date) setDates((old) => ({ ...old, daily: { ...old.daily, anchor: date } }))
     if (next.section === 'board' && next.planId) saveSurfacePreference('monitor-board', next.planId, surface)
   }
+  function snapshot(): Visit {
+    const scroll: ScrollPosition[] = []
+    for (const selector of scrollAreas) {
+      const el = selector ? viewport.current?.querySelector<HTMLElement>(selector) : viewport.current
+      if (el?.clientHeight && (el.scrollTop || el.scrollLeft)) {
+        scroll.push({ selector, top: el.scrollTop, left: el.scrollLeft })
+      }
+    }
+    return { route, date: dates.daily, view, scroll }
+  }
+  function rememberPage(current: Visit) {
+    // 只保留本次工作台内的浏览状态。未保存的编辑和待确认的跟踪不能从侧栏重新进入。
+    if (route.edit || route.source || route.track) return
+    last.current[page] = section
+    visits.current[section] = { current, stack }
+    if (page === 'creation' && !route.detail) lists.current[section] = current
+  }
+  function restorePage(saved: Visit) {
+    replace(saved.route)
+    if (saved.route.section !== 'business' && saved.route.section !== 'research') {
+      setDates((old) => ({ ...old, daily: saved.date }))
+    }
+    if (saved.route.section === 'board') setView(saved.view)
+    previousScroll.current = saved.scroll
+    viewport.current?.scrollTo?.(0, 0)
+  }
   function go(next: Location, date?: string) {
     guard(() => {
-      const scroll = viewport.current?.scrollTop ?? 0
-      setStack((old) => [...old.slice(-19), { route, date: { ...dates.daily, anchor: cutoff }, view, scroll }])
+      const current = snapshot()
+      rememberPage(current)
+      // 只为业务下钻和编辑保留来源，普通页面切换不产生返回入口。
+      const drill = next.edit || next.track || next.detail || next.batchId || next.securityId || next.evaluationId || next.filter
+      setStack(drill ? [...stack.slice(-19), { ...current, date: { ...dates.daily, anchor: cutoff } }] : [])
       replace(next, date)
       if (next.section === 'board' && view === 2) setView(1)
       viewport.current?.scrollTo?.(0, 0)
@@ -273,25 +308,29 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   function back() {
     guard(() => {
       const prev = stack.at(-1)
-      if (!prev) return replace({ section: 'plans' })
-      setStack((old) => old.slice(0, -1))
-      replace(prev.route)
-      setDates((old) => ({ ...old, daily: prev.date }))
-      setView(prev.view)
-      previousScroll.current = prev.scroll
-      viewport.current?.scrollTo?.(0, prev.scroll)
+      if (!prev) return replace({ section })
+      setStack(stack.slice(0, -1))
+      restorePage(prev)
     })
   }
   function navigate(next: Section, restore = false) {
+    const target = restore ? last.current[parent(next)] ?? next : next
+    if (target === section && !route.edit && !route.source && !route.track) return
     guard(() => {
-      setStack([])
+      rememberPage(snapshot())
+      const saved = visits.current[target]
+      setStack(saved?.stack ?? [])
+      if (saved) return restorePage(saved.current)
       viewport.current?.scrollTo?.(0, 0)
-      replace((restore && last.current[parent(next)]) || { section: next })
+      replace({ section: target })
     })
   }
   function selectObject(next: Location) {
-    if (next.section !== section || (!route.detail && next.detail)) return go(next)
     guard(() => {
+      rememberPage(snapshot())
+      setStack([])
+      const list = !next.detail && parent(next.section) === 'creation' && lists.current[next.section]
+      if (list) return restorePage(list)
       viewport.current?.scrollTo?.(0, 0)
       replace(next)
     })
@@ -303,6 +342,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       plan,
       go,
       back,
+      origin: previous,
       replace,
       reload,
       date: cutoff,
@@ -425,10 +465,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
               {!wide && <button type="button" className="ih-drawer-trigger" aria-label="打开投研导航"
                 aria-expanded={drawer} aria-haspopup="dialog" onClick={() => setDrawer(true)}>
                 <HubIcon name="panel" size={18}/>
-              </button>}
-              {previous && <button type="button" className="ih-back" onClick={back}
-                aria-label={'‹ 返回' + sections[previous]} aria-description={'返回' + sections[previous]}>
-                <HubIcon name="prev" size={15}/><span>返回{sections[previous]}</span>
               </button>}
               <h2>{sections[section]}</h2>
               {narrow && daily && <span className="ih-day">{cutoff}</span>}
@@ -583,7 +619,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                   hub={hub}
                   options={options}
                   active={props.active && activeBoard && !!hub}
-                  keepComparison={stack.some(s=>s.route.tab==='compared')}
+                  keepComparison={stack.some(s=>s.route.tab==='compared') ||
+                    (!stats && visits.current.performance?.current.route.tab === 'compared')}
                   day={dates.daily.anchor}
                   view={stats ? 2 : view === 2 ? 1 : view}
                   setView={switchView}

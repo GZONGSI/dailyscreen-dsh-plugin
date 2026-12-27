@@ -106,6 +106,7 @@ export type Location = {
   planId?: string
   securityId?: string
   evaluationId?: string
+  metricParams?: Params
   basis?: { params: Params; scope?: Scope; name: string }
   search?: string
   tab?: string
@@ -132,6 +133,7 @@ export type Hub = {
   go: (location: Location, date?: string) => void
   replace: (location: Location, date?: string) => void
   back: () => void
+  origin?: Location | undefined
   guard: (dirty: boolean) => void
   reload: () => void
   openStock: (id: string) => void
