@@ -2062,12 +2062,10 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   click('研究成果')
   assert.equal(label(), '全部日期')
   select('2026-11-07', '2026-11-08')
-  click('统计复盘')
   click('业务统计')
   assert.equal(label(), '2026-10-01 至 2026-10-31')
   click('下一周期')
   assert.equal(label(), '2026-11-01 至 2026-12-01')
-  click('统计复盘')
   click('方案表现')
   assert.equal(label(), '2026-12-18 至 2026-12-22')
   click('周')
@@ -2151,7 +2149,6 @@ test('窄栏保留日历与监控设置图标，快捷区间以选中的截止�
   assert.equal(trigger().props?.['data-highlight'], undefined)
   page('研究成果')
   assert.equal(trigger().props?.['aria-description'], '全部日期')
-  page('统计复盘')
   page('方案表现')
   assert.equal(trigger().props?.['aria-description'], '2026-12-15 至 2026-12-21')
   assert.equal(elementText(nodes(false).find(n => n.props?.className === 'ds-monitor-date')), trigger().props?.['aria-description'])
@@ -2178,11 +2175,47 @@ test('投研中枢的工作区、页面与展开按钮分层，展开不触发�
     ;(arrow.props!.onClick as () => void)()
     const next = collectElements(runtime.render(withNavigation(workspace.MonitoringWorkspace), { ...monitorProps, active: true }))
     assert.ok(next.some(n => n.props?.['data-section'] === 'metrics'))
-    assert.ok(!next.some(n => n.props?.['data-section'] === 'today'))
+    assert.ok(next.some(n => n.props?.['data-section'] === 'today'), '展开工坊不收起选股监控')
     assert.equal(elementText(next.find(n => n.type === 'h2')), '今日关注')
   } finally {
     fetchStub.restore()
   }
+})
+
+test('投研侧栏各层标题单击开合，互不收起，折叠再打开保留子项状态', async t => {
+  t.after(stubBrowserGlobals())
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const draw = () => collectElements(runtime.render(withNavigation(workspace.MonitoringWorkspace),
+    { ...monitorProps, active: true }, { runEffects: false }))
+  function button(label: string) {
+    const row = draw().find(n => n.type === 'button' && (n.props?.['aria-label'] === label || elementText(n) === label))
+    assert.ok(row, label)
+    return row.props!
+  }
+  const click = (name: string) => (button(name).onClick as () => void)()
+  const open = (name: string) => button(name)['aria-expanded']
+  for (const name of ['选股监控', '策略工坊', '统计复盘', '方案看板', '研究方案库', '规则库', '指标库', '方案表现']) {
+    const before = open(name)
+    if (before === false) click(name)
+    assert.equal(open(name), true, name)
+    click(name)
+    assert.equal(open(name), false, name)
+    click(name)
+    assert.equal(open(name), true, name)
+  }
+  click('规则库')
+  click('策略工坊')
+  assert.equal(open('策略工坊'), false)
+  click('策略工坊')
+  assert.equal(open('指标库'), true)
+  assert.equal(open('规则库'), false)
+  assert.equal(open('方案看板'), true)
+  assert.equal(open('方案表现'), true)
+  click('研究成果')
+  for (const name of ['选股监控', '策略工坊', '统计复盘']) assert.equal(open(name), true)
+  assert.equal(open('研究成果'), undefined)
+  assert.equal(open('持续跟踪'), undefined)
 })
 
 test('问财工作区：桌面主区卸载再进入保留已登录的原页，停用才释放', async () => {

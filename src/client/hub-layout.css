@@ -115,6 +115,9 @@
     container: hub / inline-size;
     scroll-padding: 12px;
   }
+  /* DSH 侧栏逐帧变宽时，让边距吸收小幅变化。左边缘持续跟随，表格和图表按档重排。 */
+  &[data-resizing] .ih-main { overflow: clip; }
+  &[data-resizing] .ih-viewport { width: round(nearest, 100%, 32px); }
   & .ih-content {
     min-width: 0;
     box-sizing: border-box;

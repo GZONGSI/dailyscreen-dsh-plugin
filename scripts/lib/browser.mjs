@@ -429,7 +429,7 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
   const root = `[data-dailyscreen-surface="${surface}"]`
   const activeBoard = `${root} .db-root[data-active="true"]`
   // 宽屏复用左栏的常用方案，收起左栏和会话右栏仍在看板上方显示快捷榜单。
-  const tabs = `${root} .ih-shell:is([data-rail=true]) .ih-board-tabs, ${root} .ih-shell[data-rail=false] .db-root[data-active="true"] .db-tabs`
+  const tabs = `${root} .ih-shell[data-rail=true] .ih-workspace[data-workspace=daily] .ih-board-tabs, ${root} .ih-shell[data-rail=false] .db-root[data-active="true"] .db-tabs`
   const tabSelector = `:is(${tabs})`
   const ready = await poll(() => evaluate(`(() => {
     const panel = document.querySelector('${root}')
@@ -444,6 +444,11 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
       else panel.querySelector('.ih-area [aria-label="展开选股监控"]')?.click()
       return false
     }
+    if (panel.querySelector('.ih-nav[data-mode=drawer]:not([hidden])')) {
+      panel.querySelector('.ih-toggle').click()
+      return false
+    }
+    if (plans.ariaExpanded === 'false' && plans.offsetWidth) { plans.click(); return false }
     const board = document.querySelector('${tabs}')
     if (!board?.offsetWidth) return false
     const names = [...board.querySelectorAll('strong')].map(el => el.textContent)
@@ -704,6 +709,7 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
   if (assert(await clickPage('选股监控'), label+' · 从业务统计返回选股监控')) {
     await verifyHub({evaluate,assert,label,capture},'main')
     assert(await clickPage('统计复盘'),label+' · 返回统计复盘')
+    await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] .ih-area [aria-label="展开统计复盘"]')?.click()`)
     assert(await clickPage('业务统计'),label+' · 从上次访问的页面进入业务统计')
     await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] [aria-label="业务统计分类切换"] button:first-child')?.click()`)
     if (await poll(() => evaluate(`Boolean(document.querySelector('[data-dailyscreen-surface="main"] [aria-label="导入统计"] .ds-monitor-kpis')?.offsetParent)`), 8_000)) {
@@ -808,6 +814,7 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
         button.click()
         return true
       })()`), 3000), label + ' · 从会话导航抽屉进入' + name)
+      await evaluate(`document.querySelector('${railRoot} .ih-toggle').click()`)
     }
     await chooseArea('研究成果')
     for (const [index, title] of ['成果文件', '研究方法'].entries()) {

@@ -52,7 +52,10 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     if (navigate && await run('return !!find(".ih-drawer-trigger") && find(".ih-nav").hidden')) {
       await check('find(".ih-drawer-trigger").click();return true', '展开投研导航')
     }
-    return check(
+    const group = { 今日关注: '选股监控', 研究方案库: '策略工坊', 规则库: '策略工坊', 指标库: '策略工坊',
+      跟踪复盘: '统计复盘', 方案表现: '统计复盘' }[name]
+    if (group) await run(`find('.ih-area [aria-label="展开${group}"]')?.click();return true`)
+    await check(
       'const b=buttons.find(b=>b.textContent.trim()===' +
         JSON.stringify(name) +
         '||b.getAttribute("aria-label")===' +
@@ -60,6 +63,9 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         '); if(!b)return false; b.click();return true',
       '点击' + name,
     )
+    if (navigate && await run('return !!find(".ih-drawer-trigger")')) {
+      await check('const close=find(".ih-nav .ih-toggle");if(!close?.offsetWidth)return false;close.click();return true', '选中后手动关闭导航')
+    }
   }
   const has = (s, title = s) => check('return text.includes(' + JSON.stringify(s) + ')', title)
   const fits = () => check('return page.scrollWidth<=page.clientWidth+1', '工作区没有横向溢出')
@@ -340,6 +346,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('‹ 返回跟踪复盘')
     await has('查看本轮')
     await click('方案表现')
+    if (surface === 'main') await run('find(\'.ih-node [aria-label="展开方案表现"]\')?.click();return true')
     await click('按每日名额比较方案')
     await check(
       `const plans=[...page.querySelectorAll('.ih-comparison-plans input')];
@@ -367,7 +374,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       await has('重复占用 10 个名额')
       await has('漏选 1413')
       await check(
-        'return !!find(".ih-board-tabs")&&!find(".ih-board-tabs [aria-pressed=true]")',
+        'return !!find(".ih-node[data-current=true] + .ih-objects .ih-board-tabs")&&!find(".ih-board-tabs [aria-pressed=true]")',
         '跨方案比较时侧栏不误选原先的单方案',
       )
       await capture('方案比较-' + surface)
@@ -393,8 +400,31 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
   await has('新建研究方案')
   await click('规则库')
   await has('新建规则')
+  if (surface === 'main') {
+    // 前面的原规则回放可能已展开规则库。先明确设置起始状态，再验证从另一页切换不会收起它。
+    await run(`find('.ih-node [aria-label="展开规则库"]')?.click()
+      find('.ih-node [aria-label="收起指标库"]')?.click()
+      return true`)
+    await check('return find(".ih-page-link[data-section=rules]").ariaExpanded==="true" && find(".ih-page-link[data-section=metrics]").ariaExpanded==="false"', '先展开规则库并收起指标库')
+  }
   await click('指标库')
   await has('创造指标')
+  if (surface === 'main') {
+    const branches = [
+      '.ih-area [aria-label="策略工坊"]', '.ih-area [aria-label="选股监控"]',
+      '.ih-page-link[data-section=rules]', '.ih-page-link[data-section=metrics]',
+    ]
+    const expanded = branches.map(s => `find('${s}')?.ariaExpanded==="true"`).join(' && ')
+    await check('return ' + expanded, '切换到指标库时保留选股监控和规则库')
+    await click('策略工坊')
+    await check('return find(\'.ih-area [aria-label="策略工坊"]\').ariaExpanded==="false"', '单击当前工作区标题关闭目录')
+    await click('策略工坊')
+    await check('return ' + expanded, '再点标题恢复原有下级目录')
+    await click('指标库')
+    await check('return find(".ih-page-link[data-section=metrics]").ariaExpanded==="false" && find(".ih-page-link[data-section=rules]").ariaExpanded==="true"', '单击当前页只收起自身')
+    await click('指标库')
+    await check('return ' + expanded, '再点页面标题恢复目录')
+  }
   await fits()
   await capture('指标库-' + surface)
   await click('趋势稳不稳')

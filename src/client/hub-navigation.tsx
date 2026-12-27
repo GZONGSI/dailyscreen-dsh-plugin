@@ -44,9 +44,16 @@ function Entries({ hub, options, section, select, counts }: Pick<Props, 'hub' | 
     for (const entry of entries) {
       if (entry.version > (latest.get(entry.id)?.version ?? 0)) latest.set(entry.id, entry)
     }
-    return <>{Array.from(latest.values(), r =>
-      item(r.name, { section, detail: r.id, version: r.version }, route.detail === r.id),
-    )}</>
+    return <>
+      {Array.from(latest.values(), r =>
+        item(r.name, { section, detail: r.id, version: r.version }, route.detail === r.id),
+      )}
+      {active && (route.detail || route.source) && (
+        <button className="ih-library-link" onClick={() => select({ section })}>
+          {section === 'rules' ? '查看全部规则' : '查看全部指标'}<HubIcon name="next" size={13}/>
+        </button>
+      )}
+    </>
   }
   const plans = new Map(catalog.plans.map(p => [p.id, p]))
   const choices = boardChoices({
@@ -75,20 +82,28 @@ function Entries({ hub, options, section, select, counts }: Pick<Props, 'hub' | 
 }
 
 export function HubNavigation(props: Props) {
-  const { page, section, mode, drawer, toggle, navigate, select } = props
+  const { page, section, mode, drawer, toggle, navigate } = props
   const icons = mode === 'icons'
   const mobile = mode === 'drawer'
-  const [opened, setOpened] = React.useState<PageId | null>(page)
-  const [expanded, setExpanded] = React.useState<Partial<Record<Section, boolean>>>({
-    board: true, performance: true, plans: true, [section]: true,
+  const [expanded, setExpanded] = React.useState<Partial<Record<PageId | Section, boolean>>>({
+    board: true, performance: true, plans: true, [page]: true, [section]: true,
   })
+  const fromTitle = React.useRef(false)
+  function flip(key: PageId | Section) {
+    setExpanded(old => ({ ...old, [key]: !old[key] }))
+  }
   const panel = React.useRef<HTMLElement>(null)
   const id = React.useId()
-  const target = props.hub?.route.detail ?? props.hub?.route.planId
+  const target = props.hub?.route.detail ?? (section === 'board' || section === 'performance' ? props.hub?.route.planId : undefined)
   React.useLayoutEffect(() => {
-    setOpened(page)
-    if (branches.includes(section)) setExpanded(old => old[section] ? old : { ...old, [section]: true })
+    // 从内容区跳转时只展开目标路径。标题点击已明确切换的层级优先，其他分支原样保留。
+    if (fromTitle.current) return
+    setExpanded(old => {
+      if (old[page] && (!branches.includes(section) || old[section])) return old
+      return { ...old, [page]: true, [section]: true }
+    })
   }, [page, section, target])
+  React.useLayoutEffect(() => { fromTitle.current = false })
   React.useLayoutEffect(() => {
     const nav = panel.current
     if (!drawer || !nav) return
@@ -97,19 +112,16 @@ export function HubNavigation(props: Props) {
     return () => trigger?.focus({ preventScroll: true })
   }, [drawer])
   React.useLayoutEffect(() => {
-    if (icons || (mobile && !drawer) || opened !== page) return
+    if (icons || (mobile && !drawer)) return
     const nav = panel.current
     const selected = nav?.querySelector<HTMLElement>('.ih-object[aria-pressed=true]') ??
       nav?.querySelector<HTMLElement>('.ih-page-link[aria-current=page]')
     selected?.scrollIntoView({ block: 'nearest' })
-  }, [section, target, mode, drawer, opened, page, !!props.hub])
-  function enter(action: () => void) {
-    if (drawer || icons) toggle()
-    action()
-  }
-  function disclosure(label: string, key: string, open: boolean, change: () => void) {
+  }, [section, target, mode, drawer, page, !!props.hub, expanded[section], expanded[page]])
+  function disclosure(label: string, key: PageId | Section) {
+    const open = !!expanded[key]
     return <button className="ih-disclose" aria-expanded={open} aria-controls={id + key}
-      aria-label={(open ? '收起' : '展开') + label} onClick={change}><HubIcon name="next" size={14}/></button>
+      aria-label={(open ? '收起' : '展开') + label} onClick={() => flip(key)}><HubIcon name="next" size={14}/></button>
   }
   function sub(s: Section) {
     const branch = branches.includes(s)
@@ -119,17 +131,22 @@ export function HubNavigation(props: Props) {
         <button className="ih-page-link" data-section={s} aria-label={s === 'today' ? sections[s] : undefined}
           aria-description={s === 'today' && props.today != null ? props.today + ' 只股票' : undefined}
           aria-current={section === s ? 'page' : undefined}
+          aria-expanded={branch ? open : undefined} aria-controls={branch ? id + s : undefined}
           onClick={() => {
-            if (branch) setExpanded(old => ({ ...old, [s]: true }))
-            enter(() => navigate(s))
+            if (branch) {
+              flip(s)
+              if (section === s) return
+              fromTitle.current = true
+            }
+            navigate(s)
           }}>
           <HubIcon name={s} size={16}/>{sections[s]}
           {s === 'today' && props.today != null && <small aria-hidden="true">{props.today}</small>}
         </button>
-        {branch && disclosure(sections[s], s, open, () => setExpanded(old => ({ ...old, [s]: !open })))}
+        {branch && disclosure(sections[s], s)}
       </div>
       {branch && <div id={id + s} className="ih-objects" hidden={!open}>
-        {open && <Entries {...props} section={s} select={next => enter(() => select(next))}/>}
+        {open && <Entries {...props} section={s}/>}
       </div>}
     </div>
   }
@@ -158,30 +175,34 @@ export function HubNavigation(props: Props) {
       <nav aria-label="投研中枢页面">
         {(Object.keys(monitorPages) as PageId[]).map(key => {
           const label = monitorPages[key]
-          const open = opened === key
+          const open = !!expanded[key]
           const group = key !== 'research'
           return <div className="ih-workspace" key={key} data-workspace={key}>
             <div className="ih-area" data-current={page === key}>
               <button aria-label={label} aria-description={icons ? label : undefined}
                 aria-current={page === key ? group ? 'true' : 'page' : undefined}
+                aria-expanded={group && !icons ? open : undefined} aria-controls={group && !icons ? id + key : undefined}
                 onClick={() => {
-                  setOpened(key)
-                  enter(() => navigate(children[key][0]!, true))
+                  if (group) {
+                    if (icons) {
+                      toggle()
+                      setExpanded(old => ({ ...old, [key]: true }))
+                    } else flip(key)
+                    if (key === page) return
+                    fromTitle.current = true
+                  } else if (icons) toggle()
+                  navigate(children[key][0]!, true)
                 }}>
                 <HubIcon name={key} size={18}/>{!icons && label}
               </button>
-              {group && !icons && disclosure(label, key, open, () => setOpened(open ? null : key))}
+              {group && !icons && disclosure(label, key)}
             </div>
             {group && !icons && <div id={id + key} hidden={!open}>{open && children[key].map(sub)}</div>}
           </div>
         })}
       </nav>
       <button className="ih-nav-settings" aria-label="投研中枢设置" aria-description="投研中枢设置"
-        onClick={e => {
-          const trigger = drawer ? panel.current?.closest('.ih-shell')?.querySelector<HTMLElement>('.ih-drawer-trigger') : null
-          if (drawer) toggle()
-          props.onSettings(trigger ?? e.currentTarget)
-        }}><GearIcon size={17}/>{!icons && '中枢设置'}</button>
+        onClick={e => props.onSettings(e.currentTarget)}><GearIcon size={17}/>{!icons && '中枢设置'}</button>
     </aside>
   </>
 }

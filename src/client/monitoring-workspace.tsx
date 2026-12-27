@@ -128,14 +128,31 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const viewport = React.useRef<HTMLDivElement>(null)
   const [wide, setWide] = React.useState(false)
   const [folded, setFolded] = React.useState(false)
-  React.useLayoutEffect(()=>{
-    if(!root.current || typeof ResizeObserver==='undefined') return
-    const observer = new ResizeObserver(([entry])=>{
-      if(entry?.contentRect.width) setWide(entry.contentRect.width>=1080)
+  React.useLayoutEffect(() => {
+    const page = root.current
+    if (!page || !props.active || typeof ResizeObserver === 'undefined') return
+    let width = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const settle = () => { delete page.dataset.resizing }
+    const observer = new ResizeObserver(([entry]) => {
+      const next = entry?.contentRect.width ?? 0
+      if (next === width) return
+      const previous = width
+      width = next
+      clearTimeout(timer)
+      if (!width) return settle()
+      if (!previous || (previous >= 1080) !== (width >= 1080)) setWide(width >= 1080)
+      if (!previous) return
+      page.dataset.resizing ??= ''
+      timer = setTimeout(settle, 60)
     })
-    observer.observe(root.current)
-    return ()=>observer.disconnect()
-  },[])
+    observer.observe(page)
+    return () => {
+      observer.disconnect()
+      clearTimeout(timer)
+      settle()
+    }
+  }, [props.active])
   const previousScroll = React.useRef(0)
   React.useLayoutEffect(() => {
     const container = viewport.current
@@ -168,7 +185,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const previous = stack.at(-1)?.route.section
   const [today, setToday] = React.useState<{ day: string; refresh: number; count: number }>()
   const last = React.useRef<Partial<Record<PageId, Location>>>({})
-  React.useEffect(() => setDrawer(false), [wide, props.active, section])
   React.useEffect(() => {
     // 工作区切换只记住稳定的页面和对象，不恢复未保存的表单、试算或历史快照。
     const { section, detail, planId, batchId } = route
@@ -407,7 +423,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
         <HubNavigation hub={hub} page={page} section={section} options={options}
           counts={calendar.targetDate === cutoff && activeBoard ? calendar.counts : undefined}
           today={today && today.day === cutoff && today.refresh === hub?.refresh ? today.count : undefined}
-          mode={modeNav} drawer={!wide && drawer}
+          mode={modeNav} drawer={props.active && !wide && drawer}
           toggle={() => wide ? setFolded(!folded) : setDrawer(!drawer)}
           navigate={navigate} select={selectObject} onSettings={props.onSettings}/>
         <div className="ih-main">
