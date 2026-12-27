@@ -2185,6 +2185,56 @@ test('投研中枢的工作区、页面与展开按钮分层，展开不触发�
   }
 })
 
+test('固定名单编辑和切回固定范围均按证券去重，保留第一次输入的顺序', async () => {
+  const runtime = createHookRuntime()
+  const { ScopeFields } = await buildWorkbenchModule(runtime.react, [
+    "export { ScopeFields } from './src/client/hub-fields.tsx'",
+  ]) as unknown as { ScopeFields: BuiltModule['MonitoringWorkspace'] }
+  let scope: import('../src/client/hub-model.ts').Scope = { kind: 'fixed' }
+  function change(type: string, value: string) {
+    const nodes = collectElements(runtime.render(ScopeFields, {
+      scope, catalog: { groups: {} }, day: '2026-11-11', change: (v: typeof scope) => { scope = v },
+    }))
+    const field = nodes.find(n => n.type === type)!
+    ;(field.props!.onChange as (e: unknown) => void)({ target: { value } })
+  }
+  change('textarea', '600519.sh，000001.SZ、600519.SH  000001.sz')
+  assert.deepEqual(scope.securityIds, ['600519.SH', '000001.SZ'])
+  change('select', 'pool')
+  change('select', 'fixed')
+  assert.deepEqual(scope.securityIds, ['600519.SH', '000001.SZ'])
+})
+
+test('原发布切换区间统计可逐级回到原发布和今日关注', async t => {
+  t.after(stubBrowserGlobals())
+  const runtime = createHookRuntime()
+  const { MonitoringWorkspace } = await buildWorkbenchModule(runtime.react)
+  const dates = ['2026-11-02', '2026-11-09', '2026-11-10', '2026-11-11']
+  const stub = stubFetch(() => ({ latest: dates[3], dates, plans: [{ id: 'selected' }] }))
+  t.after(stub.restore)
+  const draw = () => collectElements(runtime.render(MonitoringWorkspace, { ...monitorProps, active: true }))
+  const hub = () => draw().find(n => n.props?.onCalendar)!.props!.hub as import('../src/client/hub-model.ts').Hub
+  draw()
+  await new Promise(resolve => setImmediate(resolve))
+  for (const mode of ['周', '月', '自定义']) {
+    hub().go({ section: 'board', evaluationId: 'daily-a', securityId: '600519.SH', planId: 'selected' }, dates[2])
+    const button = draw().find(n => n.type === 'button' && elementText(n) === mode)!
+    ;(button.props!.onClick as () => void)()
+    if (mode === '自定义') {
+      const calendar = draw().find(n => n.props?.startInRange)!
+      ;(calendar.props!.onApply as (a: string, b: string) => void)(dates[0]!, dates[1]!)
+    }
+    assert.equal(hub().route.section, 'performance')
+    assert.equal(hub().origin?.section, 'board')
+    hub().back()
+    assert.equal(hub().route.evaluationId, 'daily-a')
+    assert.equal(hub().route.securityId, '600519.SH')
+    assert.equal(hub().date, dates[2])
+    hub().back()
+    assert.equal(hub().route.section, 'today')
+  }
+})
+
 test('投研侧栏各层标题单击开合，互不收起，折叠再打开保留子项状态', async t => {
   t.after(stubBrowserGlobals())
   const runtime = createHookRuntime()

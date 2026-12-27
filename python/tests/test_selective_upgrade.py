@@ -157,6 +157,35 @@ class SelectiveTests(StudioBase):
         self.assertTrue(all(p["stages"][0]["confirm"]["id"] == "newAlert" for p in upgraded))
         self.assertEqual(c["preferences"][self.b["id"]]["events"], ["newAlert"])
 
+    def test_narrower_window_checks_nested_rule_defaults_and_bound_plan_values(self):
+        window = metric("window", ["return", "$n", 0])
+        window["params"] = dict(n=dict(label="窗口", unit="交易日", min=1, max=30, default=5))
+        self.save(window)
+        wrapper = metric("wrapper", ["ref", "window", 1, "change", {"n": "$days"}])
+        wrapper["params"] = dict(days=dict(label="天数", unit="交易日", default=5))
+        self.save(wrapper)
+        rule = self.template("缩量回踩", "bound")
+        rule["params"]["P"]["default"] = 5
+        rule["readings"][0]["expr"] = ["ref", "wrapper", 1, "change", {"days": "$P"}]
+        self.save(rule)
+        draft = dict(name="按方案绑定", ruleId="bound", ruleVersion=1, scope=dict(kind="pool"))
+        plan = self.write("savePlan", plan=dict(draft, params=dict(P=20)))["plan"]
+        other = self.write("savePlan", plan=draft)["plan"]
+        window["params"]["n"]["max"] = 10
+        self.save(window, 1)
+        args = dict(id="window", version=2, planIds=[plan["id"]])
+        items = {r["before"]["id"]: r for r in self.read("previewUpgrade", **args)["items"]}
+        self.assertFalse(items[other["id"]]["issues"])
+        issue, = items[plan["id"]]["issues"]
+        self.assertIn("#default", issue["choices"])
+        self.assertIn("20", issue["detail"])
+        args["bindings"] = {plan["id"]: {issue["path"]: "#default"}}
+        trial = self.read("previewUpgrade", **args)
+        self.write("upgrade", snapshot=trial["snapshot"], **args)
+        self.assertIn(other, self.read()["plans"])
+        new = next(m for m in self.read()["metrics"] if m["id"] == "wrapper" and m["version"] == 2)
+        self.assertEqual(new["definition"]["readings"][0]["expr"], ["ref", "window", 2, "change", {}])
+
     def test_metric_removed_output_can_be_mapped_to_compatible_reading(self):
         self.two_plans()
         new = metric("interval", ["return", 2, 0])

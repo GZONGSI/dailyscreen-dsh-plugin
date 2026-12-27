@@ -500,6 +500,16 @@ class CollaborationService:
         _check_reference_source(conditions)
         label = normalize_reference_label(payload.get("label"))
         stamp = utc_stamp(now)
+        if page_object["kind"] == "investment" or conditions["source"] == "investment":
+            if page_object["kind"] != "investment" or conditions["source"] != "investment":
+                raise invalid("投研对象与引用来源不一致")
+            from ..monitoring import references
+
+            investment = (conditions["filters"] or {}).get("investment")
+            with self._storage.transaction(read_only=True) as conn:
+                _require_claimed(store.session_row(conn, session_id))
+                captured = references.capture_replay(conn, now, page_object["id"], investment)
+            replay = references.replay(captured) if captured else None
         with self._storage.transaction() as conn:
             _require_claimed(store.session_row(conn, session_id))
             store.ensure_session(conn, session_id, linked_at=stamp)
@@ -507,12 +517,8 @@ class CollaborationService:
                 page_object["candidateSources"] = store.candidate_sources(
                     conn, [item["securityId"] for item in page_object["securities"]], conditions["filters"] or {}
                 )
-            if page_object["kind"] == "investment" or conditions["source"] == "investment":
-                if page_object["kind"] != "investment" or conditions["source"] != "investment":
-                    raise invalid("投研对象与引用来源不一致")
-                from ..monitoring.references import freeze
-                page_object["snapshot"] = freeze(conn, now, page_object["id"],
-                                                 (conditions["filters"] or {}).get("investment"))
+            if page_object["kind"] == "investment":
+                page_object["snapshot"] = references.freeze(conn, now, page_object["id"], investment, replay)
             digest = reference_digest(page_object, conditions, label)
             reference = store.reference_by_digest(conn, session_id, digest)
             if reference is None:

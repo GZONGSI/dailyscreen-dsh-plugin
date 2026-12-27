@@ -11,7 +11,7 @@ export const questions = [
 ]
 export const sourceLabel = { builtin: '内置', legacy: '原有', studio: '自定义' }
 
-function latest<T extends RuleInfo>(rows: T[]) {
+export function latest<T extends RuleInfo>(rows: T[]) {
   const heads = new Map<string, T>()
   for (const r of rows) if ((heads.get(r.id)?.version ?? -1) < r.version) heads.set(r.id, r)
   return heads

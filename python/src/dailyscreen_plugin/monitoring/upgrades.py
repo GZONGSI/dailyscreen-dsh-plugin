@@ -58,16 +58,18 @@ class Upgrade:
         self.issues.append(location)
         return None
 
-    def params(self, path, title, old, new, values):
+    def params(self, path, title, old, new, values, sources=()):
         result = {}
         mapping = {}
         for key, value in values.items():
             field = old["params"][key]
+            actual = [s[value[1:]] for s in sources] if isinstance(value, str) else [value]
+            previous = "、".join(map(str, dict.fromkeys(actual)))
             options = {
                 k: f["label"] + " · " + f["unit"]
                 for k, f in new.get("params", {}).items()
                 if f["unit"] == field["unit"]
-                and (not isinstance(value, str) and accepted(f, value) or isinstance(value, str))
+                and all(accepted(f, v) for v in actual)
             }
             if key not in options:
                 options["#default"] = "解除此绑定，采用新版默认值"
@@ -77,7 +79,7 @@ class Upgrade:
                 "param",
                 key,
                 options,
-                f"旧值 {value} {field['unit']}，新版参数已删除、单位变化或数值越界",
+                f"旧值 {previous} {field['unit']}，新版参数已删除、单位变化或数值越界",
             )
             mapping[key] = new_key
             if new_key and new_key != "#default":
@@ -114,7 +116,7 @@ class Upgrade:
             "公开项「" + output["name"] + "」已删除或状态、事件类型发生变化",
         )
 
-    def dependency(self, path, title, key, v):
+    def dependency(self, path, title, key, v, sources):
         d = self.archive[(key, v)]
         name = title + " → " + d["name"] + " v" + str(v)
         target, version = self.target
@@ -132,13 +134,20 @@ class Upgrade:
                 )
             )
             return version
+        # 升级产生的新版本既要能独立编译，也要适用于每一层调用者的实际参数。
+        sources = [parameters(d, {}), *sources]
         candidate = deepcopy(d)
         affected = False
         for where, ref in references(candidate):
             _, mid, prev, out, params = ref
             route = path + where
             label = name + " · " + field_label(d, where)
-            updated = self.dependency(route, label, mid, prev)
+            child = self.archive[mid, prev]
+            bound = [
+                parameters(child, {k: s[x[1:]] if isinstance(x, str) else x for k, x in params.items()})
+                for s in sources
+            ]
+            updated = self.dependency(route, label, mid, prev, bound)
             if updated == prev:
                 continue
             affected = True
@@ -151,7 +160,7 @@ class Upgrade:
                 studio.Program(old, archive=self.archive),
                 studio.Program(new, archive=self.archive),
             )
-            ref[4], _ = self.params(route, label, old, new, params)
+            ref[4], _ = self.params(route, label, old, new, params, sources)
         if not affected or self.issues:
             return v
         # 乙可以复用甲已确认的相同依赖，其他绑定需要独立的不可变版本。
@@ -176,7 +185,7 @@ class Upgrade:
                 continue
             path = f"stage/{i}" if i else "plan"
             title = f"第 {i} 段 · " + ref["name"] if i else "日常判断"
-            version = self.dependency(path, title, key, v)
+            version = self.dependency(path, title, key, v, [ref["params"]])
             if version == v:
                 continue
             ref["ruleVersion"] = version
@@ -333,7 +342,8 @@ def prepare(core, now, data, *, commit=False):
             release.append(after)
     prepared = None
     if commit and release:
-        prepared = daily.compute_config((versions, p.enabled(config), release))
+        computed = daily.compute_config((versions, p.enabled(config), release))
+        prepared = daily.publication(core.storage.connection, latest, computed, working)
     added = {kv: d for kv, d in working.items() if kv not in archive}
     return report, added, working, prepared
 

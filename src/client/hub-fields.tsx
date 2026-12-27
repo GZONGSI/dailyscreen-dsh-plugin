@@ -3,6 +3,10 @@ import { states } from './daily-model.ts'
 import { PageControls } from './hub-list.tsx'
 import type { Catalog, Diff, Params, RuleInfo, Scope } from './hub-model.ts'
 
+export function parseSecurityIds(input: string) {
+  return [...new Set(input.trim().toUpperCase().split(/[,，、\s]+/).filter(Boolean))]
+}
+
 export function ScopeFields({
   scope,
   catalog,
@@ -35,7 +39,7 @@ export function ScopeFields({
                         kind,
                         source: '手工选取',
                         selectedAt: day,
-                        securityIds: ids.split(/[,，、\s]+/).filter(Boolean),
+                        securityIds: parseSecurityIds(ids),
                       },
             )
           }}
@@ -102,11 +106,7 @@ export function ScopeFields({
                 setIds(e.target.value)
                 change({
                   ...scope,
-                  securityIds: e.target.value
-                    .trim()
-                    .toUpperCase()
-                    .split(/[,，、\s]+/)
-                    .filter(Boolean),
+                  securityIds: parseSecurityIds(e.target.value),
                 })
               }}
             />

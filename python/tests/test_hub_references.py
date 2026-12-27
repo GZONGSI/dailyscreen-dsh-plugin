@@ -53,6 +53,37 @@ class HubReferences(HubBase):
         with self.assertRaisesRegex(DomainError, "发布"):
             self.fix("result", "steadyRise", **case)
 
+    def test_replay_reference_releases_writer_during_calculation(self):
+        from unittest.mock import patch
+
+        writer = self.core.storage.connect_worker()
+        self.addCleanup(writer.close)
+        writer.execute("PRAGMA busy_timeout=0")
+        original = daily.compute_config
+
+        def calculate(*args):
+            writer.execute("BEGIN IMMEDIATE")
+            writer.rollback()
+            self.assertFalse(self.core.storage.connection.in_transaction)
+            return original(*args)
+
+        with patch.object(daily, "compute_config", calculate):
+            result = self.fix("review", "volumeMove", version=1, targetDate=TARGET, securityIds=[B])
+        self.assertEqual(list(result["object"]["snapshot"]["rows"]), [B])
+
+    def test_replay_reference_rechecks_market_before_attaching(self):
+        from unittest.mock import patch
+
+        original = daily.compute_config
+
+        def calculate(*args):
+            result = original(*args)
+            self.remove_bars(TARGET, [B])
+            return result
+
+        with patch.object(daily, "compute_config", calculate), self.assertRaisesRegex(DomainError, "行情"):
+            self.fix("review", "volumeMove", version=1, targetDate=TARGET, securityIds=[B])
+
     def test_replay_trial_retains_params_without_publishing(self):
         ref = self.fix(
             "result", "volumeMove", version=1, targetDate=TARGET, securityIds=[B], adjust=dict(multiple=9)

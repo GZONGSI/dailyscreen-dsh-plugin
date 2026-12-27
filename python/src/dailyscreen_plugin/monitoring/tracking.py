@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from datetime import date, timedelta
+from typing import NamedTuple
 import json
 
 from ..domain import DomainError
@@ -19,9 +20,9 @@ CHANGES = ("advanced", "confirmed", "invalidated", "expired", "gap", "stopped")
 class Replay:
     """一个推进请求共用日历、停牌记录、原有方法和按日截断的事件。"""
 
-    def __init__(self, conn, day):
+    def __init__(self, conn, day, archive=None):
         self.conn = conn
-        self.rules = tr.Rules(conn)
+        self.rules = tr.Rules(conn, archive)
         self.periods = daily.suspensions(conn)
         self.start, self.days = market.calendar_window(conn, date.fromisoformat(day))
         self.index = {v.isoformat(): i for i, v in enumerate(self.days)}
@@ -43,7 +44,7 @@ class Replay:
         if program.business:
             if day not in self.events:
                 self.events[day] = business_dates.capture(self.conn, date.fromisoformat(day))
-            facts = self.events[day].get(sid, {})
+            facts = self.events[day][sid]
         result = Evaluation(program, rows, facts, basis.get("calendarTruncated", False)).result()
         if ref["ruleId"] not in self.rules.legacy:
             return result
@@ -275,16 +276,57 @@ def as_of(record, months, day):
     return record
 
 
-def advance(conn, target, only=None):
+class Progress(NamedTuple):
+    revision: int
+    steps: list
+    starts: dict
+
+    def stale(self, conn):
+        return (self.steps or self.starts) and self.revision != revision(conn)
+
+    def apply(self, conn):
+        if self.stale(conn):
+            raise DomainError("state-conflict", "跟踪进度或计算依据已变化，请重新核对")
+        for bid, sid, record in self.steps:
+            put(conn, bid, sid, record)
+        return len(self.steps)
+
+
+def revision(conn):
+    # 同一请求占用同一连接。其他连接在分段读取、计算到取得写锁期间的提交会改变此值。
+    return conn.execute("PRAGMA data_version").fetchone()[0]
+
+
+def prepare(conn, target, data=None, archive=None):
+    """在写事务外逐段计算。提交时复核读取期间的版本，再和发布一起写入。"""
+    progress = Progress(revision(conn), [], {})
     if not target:
-        return 0
-    pending = [(bid, sid, json.loads(raw)) for bid, sid, raw in open_rounds(conn) if not only or only == bid]
+        return progress
+    if data:
+        _, active, _, results = data
+        for key, items in results.items():
+            plan = active[key].get("plan")
+            if not (plan and plan.get("trigger") and plan["enabled"] and p.in_period(plan, target)):
+                continue
+            members = set(trigger_members(plan, items))
+            if not members:
+                continue
+            goal = plan.get("goal") or plan["stages"][0]["name"]
+            members.difference_update(row[0] for row in conn.execute(
+                "SELECT security_id FROM track_triggers WHERE plan_id=? AND goal=? AND day=?",
+                (key, goal, target),
+            ))
+            if members:
+                ctx = Replay(conn, target, archive)
+                batch = dict(binding=ctx.rules.binding(plan), stages=plan["stages"])
+                entries = {sid: open_stage(ctx, batch, sid, target) for sid in members}
+                progress.starts[key] = batch["binding"], entries
+    pending = [(bid, sid, json.loads(raw)) for bid, sid, raw in open_rounds(conn)]
     if not pending:
-        return 0
+        return progress
     months = market.calendar_months(conn)
     replays = {}
     batches = {}
-    changed = 0
     for bid, sid, current in pending:
         if current["date"] > target or current["date"] == target and current["status"] != "gap":
             continue
@@ -308,20 +350,18 @@ def advance(conn, target, only=None):
                     repaired["completed"] = current["completed"]
                 if repaired["status"] == "gap":
                     continue
-                put(conn, bid, sid, repaired)
-                changed += 1
+                progress.steps.append((bid, sid, repaired))
                 current = repaired
             else:
                 first -= 1
         for when in ctx.days[first:]:
             new = step(ctx, batch, sid, current, when.isoformat())
             if new != current:
-                put(conn, bid, sid, new)
-                changed += 1
+                progress.steps.append((bid, sid, new))
             current = new
             if current["status"] in CLOSED or current["status"] == "gap":
                 break
-    return changed
+    return progress
 
 
 def get(conn, bid, *, include_origin=True):
@@ -609,12 +649,9 @@ def trigger_members(plan, items):
         yield row["securityId"]
 
 
-def begin_automatic(conn, day, stamp, plan, eid, items):
+def begin_automatic(conn, day, stamp, plan, eid, items, prepared):
     """真实发布才检查发起。被活动轮覆盖的信号也记录一次，不在重试或到期后补发。"""
-    members = set(trigger_members(plan, items))
-    if not members:
-        return
-    ctx = Replay(conn, day)
+    binding, members = prepared
     key = plan["id"]
     goal = plan.get("goal") or plan["stages"][0]["name"]
     active = set()
@@ -625,7 +662,7 @@ def begin_automatic(conn, day, stamp, plan, eid, items):
            GROUP BY t.batch_id,t.security_id""",
         (key, goal),
     ):
-        if status in ACTIVE or latest >= day:
+        if start <= day and (status in ACTIVE or latest >= day):
             active.add(sid)
     bid = "track-" + daily._digest([key, goal, eid])[:32]
     batch = dict(
@@ -635,7 +672,7 @@ def begin_automatic(conn, day, stamp, plan, eid, items):
         planId=key,
         planVersion=plan["version"],
         planName=plan["name"],
-        binding=ctx.rules.binding(plan),
+        binding=binding,
         evaluationId=eid,
         stages=plan["stages"],
         trigger=plan["trigger"],
@@ -652,7 +689,7 @@ def begin_automatic(conn, day, stamp, plan, eid, items):
         )
         if not inserted.rowcount or sid in active:
             continue
-        entries[sid] = open_stage(ctx, batch, sid, day)
+        entries[sid] = members[sid]
         batch["origin"][sid] = {
             k: row.get(k) for k in ("matched", "changed", "reason", "public", "readings", "businessEvent")
         }

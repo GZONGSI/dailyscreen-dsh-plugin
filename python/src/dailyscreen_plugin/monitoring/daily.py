@@ -303,7 +303,14 @@ def calculation_errors(data):
     return errors
 
 
-def publish(conn, target, stamp, data, source):
+def publication(conn, target, data, archive=None):
+    from . import tracking
+
+    return data, tracking.prepare(conn, target, data, archive)
+
+
+def publish(conn, target, stamp, prepared, source):
+    data, progress = prepared
     if errors := calculation_errors(data):
         raise invalid("评估失败，保留上次发布：" + "；".join(errors.values()))
     versions, active, coverages, results = data
@@ -312,7 +319,7 @@ def publish(conn, target, stamp, data, source):
             continue
         conn.execute("DELETE FROM daily_current WHERE target_date=? AND rule_key=?", (target, key))
     from . import tracking
-    tracking.advance(conn,target)
+    progress.apply(conn)
     published = []
     for key, items in results.items():
         version, coverage = versions[key], coverages[key]
@@ -377,13 +384,12 @@ def publish(conn, target, stamp, data, source):
                 changed=sum(r["changed"] is True for r in items),
             )
         )
-        plan=active[key].get("plan")
-        if plan and plan.get("trigger") and plan["enabled"] and parameters.in_period(plan,target):
-            tracking.begin_automatic(conn,target,stamp,plan,identity,items)
+        if key in progress.starts:
+            tracking.begin_automatic(conn, target, stamp, active[key]["plan"], identity, items, progress.starts[key])
     return dict(targetDate=target, evaluations=published)
 
 
-def prepare_run(storage, now, payload):
+def prepare_run(storage, now, payload, *, preview=False):
     key = payload.get("ruleKey")
     if set(payload) - {"targetDate", "ruleKey"} or (key is not None and not isinstance(key, str)):
         raise invalid("每日评估只接受交易日及可选榜单")
@@ -409,6 +415,8 @@ def prepare_run(storage, now, payload):
             errors[failed] = message
             for part in data:
                 part.pop(failed, None)
+    if not preview:
+        data = publication(storage.connection, target, data)
     return target, latest, signature, data, errors, keys
 
 

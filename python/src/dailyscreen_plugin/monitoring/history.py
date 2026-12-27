@@ -90,7 +90,8 @@ def capture_change(conn, now, payload):
 def prepare_change(storage, now, payload):
     with storage.transaction(read_only=True) as conn:
         preview, target, inputs, captured = capture_change(conn, now, payload)
-    return preview, target, inputs, daily.compute_config(captured) if captured else None
+    release = daily.publication(storage.connection, target, daily.compute_config(captured)) if captured else None
+    return preview, target, inputs, release
 
 
 def verify_inputs(conn, now, expected, keys=None):
@@ -287,11 +288,13 @@ def trial(storage, now, payload):
 def signature(conn, latest, keys=None):
     counts = conn.execute("""SELECT (SELECT max(rowid) FROM daily_selections),
         (SELECT max(id) FROM candidate_history),(SELECT max(id) FROM observation_membership_events)""").fetchone()
-    versions, _ = p.get(conn)
+    versions, config = p.get(conn)
     selected = {k: versions[k] for k in (keys or versions)}
     # 行情补数或清理缺口时，序列头尚未变化也不能复用旧的完整性结论。
     bars = conn.execute("SELECT count(*) FROM market_raw_bars").fetchone()[0]
     data = [builtin.ALGORITHM_VERSION, market.signature(conn), latest, list(counts), selected, bars]
+    if any("plan" in config[k] for k in selected):
+        data.append("schedule-v2")  # 丢弃升级前按当前运行期生成的旧队列。
     if latest and (scope := policies.scope(conn, latest)) != policies.SCOPE:
         data.append(scope)
     if selected.keys() - p.DEFAULTS.keys():
@@ -299,18 +302,46 @@ def signature(conn, latest, keys=None):
     return daily._digest(data)
 
 
+def scheduled_dates(conn, key, dates):
+    # 倒序处理日期，和 parameters.get 一样取当日已生效的最高版本。
+    versions = iter(conn.execute(
+        "SELECT effective,body FROM plan_versions WHERE id=? ORDER BY version DESC", (key,)
+    ))
+    effective, raw = next(versions, ("", None))
+    plan = json.loads(raw) if raw else None
+    scheduled = []
+    tracking = False
+    for day in dates:
+        while effective > day:
+            effective, raw = next(versions, ("", None))
+            plan = json.loads(raw) if raw else None
+        # 迁移前的旧榜没有方案行，仍由原榜配置判定。
+        if plan and (not plan["enabled"] or plan["schedule"] != "close" or not p.in_period(plan, day)):
+            continue
+        scheduled.append(day)
+        if plan and plan.get("trigger"):
+            tracking = True
+    return scheduled, tracking
+
+
 def process(service, conn):
     """每轮先核对最新日，只在发布时取写锁。未提交的日期留在队首供恢复。"""
     now = service._clock()
+    from . import tracking as rounds
+
+    latest = p.latest(conn, now)
+    if not latest or not policy(conn)["auto"]:
+        return False
+    # 暂停方案阻止新扫描，已发起的等待仍沿用原方法逐日结算。
+    progress = rounds.prepare(conn, latest)
     with service._tx(conn):
         job = load(conn)
-        latest = p.latest(conn, now)
         settings = job.get("policy", DEFAULT_POLICY)
-        if not settings["auto"] or not latest:
+        if not settings["auto"]:
             return False
-        # 暂停方案阻止新扫描，已发起的等待仍沿用原方法逐日结算。
-        from . import tracking as rounds
-        rounds.advance(conn, latest)
+        if latest != p.latest(conn, now) or progress.stale(conn):
+            return True
+        progress.apply(conn)
         if paused(job) == set(job["rules"]):
             return False
         if not job["start"]:
@@ -360,8 +391,8 @@ def process(service, conn):
                     first = conn.execute("SELECT MIN(effective) FROM plan_versions WHERE id=?", (key,)).fetchone()[0]
                 dates = [day.isoformat() for day in reversed(days) if day.isoformat() >= first]
                 if plan:
-                    dates = [d for d in dates if p.in_period(plan, d)]
-                    if plan.get("trigger") and settings["backfill"]:
+                    dates, has_trigger = scheduled_dates(conn, key, dates)
+                    if has_trigger and settings["backfill"]:
                         # 同一证券每天是否可以另起一轮，取决于上一交易日的进度。
                         ready = [d for d in dates if not floor or d>=floor]
                         dates = list(reversed(ready)) + [d for d in dates if floor and d<floor]
@@ -384,20 +415,22 @@ def process(service, conn):
         with service._tx(conn, read_only=True):
             captured = daily.capture(conn, target, now, keys, errors=errors)
         data = daily.compute_config(captured)
+        errors.update(daily.calculation_errors(data))
+        if errors:
+            data = tuple({k: v for k, v in group.items() if k not in errors} for group in data)
+        release = daily.publication(conn, target, data)
         with service._tx(conn):
             current = load(conn)
             if service._stop.is_set() or not service._auto_check:
                 return False
-            if current != job or any(signature(conn, p.latest(conn, now), [k]) != rules[k]["signature"] for k in keys):
+            if release[1].stale(conn) or current != job or any(signature(conn, p.latest(conn, now), [k]) != rules[k]["signature"] for k in keys):
                 return True
             # 单榜失败留在队首。不能只删结果，否则 publish 会把失败当成停用。
-            errors.update(daily.calculation_errors(data))
             if errors:
-                data = tuple({k: v for k, v in group.items() if k not in errors} for group in data)
                 for k, message in errors.items():
                     rules[k]["error"] = message
                     keys.remove(k)
-            daily.publish(conn, target, utc_stamp(now), data, "actual" if target == latest else "backfill")
+            daily.publish(conn, target, utc_stamp(now), release, "actual" if target == latest else "backfill")
             for k in keys:
                 rules[k]["dates"].pop(0)
             save(conn, job)

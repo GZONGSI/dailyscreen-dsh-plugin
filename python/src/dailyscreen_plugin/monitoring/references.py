@@ -3,11 +3,34 @@
 from datetime import date
 import json
 
-from . import boards, daily, parameters as p, tracking
+from . import boards, daily, history, parameters as p, tracking
 from .models import invalid, normalize_date
 
 
-def freeze(conn, now, key, options):
+def capture_replay(conn, now, key, options):
+    if not isinstance(options, dict) or options.get("kind") not in ("result", "review") or options.get("evaluationId"):
+        return None
+    ids = options.get("securityIds")
+    if not isinstance(ids, list) or not ids or not all(isinstance(s, str) and s for s in ids):
+        raise invalid("请选择需要引用的实际成员")
+    if type(options.get("version")) is not int:
+        raise invalid("请选择方案版本和当日样本")
+    day = normalize_date(options.get("targetDate"), "判定日")
+    versions, config = p.get(conn, options["version"], key=key)
+    if options.get("adjust"):
+        config = p.patch(config, {key: options["adjust"]}, conn=conn)
+    config[key]["enabled"] = True
+    stamp = history.signature(conn, p.latest(conn, now), [key])
+    return stamp, key, daily.capture_config(conn, day, now, versions, config, allowed=set(ids))
+
+
+def replay(captured):
+    stamp, key, inputs = captured
+    versions, params, _, results = daily.compute_config(inputs)
+    return stamp, dict(version=versions[key], params=params[key], rows={r["securityId"]: r for r in results[key]})
+
+
+def freeze(conn, now, key, options, prepared):
     if not isinstance(options, dict):
         raise invalid("请指定投研对象和采用条件")
     kind = options.get("kind")
@@ -42,13 +65,8 @@ def freeze(conn, now, key, options):
         if not frame or frame["version"] != version or options.get("adjust"):
             raise invalid("找不到与所选条件一致的原发布")
     else:
-        versions, config = p.get(conn, version, key=key)
-        if options.get("adjust"):
-            config = p.patch(config, {key: options["adjust"]}, conn=conn)
-        config[key]["enabled"] = True
-        captured = daily.capture_config(conn, day, now, versions, config)
-        _, params, _, results = daily.compute_config(captured)
-        frame = dict(version=version, params=params[key], rows={r["securityId"]: r for r in results[key]})
+        stamp, frame = prepared
+        history.verify_inputs(conn, now, stamp, [key])
     if set(ids) - frame["rows"].keys():
         raise invalid("所选样本与当日范围不符，请刷新后重新附上")
     fields = ("matched", "changed", "reason", "public", "readings", "measurements", "scope")

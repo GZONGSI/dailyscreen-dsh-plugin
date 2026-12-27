@@ -13,7 +13,10 @@ def beijing_date(stamp):
 
 def capture(conn, day):
     cutoff = utc_stamp(datetime.combine(day + timedelta(days=1), datetime.min.time(), BEIJING))
-    facts = defaultdict(lambda: defaultdict(list))
+    gap = legacy_observation_gap(conn)
+    coverage = {"gap": beijing_date(gap)} if gap else {}
+    # 固定名单里没有任何业务事件的证券也受同一历史覆盖范围约束。
+    facts = defaultdict(lambda: defaultdict(list, coverage))
     for sid, selected in conn.execute(
         "SELECT DISTINCT security_id,import_date FROM daily_selections WHERE import_date<=? ORDER BY import_date",
         (day.isoformat(),),
@@ -39,8 +42,4 @@ def capture(conn, day):
         membership.append((day_key, action == "join"))
         for group in ("", gid):
             facts[sid][event, group].append(beijing_date(stamp))
-    gap = legacy_observation_gap(conn)
-    if gap:
-        for item in facts.values():
-            item["gap"] = beijing_date(gap)
     return facts

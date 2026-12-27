@@ -298,7 +298,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       const current = snapshot()
       rememberPage(current)
       // 只为业务下钻和编辑保留来源，普通页面切换不产生返回入口。
-      const drill = (section === 'plans' && next.section === 'board') || next.edit || next.track || next.detail || next.batchId || next.securityId || next.evaluationId || next.filter
+      const fromPublication = next.section === 'performance' && (route.evaluationId || route.version)
+      const drill = fromPublication || (section === 'plans' && next.section === 'board') || next.edit || next.track || next.detail || next.batchId || next.securityId || next.evaluationId || next.filter
       setStack(drill ? [...stack.slice(-19), { ...current, date: { ...dates.daily, anchor: cutoff } }] : [])
       replace(next, date)
       if (next.section === 'board' && view === 2) setView(1)
@@ -387,7 +388,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       : !!research
   function choose(value: Selection) {
     setDates((prev) => ({ ...prev, [daily ? 'daily' : page]: value }))
-    if (route.evaluationId || section === 'today') setRoute({ ...route, evaluationId: undefined, page: 0 })
+    // 区间选择可能同时进入方案表现，只重置留在原页面的单日定位。
+    if (route.evaluationId || section === 'today') {
+      setRoute((current) => current.section === section ? { ...current, evaluationId: undefined, page: 0 } : current)
+    }
     setPopup(null)
   }
   function chooseMode(next: RangeMode, anchor = selection.anchor) {

@@ -277,7 +277,7 @@ def preview_run(core, data):
     if not isinstance(key, str) or set(data) - {"op", "ruleKey", "targetDate"} or not data.get("targetDate"):
         raise invalid("请指定正式评估的方案和日期，不接受受限名单")
     target, _, signature, prepared, _, _ = daily.prepare_run(
-        core.storage, core._clock(), dict(ruleKey=key, targetDate=data["targetDate"])
+        core.storage, core._clock(), dict(ruleKey=key, targetDate=data["targetDate"]), preview=True
     )
     if errors := daily.calculation_errors(prepared):
         raise invalid("评估失败，保留上次发布：" + "；".join(errors.values()))
@@ -439,7 +439,8 @@ def prepare(core, now, data):
             if run
             else None
         )
-    return plan, stamp, target, daily.compute_config(captured) if captured else None
+    release = daily.publication(core.storage.connection, target, daily.compute_config(captured)) if captured else None
+    return plan, stamp, target, release
 
 
 def publish(conn, now, source, prepared):
@@ -496,6 +497,9 @@ def commit(core, request, data):
         from . import upgrades
 
         prepared = prepared or upgrades.prepare(core, request.now, data, commit=True)
+    if op == "advanceTracks":
+        latest = p.latest(core.storage.connection, request.now)
+        progress = tracking.prepare(core.storage.connection, latest)
     with core.storage.transaction() as conn:
         source = "conversation" if request.actor.kind == "business" else "workbench"
         if op == "savePlan":
@@ -505,8 +509,9 @@ def commit(core, request, data):
         elif op == "startTrack":
             result = tracking.start(core, conn, request.now, data)
         elif op == "advanceTracks":
-            latest = p.latest(conn, request.now)
-            result = dict(advanced=tracking.advance(conn, latest), targetDate=latest)
+            if latest != p.latest(conn, request.now):
+                raise DomainError("state-conflict", "最近交易日已变化，请重新推进")
+            result = dict(advanced=progress.apply(conn), targetDate=latest)
         elif op == "stopTrack":
             result = tracking.stop(conn, request.now, data)
         elif op == "followTrack":

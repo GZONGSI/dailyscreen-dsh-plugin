@@ -233,6 +233,16 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       'return !find(".ds-monitor-head .ih-back, .ds-monitor-head .ih-origin-link") && !!find(".ih-content button.ih-origin-link")',
       '顶部没有通用返回，名单内保留业务来源',
     )
+    if (surface === 'main') {
+      await click('周')
+      await check(`return find('.ds-monitor-head h2')?.textContent === '方案表现' &&
+        find('.ds-monitor-date')?.dataset.start === '2026-12-21' && text.includes('回到方案看板')`,
+        '从原发布进入周统计并保留来源')
+      await click('回到方案看板')
+      await check(`return text.includes('原发布') && text.includes('回到今日关注') &&
+        [...page.querySelectorAll('[data-selected=true]')].some(el => el.innerText.includes('兆丰股份'))`,
+        '区间统计逐级返回原发布且保留选股')
+    }
     await click('走势墙')
     await check(
       'return find(\'button[aria-label="走势墙"]\')?.getAttribute("aria-pressed")==="true"',

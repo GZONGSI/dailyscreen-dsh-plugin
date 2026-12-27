@@ -49,6 +49,29 @@ class StudioTests(StudioBase):
         pullback = Program(self.template("缩量回踩", "linked"))
         self.assertEqual(set(pullback.dependencies), {("windowVolume", 1), ("priceChange", 1)})
 
+    def test_fixed_member_without_events_respects_observation_coverage(self):
+        with self.core.storage.transaction() as conn:
+            conn.execute("INSERT OR REPLACE INTO observation_event_coverage VALUES (1, '2026-12-01T00:00:00.000Z')")
+        d = self.template("缩量回踩", "membership")
+        d["readings"].extend([
+            dict(id="inGroup", name="观察成员", expr=["member", "watch"]),
+            dict(id="joins", name="入组次数", expr=["occurrences", "joined", "watch"]),
+        ])
+        scope = dict(kind="fixed", source="名单", selectedAt=TARGET, securityIds=["600000.SH", "000001.SZ"])
+        rows = self.read("previewDefinition", definition=d, scope=scope)["items"]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            for key in ("inGroup", "joins"):
+                self.assertIsNone(row["readings"][key]["value"], row["securityId"])
+                self.assertIn("历史不完整", row["readings"][key]["reason"])
+
+    def test_formal_rule_rejects_unverifiable_inline_reading(self):
+        d = self.template("缩量回踩", "undefinedRatio")
+        d["readings"][-1]["expr"] = ["div", ["read", "recent"], ["sub", ["read", "base"], ["read", "base"]]]
+        self.assertTrue(self.read("previewDefinition", definition=d, inline=True)["items"])
+        with self.assertRaisesRegex(DomainError, "ratio.*准入"):
+            self.save(d)
+
     def test_public_state_can_require_more_history_than_the_displayed_readings(self):
         from dailyscreen_plugin.monitoring import parameters as p
 

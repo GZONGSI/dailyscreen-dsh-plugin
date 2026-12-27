@@ -167,7 +167,7 @@ def evaluate(program, inputs, events=None, *, isolate=False):
         else:
             try:
                 outcome = Evaluation(
-                    program, bars, (events or {}).get(sid), basis.get("calendarTruncated", False)
+                    program, bars, events[sid] if program.business and events is not None else None, basis.get("calendarTruncated", False)
                 ).result()
             except (ArithmeticError, ValueError, DomainError) as exc:
                 if not isolate:
@@ -327,10 +327,9 @@ def verify(program):
             for direction in (-1, 1):
                 check([50 + direction * i / 50 + i % 7 / 100 for i in range(size)], end, boundary)
     counts = {k: retained[k] + boundary[k] for k in retained}
-    if program.d["kind"] == "metric":
-        for k, n in program.readings.items():
-            if not n.bars or not counts[k]:
-                raise invalid(f"{k} 未通过准入，留存样本及边界夹具没有可核对的有效输出")
+    for k, n in program.readings.items():
+        if (program.d["kind"] == "metric" and not n.bars) or (not counts[k] and (program.active or program.d["kind"] == "metric")):
+            raise invalid(f"{k} 未通过准入，留存样本及边界夹具没有可核对的有效输出")
     evidence = (
         f"留存前复权收盘 {sum(retained.values())} 项，边界行情 {sum(boundary.values())} 项。"
         "量能与业务事件使用夹具。逐项检查单位、引用和未来数据隔离。"

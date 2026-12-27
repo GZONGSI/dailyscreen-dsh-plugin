@@ -11,7 +11,7 @@ import {
   openPlan,
   openStudy,
 } from './studio-library.tsx'
-import { matchesSearch } from './studio-catalog.ts'
+import { latest as latestVersions, matchesSearch } from './studio-catalog.ts'
 import { HubReference } from './hub-reference.tsx'
 import { Differences, ParameterFields, Parameters, ScopeFields } from './hub-fields.tsx'
 import { forDerivation, forTemplate, PlanInspection, StudioEditor } from './studio-workspace.tsx'
@@ -31,7 +31,6 @@ import {
   type Plan,
   type PlanDraft,
   type Preview,
-  type RuleInfo,
 } from './hub-model.ts'
 
 export function PlanControls({ hub, plan }: { hub: Hub; plan: Plan }) {
@@ -541,12 +540,7 @@ function PlanDirectory({ hub }: { hub: Hub }) {
   const { catalog, route } = hub
   const { search = '', tab = 'all' } = route
   const { scope, schedule } = route.filter ?? {}
-  const latest = React.useMemo(() => {
-    const heads = new Map<string, RuleInfo>()
-    for (const rule of catalog.rules)
-      if ((heads.get(rule.id)?.version ?? -1) < rule.version) heads.set(rule.id, rule)
-    return heads
-  }, [catalog])
+  const latest = React.useMemo(() => latestVersions(catalog.rules), [catalog.rules])
   const matched = catalog.plans.filter(
     (p) =>
       (!scope || p.scope.kind === scope) &&

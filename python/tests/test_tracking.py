@@ -29,6 +29,60 @@ def track(ids, **patch):
 
 
 class TrackingTests(HubBase):
+    def test_progress_and_publication_leave_writer_available_during_replay(self):
+        from unittest.mock import patch
+        from dailyscreen_plugin.monitoring import daily, history, tracking
+
+        writer = self.core.storage.connect_worker()
+        self.addCleanup(writer.close)
+        writer.execute("PRAGMA busy_timeout=0")
+        original = tracking.step
+
+        def calculate(*args):
+            writer.execute("BEGIN IMMEDIATE")
+            writer.rollback()
+            self.assertFalse(self.core.storage.connection.in_transaction)
+            return original(*args)
+
+        with patch.object(tracking, "step", calculate):
+            for operation in ("advance", "publish", "worker"):
+                with self.subTest(operation=operation):
+                    bid = self.start(track([A], goal=operation), overlap="separate")
+                    if operation == "advance":
+                        self.write("advanceTracks")
+                    elif operation == "publish":
+                        self.command(daily.RUN, dict(targetDate=TARGET))
+                    else:
+                        service = self.core.monitoring
+                        service._auto_check = True
+                        try:
+                            history.process(service, self.core.storage.connection)
+                        finally:
+                            service._auto_check = False
+                    self.assertEqual(self.read("tracking", batchId=bid)["counts"], dict(expired=1))
+
+    def test_publication_cannot_overwrite_a_concurrent_stop(self):
+        from unittest.mock import patch
+        from dailyscreen_plugin.monitoring import daily, tracking
+
+        bid = self.start(track([A]))
+        writer = self.core.storage.connect_worker()
+        self.addCleanup(writer.close)
+        prepare = tracking.prepare
+
+        def stop_after_replay(*args):
+            progress = prepare(*args)
+            with writer:
+                tracking.stop(writer, self.clock(), dict(
+                    batchId=bid, securityId=A, expectedDate="2026-11-11", reason="手动结束"
+                ))
+            return progress
+
+        with patch.object(tracking, "prepare", stop_after_replay), self.assertRaisesRegex(DomainError, "进度"):
+            self.command(daily.RUN, dict(targetDate=TARGET))
+        self.assertEqual(self.read("tracking", batchId=bid)["counts"], dict(stopped=1))
+        self.assertEqual(self.core.read(daily.READ, dict(targetDate=TARGET))["evaluations"], [])
+
     def test_stale_reading_does_not_prevent_independent_invalidation_or_other_rounds(self):
         from unittest.mock import patch
         from dailyscreen_plugin.monitoring.tracking import Replay

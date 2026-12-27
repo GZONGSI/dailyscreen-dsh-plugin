@@ -7,7 +7,7 @@ import { ToolbarPopup } from './toolbar-popup.tsx'
 import { HubReference } from './hub-reference.tsx'
 import { messageOf } from './error.ts'
 import { commit, query, type Hub, type PlanDraft } from './hub-model.ts'
-import { Parameters, ParameterFields } from './hub-fields.tsx'
+import { Parameters, ParameterFields, parseSecurityIds } from './hub-fields.tsx'
 import { RulePick, Stages } from './tracking-stages.tsx'
 import {
   active,
@@ -131,15 +131,7 @@ function Start({ hub, origin }: { hub: Hub; origin: TrackSource }) {
                 onChange={(e) => {
                   setIds(e.target.value)
                   patch({
-                    securityIds: Array.from(
-                      new Set(
-                        e.target.value
-                          .trim()
-                          .toUpperCase()
-                          .split(/[,，、\s]+/)
-                          .filter(Boolean),
-                      ),
-                    ),
+                    securityIds: parseSecurityIds(e.target.value),
                   })
                 }}
               />

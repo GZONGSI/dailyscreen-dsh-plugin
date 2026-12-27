@@ -25,7 +25,7 @@
 
 **投研中枢按研究方案运行。** [方案目录和命令](../python/src/dailyscreen_plugin/monitoring/hub.py)共用工作台的 `monitoring.daily.hub` 查询和 `monitoring.daily.commit` 命令。三榜和启用过的自定义榜用原 `rule_key` 投影为默认方案，沿用原版本与发布。schema 44 从第一次显式修改开始在 `plan_versions` 保存运行配置。新方案独立绑定规则版本、范围和参数，共用 `daily_work` 队列、市场快照与 `daily_evaluations`。同一天的手动运行、收盘运行和补评用同一份生效配置。固定名单保留实际成员，动态范围按日回放。常用和关注偏好独立存储。
 
-**升级与会话只提交核对过的影响。** [升级准备](../python/src/dailyscreen_plugin/monitoring/upgrades.py)递归检查规则、指标及跟踪阶段的引用，逐方案列出参数、输出和同日差异。只给选中的方案及必要的依赖追加版本，按一笔事务验证输入、保留启停、写入及重评。未选择的方案仍可单独升级。原生会话遵循[规则创造指引](../skills/dailyscreen-creation/SKILL.md)，`dailyscreen_monitor` 的 `hub` 查询与人工共用试算，`dailyscreen_business` 的 [investment 动作](../python/src/dailyscreen_plugin/collaboration/investment.py)进入既有授权、冲突检查和回执流程。页面对象引用固定条件与证据，不授予写入权限。旧版 `creation`、`indicator` 保留兼容查阅与原比较报告复核，原版本仍可从 `indicator_versions` 读取。
+**升级与会话只提交核对过的影响。** [升级准备](../python/src/dailyscreen_plugin/monitoring/upgrades.py)递归检查规则、指标及跟踪阶段的引用，逐方案列出参数、输出和同日差异。通过父级参数绑定的指标窗口会逐层核对定义默认值和方案实际值，越界时可改绑、解除绑定使用新版默认值，或暂不升级该方案。只给选中的方案及必要的依赖追加版本，按一笔事务验证输入、保留启停、写入及重评。未选择的方案仍可单独升级。原生会话遵循[规则创造指引](../skills/dailyscreen-creation/SKILL.md)，`dailyscreen_monitor` 的 `hub` 查询与人工共用试算，`dailyscreen_business` 的 [investment 动作](../python/src/dailyscreen_plugin/collaboration/investment.py)进入既有授权、冲突检查和回执流程。页面对象引用固定条件与证据，不授予写入权限。旧版 `creation`、`indicator` 保留兼容查阅与原比较报告复核，原版本仍可从 `indicator_versions` 读取。
 
 **大名单按需读取。** 看板和工坊从[同一份计算结果](../python/src/dailyscreen_plugin/monitoring/pages.py)取名单索引与当页依据，名单超过 24 只时分开传输。排序、筛选和选取仍作用于全名单。今日关注只读可见证券的价量，遇到行情修订时保留原判定。连续试调仅复用输入和原方案判定，新参数每次重算。跨方案比较与单方案统计共用[分段计算和快照检查](../python/src/dailyscreen_plugin/monitoring/board_statistics.py)，每次按需读取明细，支持中途取消。
 
@@ -381,11 +381,11 @@ Market 默认在北京时间 16:30–22:30 每小时有限补取，白天启动�
 
 ### 方案评估、持续跟踪与历史
 
-[ADR 0009](adr/0009-rule-creation-and-evaluation.md) 沿用 Market 提交行情后唤醒的评估线程。手动评估、调参和补算在读事务中取快照，释放事务后计算，提交前复核输入。重复输入复用评估身份。算法语义变化时递增内置算法版本。本次内置三榜与算法版本 3 的基准一致。更正和调参保留先前发布，停用后仍能用原 ID 查阅。只手动运行的方案不加入收盘扫描。
+[ADR 0009](adr/0009-rule-creation-and-evaluation.md) 沿用 Market 提交行情后唤醒的评估线程。手动评估、调参和补算在读事务中取快照，释放事务后计算，提交前复核输入。重复输入复用评估身份。算法语义变化时递增内置算法版本。本次内置三榜与算法版本 3 的基准一致。更正和调参保留先前发布，停用后仍能用原 ID 查阅。后台补评按每个交易日生效的版本核对运行方式、启停与期限。仅手动运行的日期不因后来切到收盘扫描而自动补发。
 
-规则判定区分符合条件（`matched`）和信号（接口保留 `changed`）。昨日未知不能推断为首次进入。规则可公开独立状态或事件，看板临时筛选不改变公开定义。对照当前与前一交易日时使用同一版本，分别按各日可知的业务事实计算。多方案统计以共同可判定的范围为准。统一版本回算只读。
+规则判定区分符合条件（`matched`）和信号（接口保留 `changed`）。昨日未知不能推断为首次进入。规则可公开独立状态或事件，看板临时筛选不改变公开定义。对照当前与前一交易日时使用同一版本，分别按各日可知的业务事实计算。多方案统计以共同可判定的范围为准。统一版本回算只读。回算名单附到会话时，先固定所选证券的行情和规则输入，释放读事务后计算，保存引用前复核输入。观察历史有缺口时，固定名单中没有事件记录的证券也按同一覆盖边界判定未知。
 
-[持续跟踪](../python/src/dailyscreen_plugin/monitoring/tracking.py)将发起时的成员、阶段、版本和价格依据固化在 `track_batches`，逐股按交易日向 `track_steps` 追加轨迹。发起日只定起点，缺失的日历和行情不得跳过。自动发起使用 `track_triggers` 去重，有发起规则的补算按时间顺序推进。暂停来源方案不终止已发起的轮次。今日关注按当前订阅合并同股来源，复盘按当时结局读取。
+[持续跟踪](../python/src/dailyscreen_plugin/monitoring/tracking.py)将发起时的成员、阶段、版本和价格依据固化在 `track_batches`，逐股按交易日向 `track_steps` 追加轨迹。发起日只定起点，缺失的日历和行情不得跳过。自动发起使用 `track_triggers` 去重，有发起规则的补算按时间顺序推进。只有触发日已经开始且尚未结束或当天结束的轮次才阻止重复发起。推进与自动发起先在写事务外准备逐股证据，再在写锁内复核 SQLite 连接的数据版本。发现其他连接提交了修改时，后台重新计算，人工操作返回冲突。暂停来源方案不终止已发起的轮次。今日关注按当前订阅合并同股来源，复盘按当时结局读取。
 
 插件设置与看板齿轮共用「投研中枢」。方案常用和事件订阅保存在 `hub_preferences`。入口显隐、顺序、布局和列宽由本端保存。首选入口在主工作台与会话右栏间共用。隐藏和排序只改变展示，所有方案仍可经看板切换。
 

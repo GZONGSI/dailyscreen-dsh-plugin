@@ -92,6 +92,55 @@ class AutomaticTests(HubBase):
         self.write("advanceTracks")
         self.assertEqual(self.read("tracking")["counts"], {"expired": 1})
 
+    def run_worker(self):
+        service = self.core.monitoring
+        service._auto_check = True
+        try:
+            for _ in range(64):
+                if not history.process(service, self.core.storage.connection):
+                    return
+            self.fail("补评队列未完成")
+        finally:
+            service._auto_check = False
+
+    def test_worker_respects_historical_manual_and_period(self):
+        self.at(0)
+        d = self.method()
+        self.run_worker()
+        plan = self.write("savePlan", plan=dict(d, schedule="manual"))["plan"]
+        self.at(2)
+        plan = self.write("savePlan", plan=dict(plan, schedule="close"))["plan"]
+        self.at(4)
+        self.write("savePlan", plan=dict(plan, start=DAYS[4]))
+        self.run_worker()
+        for i in range(5):
+            published = self.core.read(daily.READ, dict(ruleKey=plan["id"], targetDate=DAYS[i]))["evaluations"]
+            self.assertEqual(bool(published), i >= 2, DAYS[i])
+        self.assertFalse(self.read("tracking", planId=plan["id"])["rows"])
+
+    def test_worker_skips_manual_days_even_when_current_period_includes_them(self):
+        self.at(0)
+        d = self.method()
+        self.run_worker()
+        plan = self.write("savePlan", plan=dict(d, schedule="manual"))["plan"]
+        self.at(2)
+        self.write("savePlan", plan=dict(plan, schedule="close"))
+        self.run_worker()
+        self.assertFalse(self.core.read(daily.READ, dict(ruleKey=plan["id"], targetDate=DAYS[0]))["evaluations"])
+        self.assertFalse(self.read("tracking", planId=plan["id"])["rows"])
+
+    def test_later_round_does_not_hide_earlier_nonoverlapping_signal(self):
+        self.at(0)
+        d = self.method()
+        d["stages"][0]["days"] = 1
+        d["schedule"] = "manual"
+        pid = self.write("savePlan", plan=d)["plan"]["id"]
+        self.at(6)
+        for i in (6, 0, 0, 6):
+            self.command(daily.RUN, dict(ruleKey=pid, targetDate=DAYS[i]))
+        self.assertEqual(self.read("tracking", planId=pid)["counts"], dict(expired=1, waiting=1))
+        self.assertEqual(self.read("tracking", planId=pid, targetDate=DAYS[1])["counts"], dict(expired=1))
+
     def test_history_worker_fills_the_actual_trading_days_after_restart_in_order(self):
         self.at(0)
         d = self.method()
