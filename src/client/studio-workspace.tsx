@@ -1,8 +1,15 @@
 import * as React from 'react'
 import { HubIcon } from './hub-icons.tsx'
 import { LibraryLinks } from './hub-navigation.tsx'
-import { MetricDirectory, RuleDirectory, startRule, PlanLinks, openStudy } from './studio-library.tsx'
-import { metricLinks, sourceLabel } from './studio-catalog.ts'
+import {
+  MetricDirectory,
+  RuleDirectory,
+  startRule,
+  PlanLinks,
+  MetricInputs,
+  openStudy,
+} from './studio-library.tsx'
+import { planVersions, sourceLabel } from './studio-catalog.ts'
 import { UpgradePanel } from './studio-upgrade.tsx'
 import { messageOf } from './error.ts'
 import {
@@ -430,11 +437,7 @@ export function PlanInspection({ hub, rule, plan }: { hub: Hub; rule: RuleInfo; 
 function RuleDetail({ hub, rule: r }: { hub: Hub; rule: RuleInfo }) {
   const { trial, d, sid, source, result } = useInspection(hub, r)
   const focusStock = React.useRef(!!sid)
-  const { direct, similar } = React.useMemo(
-    () => metricLinks(r.definition, hub.catalog.metrics),
-    [r, hub.catalog],
-  )
-  const plans = hub.catalog.plans.filter((p) => p.ruleId === r.id)
+  const plans = hub.catalog.plans.filter((p) => planVersions(p, r.id).length > 0)
   const latest = Math.max(...hub.catalog.rules.filter((x) => x.id === r.id).map((x) => x.version))
   return (
     <div className="ih-split ih-rule-desk" data-focused={focusStock.current}>
@@ -453,38 +456,13 @@ function RuleDetail({ hub, rule: r }: { hub: Hub; rule: RuleInfo }) {
           </p>
         )}
         {d ? <StudyFields d={d} hub={hub} trial={trial} /> : <Parameters rule={r} params={r.params} />}
-        {!!direct.length && (
-          <>
-            <h3>引用指标</h3>
-            <div className="ih-actions ih-rule-metrics">
-              {direct.map((m) => (
-                <button key={m.id + m.version} onClick={() => openStudy(hub, 'metrics', m)}>
-                  {m.name} v{m.version}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-        {!!similar.length && (
-          <>
-            <h3>同类读数</h3>
-            <div className="ih-actions ih-rule-metrics">
-              {hub.catalog.metrics
-                .filter((m) => similar.includes(m.id) && m.kind === 'builtin')
-                .map((m) => (
-                  <button key={m.id} onClick={() => openStudy(hub, 'metrics', m)}>
-                    {m.name}
-                  </button>
-                ))}
-            </div>
-          </>
-        )}
+        <MetricInputs hub={hub} item={r} params={source?.params ?? r.params} />
         <h3 className="ih-subhead">
           <HubIcon name="plans" />
           引用方案 · 全部版本
         </h3>
         {plans.length ? (
-          <PlanLinks hub={hub} plans={plans} latest={latest} />
+          <PlanLinks hub={hub} plans={plans} ruleId={r.id} latest={latest} />
         ) : (
           <small>尚未被方案引用。</small>
         )}
@@ -505,6 +483,8 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
   const entries: RuleInfo[] = isRule ? catalog.rules : catalog.metrics
   const versions = entries.filter((r) => r.id === route.detail).sort((a, b) => b.version - a.version)
   const current = route.version ? versions.find((r) => r.version === route.version) : versions[0]
+  const origin = current?.definition?.origin
+  const parent = origin && entries.find((e) => e.id === origin.id && e.version === origin.version)
   function edit(source: Source) {
     hub.go({
       section,
@@ -554,11 +534,17 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
               {current.name} <small className="ih-tag">{sourceLabel[current.kind]} · 只读</small>
             </h2>
             <p>{isRule ? '查看规则与试算依据。派生后可重组条件。' : '调整本页窗口只用于试算。'}</p>
-            {current.definition?.origin && (
-              <p>
-                派生自 {current.definition.origin.name} v{current.definition.origin.version}
-              </p>
-            )}
+            {origin &&
+              (parent ? (
+                <button className="ih-inline-link" onClick={() => openStudy(hub, section, parent)}>
+                  派生自 {origin.name} v{origin.version}
+                  <HubIcon name="next" size={14} />
+                </button>
+              ) : (
+                <p>
+                  派生自 {origin.name} v{origin.version}
+                </p>
+              ))}
           </div>
           <div className="ih-actions">
             <select

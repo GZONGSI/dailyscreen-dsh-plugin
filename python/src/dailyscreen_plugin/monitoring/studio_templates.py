@@ -17,6 +17,11 @@ def field(key, name, expr, **options):
     return dict(id=key, name=name, expr=expr, **options)
 
 
+def metric_ref(key, output, **bindings):
+    """内置定义固定使用指标 v1，参数在规则编译时解析。"""
+    return ["ref", key, 1, output, bindings]
+
+
 def group(key, name, *conditions, mode="all"):
     return dict(id=key, name=name, mode=mode, conditions=list(conditions))
 
@@ -52,10 +57,10 @@ PULLBACK = rule(
         ratio=param("缩量上限", 0.70, "倍", 0),
     ),
     [
-        field("prior", "前期涨幅", ["return", "$P", "$N"]),
-        field("pullback", "回踩幅度", ["return", "$N", 0]),
-        field("recent", "回踩均量", ["volume", "$N", 0]),
-        field("base", "此前均量", ["volume", "$M", "$N"]),
+        field("prior", "前期涨幅", metric_ref("priceChange", "change", n="$P", offset="$N")),
+        field("pullback", "回踩幅度", metric_ref("priceChange", "change", n="$N", offset=0)),
+        field("recent", "回踩均量", metric_ref("windowVolume", "recent", n="$N")),
+        field("base", "此前均量", metric_ref("windowVolume", "base", n="$N", m="$M")),
         field("ratio", "回踩量比", ["div", ["read", "recent"], ["read", "base"]]),
     ],
     [

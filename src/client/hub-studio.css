@@ -488,6 +488,18 @@
   & .ih-metric-pane h3 {
     color: var(--ds-subject);
   }
+  & .ih-rule-metrics .ih-input-metric {
+    display: grid;
+    gap: 2px;
+    text-align: left;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    color: var(--ds-accent);
+    & small {
+      color: var(--ds-muted);
+    }
+  }
   & .ih-reading {
     display: flex;
     gap: 4px 8px;

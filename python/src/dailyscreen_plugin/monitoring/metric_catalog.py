@@ -26,8 +26,8 @@ def metric(
     )
 
 
-def days(name="观察周期", default=20, low=1):
-    return param(name, default, "交易日", low, 250)
+def days(name="观察周期", default=20, low=1, high=250):
+    return param(name, default, "交易日", low, high)
 
 
 BUILTINS = [
@@ -43,7 +43,7 @@ BUILTINS = [
             field("returnPct", "窗口首尾涨幅", ["windowReturn", "$n"]),
             field("ratio", "后半与前半均量之比", ["halfVolume", "$n"]),
         ],
-        dict(n=days(low=2)),
+        dict(n=days(low=2, high=512)),
         "含当日。奇数窗口量能舍去中间一日，原始成交量不足只影响量比。",
     ),
     metric(
@@ -64,7 +64,7 @@ BUILTINS = [
                 ("progressPct", "修复进度"),
             )
         ],
-        dict(h=days("前高窗口"), limit=days("最长调整周期", 60)),
+        dict(h=days("前高窗口", high=512), limit=days("最长调整周期", 60, high=512)),
         "以收盘为准。尚未回撤时无低点或进度，前史缺口可能使本轮无法确认。",
     ),
     metric(
@@ -100,7 +100,7 @@ BUILTINS = [
             field("base", "此前均量", ["volume", "$m", "$n"]),
             field("ratio", "量比", ["div", ["read", "recent"], ["read", "base"]]),
         ],
-        dict(n=days("近期窗口", 3), m=days("此前窗口", 10)),
+        dict(n=days("近期窗口", 3), m=days("此前窗口", 10, high=512)),
     ),
     metric(
         "priceStats",
@@ -156,9 +156,11 @@ BUILTINS = [
             field("low", "新低", ["lt", ["close"], ["shift", ["min", ["close"], "$n"], 1]]),
             field("enter", "首次创新高", ["enter", ["read", "high"]]),
         ],
-        dict(n=days()),
+        dict(n=days(high=512)),
     ),
 ]
+
+BUILTIN_VERSIONS = {(d["id"], 1): d for d in BUILTINS}
 
 
 def legacy_expr(x):
@@ -172,7 +174,7 @@ def legacy_expr(x):
 
 
 def catalog(conn):
-    bank = {(d["id"], 1): d for d in BUILTINS}
+    bank = BUILTIN_VERSIONS.copy()
     rows = indicators.load(conn)
     faults = {key for key, row in rows.items() if row["status"] == "fault"}
     paused = faults | indicators.affected(rows, faults) if faults else set()

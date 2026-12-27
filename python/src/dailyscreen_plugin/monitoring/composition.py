@@ -147,7 +147,12 @@ class Program:
             raise invalid("请核对定义类型")
         if d["kind"] == "metric" and any(d.get(k) for k in ("groups", "public", "labels", "signal")):
             raise invalid("独立指标不能依赖规则或触发条件")
-        self.archive = archive or {}
+        if archive is None:
+            # 日常三榜和独立重组没有数据库目录，仍解析同一份内置指标版本。
+            from .metric_catalog import BUILTIN_VERSIONS
+
+            archive = BUILTIN_VERSIONS
+        self.archive = archive
         self.children = {}
         self.ancestors = (*ancestors, d["id"])
         if len(self.ancestors) > 16:

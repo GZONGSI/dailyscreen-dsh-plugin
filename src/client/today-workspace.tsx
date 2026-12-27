@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { messageOf } from './error.ts'
 import { commit, query, ruleFor, type Hub, type Location, type Plan } from './hub-model.ts'
+import { isReturnReading } from './studio-catalog.ts'
 import { showValue, type Value } from './studio-model.ts'
 import { outputs, states, type Step } from './tracking-model.ts'
 
@@ -102,11 +103,10 @@ function markersFor(hub: Hub, item: Item) {
       const v = reason.readings[m.id]
       if (
         !rule?.display.columns.includes(m.id) ||
-        !Array.isArray(m.expr) ||
-        m.expr[0] !== 'return' ||
         !v?.start ||
         v.end !== hub.date ||
         v.value == null ||
+        !isReturnReading(rule, m.expr, hub.catalog.metrics) ||
         markers.some((mark) => !mark.fixed && mark.date === v.start)
       )
         continue

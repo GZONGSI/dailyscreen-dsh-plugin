@@ -1,11 +1,18 @@
 import * as React from 'react'
 import { HubIcon } from './hub-icons.tsx'
 import { HubSearch } from './hub-list.tsx'
-import type { Hub, Plan, RuleInfo } from './hub-model.ts'
+import type { Hub, Params, Plan, RuleInfo } from './hub-model.ts'
 import type { Metric, Source, Study } from './studio-model.ts'
 import { blank, freshId } from './studio-model.ts'
 import { metricRef } from './studio-expression.tsx'
-import { matchesSearch, questions, sourceLabel, studioIndex } from './studio-catalog.ts'
+import {
+  matchesSearch,
+  metricInputs,
+  planVersions,
+  questions,
+  sourceLabel,
+  studioIndex,
+} from './studio-catalog.ts'
 
 export function LibrarySearch({ hub, children }: { hub: Hub; children: React.ReactNode }) {
   const { route } = hub
@@ -85,6 +92,47 @@ export function EmptyList({ hub }: { hub: Hub }) {
   )
 }
 
+export function MetricInputs({ hub, item, params }: { hub: Hub; item: RuleInfo; params: Params }) {
+  const inputs = React.useMemo(
+    () => metricInputs(item.definition, hub.catalog.metrics, params),
+    [item, hub.catalog, params],
+  )
+  if (!inputs.length) return null
+  return (
+    <>
+      <h3>引用指标</h3>
+      <div className="ih-actions ih-rule-metrics">
+        {inputs.map(({ metric, values }, i) => {
+          const labels = Object.entries(values).map(([key, value]) => {
+            const f = metric.fields[key]
+            return f ? f.label + ' ' + value + f.unit : key + ' ' + value
+          })
+          return (
+            <button
+              key={i}
+              className="ih-input-metric"
+              onClick={() =>
+                hub.go({
+                  section: 'metrics',
+                  detail: metric.id,
+                  version: metric.version,
+                  metricParams: values,
+                  securityId: hub.route.securityId,
+                })
+              }
+            >
+              <span>
+                {metric.name} v{metric.version}
+              </span>
+              {!!labels.length && <small>{labels.join(' · ')}</small>}
+            </button>
+          )
+        })}
+      </div>
+    </>
+  )
+}
+
 export function openStudy(hub: Hub, section: 'metrics' | 'rules', r: RuleInfo) {
   hub.go({ section, detail: r.id, version: r.version, securityId: hub.route.securityId })
 }
@@ -109,7 +157,17 @@ export function startRule(hub: Hub, m: Metric) {
   })
 }
 
-export function PlanLinks({ hub, plans, latest }: { hub: Hub; plans: Plan[]; latest: number }) {
+export function PlanLinks({
+  hub,
+  plans,
+  ruleId,
+  latest,
+}: {
+  hub: Hub
+  plans: Plan[]
+  ruleId: string
+  latest: number
+}) {
   return (
     <div className="ih-plan-links">
       {plans.map((p) => (
@@ -121,8 +179,13 @@ export function PlanLinks({ hub, plans, latest }: { hub: Hub; plans: Plan[]; lat
           <small className="ih-run" data-on={p.enabled}>
             {p.enabled ? '已启用' : '未启用'}
           </small>
-          <small className={p.ruleVersion < latest ? 'ih-older' : ''}>
-            v{p.ruleVersion} · {p.ruleVersion < latest ? '旧版' : '最新版'}
+          <small>
+            {planVersions(p, ruleId).map((v) => (
+              <span key={v} className={v < latest ? 'ih-older' : ''}>
+                {p.ruleId === ruleId && v === p.ruleVersion ? '' : '跟踪 '}v{v} ·{' '}
+                {v < latest ? '旧版' : '最新版'}{' '}
+              </span>
+            ))}
           </small>
         </div>
       ))}
@@ -157,11 +220,11 @@ export function RuleDirectory({ hub, edit, use, template }: Actions) {
   const { metric, refs } = route.filter ?? {}
   const matches = [...rules.values()].filter((r) => {
     const ps = plans.get(r.id) ?? []
-    const ms = links.get(r)!.direct
+    const ms = [...links.get(r)!.all]
     return (
       (!metric || ms.some((m) => m.id === metric)) &&
       referenced(refs, ps.length) &&
-      (refs !== 'old' || ps.some((p) => p.ruleVersion < r.version)) &&
+      (refs !== 'old' || ps.some((p) => planVersions(p, r.id).some((v) => v < r.version))) &&
       matchesSearch(route.search ?? '', [
         r.name,
         r.formula,
@@ -220,7 +283,7 @@ export function RuleDirectory({ hub, edit, use, template }: Actions) {
         </div>
         {visible.map((r) => {
           const ps = plans.get(r.id) ?? []
-          const old = ps.filter((p) => p.ruleVersion < r.version).length
+          const old = ps.filter((p) => planVersions(p, r.id).some((v) => v < r.version)).length
           const open = expanded.includes(r.id)
           return (
             <article key={r.id}>
@@ -254,7 +317,7 @@ export function RuleDirectory({ hub, edit, use, template }: Actions) {
                 )}
                 <button onClick={() => use(r)}>使用规则</button>
               </div>
-              {open && !!ps.length && <PlanLinks hub={hub} plans={ps} latest={r.version} />}
+              {open && !!ps.length && <PlanLinks hub={hub} plans={ps} ruleId={r.id} latest={r.version} />}
             </article>
           )
         })}
@@ -276,7 +339,8 @@ function MetricPane({
   derive: Actions['derive']
 }) {
   const rules = index.uses.get(m.id) ?? []
-  const related = index.related.get(m.id) ?? []
+  const components = index.components.get(m.id) ?? []
+  const derived = index.derived.get(m.id) ?? []
   const topic = questions.find((q) => m.definition.keywords?.includes(q))
   return (
     <div className="ih-stack ih-metric-pane">
@@ -316,32 +380,46 @@ function MetricPane({
         </div>
       </section>
       <section className="ih-card">
-        <h3>直接引用规则 · {rules.length}</h3>
-        {!rules.length && <p>暂无最新版规则直接引用该指标。</p>}
-        {rules.map((r) => (
-          <div className="ih-reading" key={r.id}>
-            <button className="ih-inline-link" onClick={() => openStudy(hub, 'rules', r)}>
-              {r.name} v{r.version}
-              <HubIcon name="next" size={14} />
-            </button>
-            <small>
-              引用{' '}
-              {index.links
-                .get(r)!
-                .direct.filter((y) => y.id === m.id)
-                .map((y) => 'v' + y.version)
-                .join('、')}{' '}
-              · {index.plans.get(r.id)?.length ?? 0} 个方案
-            </small>
-          </div>
-        ))}
-        {!!related.length && (
+        <h3>引用规则 · {rules.length}</h3>
+        {!rules.length && <p>最新规则和方案绑定的规则均未引用该指标。</p>}
+        {rules.map((r) => {
+          const { direct, all } = index.links.get(r)!
+          const versions = [...all]
+            .filter((y) => y.id === m.id)
+            .map((y) => (direct.has(y) ? '直接引用' : '组合引用') + ' v' + y.version)
+          const count =
+            index.plans.get(r.id)?.filter((p) => planVersions(p, r.id).includes(r.version)).length ?? 0
+          return (
+            <div className="ih-reading" key={r.id + ':' + r.version}>
+              <button className="ih-inline-link" onClick={() => openStudy(hub, 'rules', r)}>
+                {r.name} v{r.version}
+                <HubIcon name="next" size={14} />
+              </button>
+              <small>
+                {versions.join('、')} · {count} 个方案
+              </small>
+            </div>
+          )
+        })}
+        {!!components.length && (
           <>
-            <h3>使用同类读数的规则</h3>
+            <h3>引用此指标的组合指标</h3>
             <div className="ih-actions">
-              {related.map((r) => (
-                <button key={r.id} onClick={() => openStudy(hub, 'rules', r)}>
-                  {r.name} v{r.version}
+              {components.map((c) => (
+                <button key={c.id} onClick={() => openStudy(hub, 'metrics', c)}>
+                  {c.name} v{c.version}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        {!!derived.length && (
+          <>
+            <h3>由此派生 · 独立维护</h3>
+            <div className="ih-actions">
+              {derived.map((c) => (
+                <button key={c.id} onClick={() => openStudy(hub, 'metrics', c)}>
+                  {c.name} · 源自 v{c.definition.origin!.version}
                 </button>
               ))}
             </div>
@@ -375,7 +453,7 @@ export function MetricDirectory({ hub, edit, derive }: Actions) {
     <div className="ih-library">
       <LibrarySearch hub={hub}>
         <LibraryFilter hub={hub} name="source" label="来源" items={origins} />
-        <LibraryFilter hub={hub} name="refs" label="直接引用" items={usage} />
+        <LibraryFilter hub={hub} name="refs" label="规则引用" items={usage} />
         <button className="ih-primary" onClick={() => edit({ definition: blank('metric'), version: 0 })}>
           <HubIcon name="plus" />
           创造指标

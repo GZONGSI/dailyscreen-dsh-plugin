@@ -1,7 +1,7 @@
 """内置只读定义。和空白创建使用同一组读数、条件、公开项、分类与显示字段。"""
 
 from . import builtin, parameters as p
-from .studio_templates import param, field, group, rule
+from .studio_templates import param, field, group, rule, metric_ref
 
 
 def fields(key):
@@ -30,10 +30,10 @@ STEADY = rule(
     "稳步上升",
     fields("steadyRise"),
     [
-        field("slopePct", "日斜率", ["slope", "$days"]),
-        field("residualPct", "残差波动率", ["residual", "$days"]),
-        field("returnPct", "窗口涨幅", ["windowReturn", "$days"]),
-        field("volumeRatio", "前后半窗量比", ["halfVolume", "$days"]),
+        field("slopePct", "日斜率", metric_ref("trendModel", "slopePct", n="$days")),
+        field("residualPct", "残差波动率", metric_ref("trendModel", "residualPct", n="$days")),
+        field("returnPct", "窗口涨幅", metric_ref("trendModel", "returnPct", n="$days")),
+        field("volumeRatio", "前后半窗量比", metric_ref("trendModel", "ratio", n="$days")),
         field("streak", "连续符合", ["knownStreak", ["matched"]]),
     ],
     [
@@ -64,8 +64,8 @@ def volume_move():
         multiple = key + "multiple"
         readings.extend(
             [
-                field(change, title + "涨跌幅", ["return", n, 0]),
-                field(multiple, title + "量比", ["div", ["volume", n, 0], ["volume", "$baseDays", n]]),
+                field(change, title + "涨跌幅", metric_ref("priceChange", "change", n=n, offset=0)),
+                field(multiple, title + "量比", metric_ref("windowVolume", "ratio", n=n, m="$baseDays")),
                 field(
                     key + "Direction",
                     title + "方向",
@@ -109,11 +109,11 @@ def volume_move():
                 "区间位置",
                 [
                     "if",
-                    ["gt", ["close"], ["shift", ["max", ["close"], "$extremeDays"], 1]],
+                    metric_ref("priceBreak", "high", n="$extremeDays"),
                     ["text", "新高"],
                     [
                         "if",
-                        ["lt", ["close"], ["shift", ["min", ["close"], "$extremeDays"], 1]],
+                        metric_ref("priceBreak", "low", n="$extremeDays"),
                         ["text", "新低"],
                         ["text", "区间内"],
                     ],
@@ -159,7 +159,7 @@ def volume_move():
 
 def drawdown():
     readings = [
-        field(key, title, ["cycle", key, "$peakDays", "$maxDays"])
+        field(key, title, metric_ref("priceCycle", key, h="$peakDays", limit="$maxDays"))
         for key, title in (
             ("peak", "本轮前高"),
             ("peakDate", "前高日"),

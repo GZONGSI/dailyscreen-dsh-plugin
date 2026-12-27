@@ -369,9 +369,11 @@ def profile(core, data):
         if not d or d["kind"] != "metric":
             raise invalid("请选择有效指标版本")
         program = Program(d, data.get("params"), archive)
+        # 内置规则由计算图提供，不写入用户的版本表。
+        definitions = archive | {(k, 1): item for k, item in rule_graphs.BUILTIN.items()}
         references = [
             dict(id=k, name=item["name"], version=v)
-            for (k, v), item in archive.items()
+            for (k, v), item in definitions.items()
             if (key, version) in Program(item, archive=archive).dependencies
         ]
         target = data.get("targetDate") or p.latest(conn, now)

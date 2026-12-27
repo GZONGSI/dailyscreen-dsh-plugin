@@ -18,7 +18,7 @@ import { forDerivation, forTemplate, PlanInspection, StudioEditor } from './stud
 import { blank, type Source } from './studio-model.ts'
 import { PlanEvents } from './today-workspace.tsx'
 import { PlanStages } from './tracking-stages.tsx'
-import { stageLabel, triggerLabel } from './tracking-model.ts'
+import { sourceRule, stageLabel, triggerLabel } from './tracking-model.ts'
 import { messageOf } from './error.ts'
 import {
   commit,
@@ -468,6 +468,27 @@ export function PlanLibrary({ hub }: { hub: Hub }) {
                       {i + 1} · {s.name}
                     </b>
                     <p>{stageLabel(catalog, current, s)}</p>
+                    {s.ruleId && sourceRule(catalog, s) && (
+                      <button
+                        className="ih-inline-link"
+                        onClick={() =>
+                          hub.go({
+                            section: 'rules',
+                            detail: s.ruleId,
+                            version: s.ruleVersion,
+                            securityId: route.securityId,
+                            basis: {
+                              name: current.name + ' · ' + s.name,
+                              params: s.params ?? current.params,
+                              scope: current.scope,
+                            },
+                          })
+                        }
+                      >
+                        查看阶段规则
+                        <HubIcon name="next" size={14} />
+                      </button>
+                    )}
                   </div>
                 ))}
                 <button onClick={() => hub.go({ section: 'tracking', planId: current.id, detail: 'plan' })}>

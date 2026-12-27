@@ -19,6 +19,36 @@ class StudioBase(HubBase):
 
 
 class StudioTests(StudioBase):
+    def test_builtin_rules_resolve_pinned_metric_outputs_and_parameter_bindings(self):
+        from dailyscreen_plugin.monitoring import assembly, builtin, metric_catalog, rule_graphs
+        from dailyscreen_plugin.monitoring.composition import Program
+
+        programs = assembly.compile_rules(builtin.DEFAULTS)
+        expected = {
+            "volumeMove": {"priceChange", "windowVolume", "priceBreak"},
+            "steadyRise": {"trendModel"},
+            "drawdownRepair": {"priceCycle"},
+        }
+        for rule_id, metrics in expected.items():
+            program = programs[rule_id]
+            self.assertEqual(set(program.dependencies), {(key, 1) for key in metrics})
+            for key in metrics:
+                profile = self.read("metric", id=key, version=1)
+                self.assertIn((rule_id, 1), {(r["id"], r["version"]) for r in profile["references"]})
+        # 真实编译必须使用引用版本。替换隔离目录中的输出后，绑定的读数同步改变。
+        archive = deepcopy(metric_catalog.BUILTIN_VERSIONS)
+        definition = rule_graphs.BUILTIN["steadyRise"]
+        archive["trendModel", 1]["readings"][0]["expr"] = ["return", "$n", 0]
+        bound = Program(definition, {"days": 30}, archive)
+        self.assertEqual(bound.readings["slopePct"].bars, 31)
+        self.assertEqual(bound.readings["residualPct"].bars, 30)
+        self.assertEqual(Program(definition, {"days": 300}).readings["slopePct"].bars, 300)
+        del archive["trendModel", 1]
+        with self.assertRaisesRegex(DomainError, "trendModel v1"):
+            Program(definition, archive=archive)
+        pullback = Program(self.template("缩量回踩", "linked"))
+        self.assertEqual(set(pullback.dependencies), {("windowVolume", 1), ("priceChange", 1)})
+
     def test_public_state_can_require_more_history_than_the_displayed_readings(self):
         from dailyscreen_plugin.monitoring import parameters as p
 

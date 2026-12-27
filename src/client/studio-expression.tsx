@@ -196,7 +196,11 @@ export function describeExpr(expr: Expr, d: Study, catalog: Catalog): string {
       '（' +
       show(args[0]!) +
       '，' +
-      (args[1] === 0 ? '含当日' : '向前偏移 ' + show(args[1]!)) +
+      (unbind(d, args[1] as Scalar) === 0
+        ? '含当日'
+        : typeof args[1] === 'number'
+          ? '向前偏移 ' + args[1] + ' 交易日'
+          : show(args[1]!)) +
       '）'
     )
   return (operations[op] ?? op) + (args.length ? '（' + args.map(show).join('，') + '）' : '')
@@ -325,7 +329,7 @@ export function Expression({ expr, d, catalog, change, title = '运算' }: Edito
                 <BoundNumber
                   key={k}
                   d={d}
-                  title={f.label + ' ' + f.unit}
+                  title={f.label + '（' + f.unit + '）'}
                   value={binding[k] ?? metric.params[k]!}
                   change={(v) => part(3, { ...binding, [k]: v })}
                 />

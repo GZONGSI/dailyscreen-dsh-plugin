@@ -522,8 +522,16 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       ['color','backgroundColor','borderColor','fontWeight'].every(k=>getComputedStyle(a[0])[k]===getComputedStyle(a[1])[k])`,
     '返回来源方案和查看全部规则同等可见')
   await capture('联动规则-' + surface)
+  await check(`const links=[...page.querySelectorAll('.ih-rule-metrics button')]
+    return links.length===5 && links.some(b=>b.innerText.includes('收盘突破 v1')) &&
+      [1,2].every(n=>links.some(b=>b.innerText.includes('两段均量与量比 v1')&&b.innerText.includes('近期窗口 '+n+'交易日')))`,
+    '量价异动按单日、两日和突破窗口分别绑定指标')
   await follow('.ih-rule-metrics button', '从规则查阅指标')
-  await check('return !!find(".ih-metric-view")', '进入联动指标档案')
+  await check(`return find('.ih-metric-view [aria-label="观察周期"]')?.value==='1' &&
+    find('.ih-metric-view .ih-evidence small')?.innerText.includes('观察周期 1交易日') &&
+    buttons.some(b=>b.closest('.ih-metric-view')&&b.textContent.includes('量价异动 v1'))`,
+    '联动档案使用单日窗口且反查到内置规则')
+  await capture('指标引用-' + surface)
   await follow('.ih-library-links button:first-child', '回到原规则')
   await check('return !!find(".ih-rule-desk")', '恢复原规则')
   await follow('.ih-library-links button:first-child', '回到原方案')
@@ -554,6 +562,9 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
   await fits()
   await capture('指标库-' + surface)
   if (surface === 'main') {
+    await check(`const pane=find('.ih-metric-pane')
+      return pane?.innerText.includes('稳步上升 v1') && pane.innerText.includes('直接引用 v1')`,
+      '趋势拟合按固定版本反查稳步上升')
     await check('const el=find(".ih-metric-directory");el.scrollTop=30;return el.scrollTop>=29', '滚动指标库')
     await click('研究方案库')
     await has('新建研究方案')
@@ -589,6 +600,8 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     )
     await fill('[aria-label="观察周期"]', '30')
     await has('最少 30 根', '档案试调只影响当前分布和个股')
+    await check(`return find('.ih-metric-view .ih-evidence small')?.innerText.includes('观察周期 30交易日') &&
+      text.includes('默认 观察周期 20交易日')`, '公式跟随试调窗口，保留原默认值')
     await fits()
     await click('恢复默认')
     await has('最少 20 根')

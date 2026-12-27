@@ -6,6 +6,7 @@ import { useResultPage } from './hub-page.ts'
 import { messageOf } from './error.ts'
 import { query, type Hub, type Params } from './hub-model.ts'
 import { Differences, ParameterFields } from './hub-fields.tsx'
+import { MetricInputs } from './studio-library.tsx'
 import { describeExpr } from './studio-expression.tsx'
 import { showValue, type Metric, type StudyRow, type Trial, type Study, type Value } from './studio-model.ts'
 
@@ -176,8 +177,12 @@ export function TrialView({
 }) {
   const rule = d.kind === 'rule'
   const saved = hub.route.edit ? undefined : hub.route.filter
-  const [filter, setFilter] = React.useState(() =>
-    saved?.mode ?? (rule && t.matched && (!sid || t.items.some((r) => r.securityId === sid && r.matched)) ? 'matched' : 'all'),
+  const [filter, setFilter] = React.useState(
+    () =>
+      saved?.mode ??
+      (rule && t.matched && (!sid || t.items.some((r) => r.securityId === sid && r.matched))
+        ? 'matched'
+        : 'all'),
   )
   const [search, setSearch] = React.useState(saved?.search ?? '')
   const needle = search.trim().toLowerCase()
@@ -314,9 +319,7 @@ export function TrialView({
             <div className="ih-no-results">
               <p>此范围没有匹配的证券。</p>
               {(filter !== 'all' || search) && (
-                <button onClick={() => changeMode('all', '')}>
-                  查看全部
-                </button>
+                <button onClick={() => changeMode('all', '')}>查看全部</button>
               )}
             </div>
           )}
@@ -468,7 +471,16 @@ export function MetricDetail({
     : profile?.stock?.securityId === id
       ? profile?.stock
       : profile?.items?.find((r) => r.securityId === id)
-  const d = m.definition
+  // 公式和个股依据共用本次窗口，原定义仍用于恢复默认。
+  const d = React.useMemo(() => {
+    if (params === m.params) return m.definition
+    const fields = { ...m.definition.params }
+    for (const [key, value] of Object.entries(params)) {
+      const field = fields[key]
+      if (field) fields[key] = { ...field, default: value }
+    }
+    return { ...m.definition, params: fields }
+  }, [m, params])
   return (
     <div className="ih-split ih-metric-view" data-focused={focusStock.current}>
       <section className="ih-card" tabIndex={-1} aria-label="定义与参数">
@@ -509,6 +521,7 @@ export function MetricDetail({
           <button onClick={() => setParams(m.params)}>恢复默认</button>
           <button onClick={() => derive(params)}>以当前值派生</button>
         </div>
+        <MetricInputs hub={hub} item={m} params={params} />
         {profile && (
           <>
             <h3>版本引用 · {profile.references.length}</h3>
