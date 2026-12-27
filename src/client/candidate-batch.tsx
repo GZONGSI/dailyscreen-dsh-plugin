@@ -95,7 +95,7 @@ export function CandidateBatchDialog(props: CandidateBatchDialogProps): React.Re
       style={{
         position: 'fixed',
         inset: 0,
-        background: 'rgba(0,0,0,0.35)',
+        background: 'var(--ds-scrim)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',

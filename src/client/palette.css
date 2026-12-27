@@ -1,0 +1,53 @@
+/* 主区、会话右栏和宿主中的独立研究菜单共用，明暗跟随各自的宿主。 */
+.dailyscreen-workbench, .ds-mode-trigger, .ds-mode-popup {
+  --ds-base: light-dark(#f2f5fa, #11161f);
+  --ds-surface: light-dark(#ffffff, #1b2230);
+  --ds-field: light-dark(#f5f7fb, #151c28);
+  --ds-hover: light-dark(#edf2f9, #273246);
+  --ds-selected: light-dark(#e4eeff, #233955);
+  --ds-border: light-dark(#dce3ee, #344156);
+  --ds-control-border: light-dark(#7c8da7, #647792);
+  --ds-ink: light-dark(#18263c, #edf2fa);
+  --ds-muted: light-dark(#506079, #b4c2d7);
+  --ds-placeholder: light-dark(#576982, #a3b3cd);
+
+  /* 文字和图形独立取色。按钮在两端都要保证渐变最浅、最深处的可读性。 */
+  --ds-accent: light-dark(#194fc1, #8fbdff);
+  --ds-on-accent: light-dark(#ffffff, #0d1a30);
+  --ds-blue: light-dark(#2864db, #82b4ff);
+  --ds-blue-edge: light-dark(#1e50c4, #699ef2);
+  --ds-primary: linear-gradient(175deg, var(--ds-blue), var(--ds-blue-edge)) var(--ds-blue);
+  --ds-primary-hover: light-dark(#1d4dbd, #93beff);
+  --ds-primary-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), 0 2px 4px light-dark(rgb(32 79 171 / 14%), rgb(0 0 0 / 18%));
+  --ds-selection: linear-gradient(100deg, var(--ds-selected), color-mix(in srgb, var(--ds-selected) 54%, var(--ds-surface))) var(--ds-selected);
+  --ds-shadow: 0 2px 5px light-dark(rgb(25 48 85 / 4%), rgb(0 0 0 / 12%));
+  --ds-floating: 0 3px 6px light-dark(rgb(20 41 75 / 6%), rgb(0 0 0 / 18%)), 0 12px 30px light-dark(rgb(20 41 75 / 13%), rgb(0 0 0 / 32%));
+  --ds-scrim: light-dark(rgb(14 30 56 / 32%), rgb(4 8 15 / 60%));
+
+  /* 金色标示关注与参照。告警用暖橙，避免和涨跌混淆。 */
+  --ds-star: light-dark(#81500a, #ffce78);
+  --ds-gold: light-dark(#af700b, #f3be60);
+  --ds-gold-bg: light-dark(#fff3d7, #42331f);
+  --ds-gold-edge: light-dark(#ebcd8e, #866439);
+  --ds-highlight: linear-gradient(120deg, var(--ds-gold-bg), color-mix(in srgb, var(--ds-gold-bg) 50%, var(--ds-surface))) var(--ds-gold-bg);
+  --ds-warn: light-dark(#994207, #ffb47a);
+  --ds-warn-value: var(--ds-warn);
+  --ds-error: light-dark(#ad1733, #ff96a4);
+  --ds-success: light-dark(#00654c, #6bdcb3);
+  --ds-rise: light-dark(#bc263f, #ff8594);
+  --ds-fall: light-dark(#00705a, #58d9b0);
+
+  --ds-subject: light-dark(#066178, #73dbed);
+  --ds-rule: light-dark(#653ab8, #c6aaff);
+  --ds-subject-value: var(--ds-subject);
+  --ds-rule-value: var(--ds-rule);
+  --ds-subject-bar: light-dark(#0b829a, #54c6de);
+  --ds-rule-line: light-dark(#8054d3, #b794ff);
+  --ds-subject-bg: color-mix(in srgb, var(--ds-subject-bar) 10%, var(--ds-surface));
+  --ds-rule-bg: color-mix(in srgb, var(--ds-rule-line) 11%, var(--ds-surface));
+}
+
+:is(.dailyscreen-workbench, .ds-mode-popup) :is(input, textarea)::placeholder {
+  color: var(--ds-placeholder);
+  opacity: 1;
+}

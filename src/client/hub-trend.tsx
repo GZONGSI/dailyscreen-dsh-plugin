@@ -62,11 +62,30 @@ export function plot(bars: Bar[], width: number, height: number, left = 2, top =
   return { x, y, low, high, line: line + dots, area }
 }
 
+// 与报价涨跌幅同用相邻交易日的前复权收盘。平盘或缺任一天时保持中性。
+function dailyChange(bars: Bar[], index: number) {
+  const close = bars[index]?.[1]
+  const prev = bars[index - 1]?.[1]
+  return close != null && prev ? round((close / prev - 1) * 100) : null
+}
+
+function movement(change: number | null) {
+  return !change ? undefined : change > 0 ? 'rise' : 'fall'
+}
+
 export function Sparkline({ trend }: { trend?: Trend }) {
   const shape = trend && plot(trend.bars, 88, 26, 2, 3)
   const last = trend?.bars.at(-1)?.[1]
+  const change = trend ? dailyChange(trend.bars, trend.bars.length - 1) : null
   return (
-    <svg aria-hidden="true" className="ih-spark" viewBox="0 0 94 32">
+    <svg
+      role="img"
+      aria-hidden={change == null}
+      aria-label={change == null ? undefined : '当日涨跌幅 ' + (change > 0 ? '+' : '') + change.toFixed(2) + '%'}
+      className="ih-spark"
+      data-move={movement(change)}
+      viewBox="0 0 94 32"
+    >
       {shape && trend && (
         <>
           <path fill="currentColor" opacity=".09" d={shape.area} />
@@ -133,8 +152,7 @@ export function StockTrend({
     end = n - 1
   const active = cursor != null && cursor < n ? cursor : end
   const [today, close, volume] = bars[active] ?? [date, null, null]
-  const prev = bars[active - 1]?.[1]
-  const change = close != null && prev ? round((close / prev - 1) * 100) : null
+  const change = dailyChange(bars, active)
   const maxVolume = Math.max(1, ...bars.map((b) => b[2] ?? 0))
   const ticks = Math.min(n, Math.max(2, Math.floor((right - left) / 80) + 1))
   const labels = Array.from({ length: ticks }, (_, i) =>
@@ -254,12 +272,13 @@ export function StockTrend({
               return (
                 <rect
                   key={d}
+                  data-move={movement(dailyChange(bars, i))}
                   x={shape.x(i) - w / 2}
                   y={bottom - vh}
                   width={w}
                   height={vh}
                   fill="currentColor"
-                  opacity={i === active ? 1 : 0.25}
+                  opacity={i === active ? 1 : 0.44}
                   rx={1.4}
                 />
               )

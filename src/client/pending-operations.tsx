@@ -192,7 +192,7 @@ export function PendingOperationsBanner(): React.ReactElement | null {
       </div>
       {open ? (
         <section style={styles.panel} aria-label="待核对操作">
-          {error === null ? null : <p role="alert" style={{ color: 'var(--ds-danger, #b00020)', margin: '4px 0' }}>{error}</p>}
+          {error === null ? null : <p role="alert" style={{ color: 'var(--ds-error)', margin: '4px 0' }}>{error}</p>}
           {notice === null ? null : <p role="status" style={{ margin: '4px 0' }}>{notice}</p>}
           {page.pager}
           {page.items.map((record) => (

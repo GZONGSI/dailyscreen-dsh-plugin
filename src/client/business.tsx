@@ -6,6 +6,7 @@ import { useListPage } from './pagination.tsx'
 import * as React from 'react'
 import { useTooltips } from './tooltips.ts'
 import tooltipsCss from './tooltips.css'
+import paletteCss from './palette.css'
 import businessCss from './business.css'
 import { businessHistory, type OperationRecord, businessState, type BusinessMode, type BusinessState } from './api.ts'
 
@@ -28,7 +29,7 @@ const actions: Record<string, string> = {
 const statuses: Record<string, string> = {
   submitted: '已提交行情请求，请核对实际覆盖', pending: '待本人确认', running: '正在执行', done: '已处理', stopped: '已停止', denied: '已拒绝', failed: '需要重新核对',
 }
-const button: React.CSSProperties = { color: 'inherit', border: '1px solid GrayText', borderRadius: 8, padding: '4px 8px', background: 'transparent', cursor: 'pointer' }
+const button: React.CSSProperties = { color: 'inherit', border: '1px solid var(--ds-control-border)', borderRadius: 8, padding: '4px 8px', background: 'transparent', cursor: 'pointer' }
 
 const states: Record<string, string> = { pending: '待归类', observed: '观察中', dismissed: '暂不关注', later: '稍后处理', cleared: '已清理' }
 
@@ -204,7 +205,7 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
   const mode = state ? labels[state.mode] : '核对模式'
   const status = pending ? '待确认' : active ? plan?.done + '/' + plan?.total : mode
   return <>
-    <style>{businessCss + paginationCss + tooltipsCss}</style>
+    <style>{paletteCss + businessCss + paginationCss + tooltipsCss}</style>
     <button ref={trigger} type="button" style={typography} className="ds-mode-trigger" aria-label="DailyScreen 研究范围"
       aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId}
       aria-description={'DailyScreen · ' + mode + (active ? ' · ' + status : '')}
@@ -313,14 +314,14 @@ export function OperationHistory({ sessionId, changed, revision }: { sessionId?:
       <small>保留期限见 AI 协作设置。撤销会保留后续人工修改。删除和规则变更不可撤销。</small>
       <div style={{ display: 'flex', gap: 8 }}>
         <input aria-label="搜索操作记录" placeholder="搜索指令、证券或编号" value={query}
-          onChange={e => setQuery(e.target.value)} style={{ flex: 1, minWidth: 0, padding: 8, border: '1px solid GrayText', borderRadius: 8 }} />
+          onChange={e => setQuery(e.target.value)} style={{ flex: 1, minWidth: 0, padding: 8, border: '1px solid var(--ds-control-border)', borderRadius: 8 }} />
         <button type="button" style={button} disabled={busy} onClick={() => { setError(''); refresh() }}>刷新</button>
       </div>
       {error && <div role="alert">{error}</div>}
       {!error && !matches.length && (search ? '没有匹配的记录' : '暂无操作记录')}
       {history.pager}
       {history.items.map(r =>
-        <section key={r.id} style={{ borderTop: '1px solid GrayText', paddingTop: 8 }}>
+        <section key={r.id} style={{ borderTop: '1px solid var(--ds-border)', paddingTop: 8 }}>
           <small>{new Date(r.createdAt).toLocaleString()} · {statuses[r.status]}</small>
           <div><strong>{r.undo ? '撤销 · ' : ''}{r.source}</strong></div>
           <div>{r.undo ? '恢复' : '成功'} {r.done} · 失败 {r.failed} · 无变化 {r.unchanged} · 未执行 {r.remaining}</div>

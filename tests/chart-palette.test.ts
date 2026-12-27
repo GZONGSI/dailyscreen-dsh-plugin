@@ -41,7 +41,7 @@ interface DomFixture {
   restore(): void
 }
 
-/** 最小 DOM：父元素承载背景/文字/边框，图表元素作为 resolveThemeColor 的探针挂载点。 */
+/** 最小 DOM：父元素承载背景/文字/边框，图表元素作为 resolveThemeColors 的探针挂载点。 */
 function installDom(initialTheme: Theme): DomFixture {
   const fixture: DomFixture = {
     theme: initialTheme,
@@ -132,6 +132,7 @@ test('配色从主题计算样式解析，亮暗切换后读到新值', () => {
       border: 'rgb(226, 232, 240)',
       rise: 'rgb(191, 32, 32)',
       fall: 'rgb(4, 120, 87)',
+      blue: '#2864db', gold: '#af700b', 'rule-line': '#8054d3', 'subject-bar': '#0b829a',
     })
     fixture.theme = 'dark'
     const dark = chartColors(fixture.parent)
@@ -158,6 +159,7 @@ test('缓存：首次读取解析一次，重复读取复用同一份，refresh 
     const cache = createChartPaletteCache()
     const first = cache.get(fixture.parent)
     assert.equal(fixture.parentReads, 1)
+    assert.equal(fixture.rootReads, 1, '同批变量只读取一次根样式')
     assert.equal(cache.get(fixture.parent), first, '重复读取复用同一对象，不重新解析')
     assert.equal(fixture.parentReads, 1)
 
@@ -191,7 +193,7 @@ test('缓存按实例隔离：两个图表各读自己的父元素，互不覆�
     // 另一个工作区（窄栏）使用自己的元素，不拿主区缓存。
     const sidePalette = side.get(otherParent)
     assert.equal(fixture.parentReads, 1, '主区解析一次')
-    assert.equal(fixture.otherReads, 3, '窄栏自己解析一次（父级样式 1 次、两个涨跌变量 2 次）')
+    assert.equal(fixture.otherReads, 2, '窄栏自己解析一次（父级样式和根样式各 1 次）')
     assert.notEqual(mainPalette, sidePalette)
     assert.equal(main.get(fixture.parent), mainPalette, '实例自己的缓存保持稳定')
     assert.equal(side.get(otherParent), sidePalette)

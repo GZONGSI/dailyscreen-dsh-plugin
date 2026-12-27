@@ -163,7 +163,7 @@
       border-radius: 12px;
       background: var(--ds-surface);
       color: var(--ds-ink);
-      box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
+      box-shadow: var(--ds-floating);
       font: inherit;
     }
     & .db-extras option {
@@ -223,11 +223,11 @@
   & .db-actions > .db-evaluate {
     color: var(--ds-on-accent);
     border-color: var(--ds-accent);
-    background: var(--ds-accent);
+    background: var(--ds-primary);
     font-weight: 600;
   }
   & .db-actions > .db-evaluate:hover:enabled {
-    background: color-mix(in srgb, var(--ds-accent) 86%, var(--ds-ink));
+    background: var(--ds-primary-hover);
   }
   & .db-actions > .db-evaluate:disabled {
     opacity: .55;
@@ -687,7 +687,7 @@
     padding: 16px;
   }
   & dialog::backdrop {
-    background: rgb(15 23 42 / 35%);
+    background: var(--ds-scrim);
   }
   & .db-sample {
     display: block;

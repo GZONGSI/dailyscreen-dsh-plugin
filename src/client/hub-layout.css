@@ -5,10 +5,6 @@
   min-height: 0;
 }
 .dailyscreen-workbench .ds-monitor-page {
-  --ds-border: light-dark(
-    var(--dsw-alias-border-l2, rgb(0 0 0 / 10%)),
-    color-mix(in srgb, var(--ds-ink) 14%, transparent)
-  );
   --ih-pad: clamp(10px, 1.25cqi, 20px);
   --ih-gap: 12px;
   --ih-tint: color-mix(in srgb, var(--ds-surface) 58%, var(--ds-hover));

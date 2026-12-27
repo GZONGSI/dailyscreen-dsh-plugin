@@ -186,6 +186,15 @@
       color: var(--ds-accent);
       cursor: pointer;
     }
+    & .db-bar .db-slices[data-near], & .db-near button {
+      color: var(--ds-star);
+      border-color: var(--ds-gold-edge);
+      background: var(--ds-highlight);
+    }
+    & .db-near button:enabled:hover {
+      background: var(--ds-gold-bg);
+      border-color: var(--ds-gold);
+    }
     & .db-bar .db-slices option {
       background: var(--ds-surface);
       color: var(--ds-ink);
@@ -370,7 +379,6 @@
       align-items: center;
       gap: 4px;
       min-height: 32px;
-      color: var(--ds-accent);
     }
     & > .db-wall {
       padding-top: 8px;

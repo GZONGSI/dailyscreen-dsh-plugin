@@ -176,8 +176,8 @@
     width: 42px;
     height: 42px;
     border-radius: 12px;
-    color: var(--ds-accent);
-    background: var(--ds-selected);
+    color: var(--ds-rule);
+    background: var(--ds-rule-bg);
   }
   & .ih-entry[data-muted='true'] .ih-entry-icon {
     color: var(--ds-muted);

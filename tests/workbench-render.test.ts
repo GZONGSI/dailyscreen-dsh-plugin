@@ -250,7 +250,8 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
     ...reactStub,
     useLayoutEffect: (effect: () => void) => effect(),
   }, ["export { Workbench } from './src/client/workbench.tsx'"])
-  const css = [readFileSync(path.join(repoRoot, 'src/client/workbench.css'), 'utf8'),
+  const css = [readFileSync(path.join(repoRoot, 'src/client/palette.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/workbench.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/monitoring.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/daily.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/hub.css'), 'utf8'),

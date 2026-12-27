@@ -1,6 +1,5 @@
 .ds-settings {
-  --ds-field: light-dark(#f5f6f7, #303033);
-  --ds-line: light-dark(rgb(0 0 0 / 14%), rgb(255 255 255 / 16%));
+  --ds-line: var(--ds-border);
   box-sizing: border-box;
   margin: auto;
   width: min(824px, 100vw - 32px);
@@ -11,7 +10,7 @@
   color-scheme: inherit;
   border: 1px solid var(--ds-line);
   border-radius: 12px;
-  box-shadow: 0 4px 20px rgb(0 0 0 / 12%);
+  box-shadow: var(--ds-floating);
   font: inherit;
   font-size: var(--ds-size-body);
   font-weight: 400;
@@ -19,7 +18,7 @@
   overflow: hidden;
 }
 .ds-settings[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-.ds-settings::backdrop { background: rgb(0 0 0 / 24%); }
+.ds-settings::backdrop { background: var(--ds-scrim); }
 .ds-settings :where(button, select, input) {
   box-sizing: border-box;
   color: inherit;
@@ -74,7 +73,7 @@
   font-size: inherit;
   text-align: start;
 }
-.ds-settings nav [aria-current] { background-color: var(--ds-hover); }
+.ds-settings nav [aria-current] { background: var(--ds-selection); color: var(--ds-accent); }
 .ds-settings nav button > span { margin-inline-start: auto; }
 .ds-settings nav .ds-settings-badge { position: static; margin-inline-start: 0; }
 .ds-settings-layout > section {
@@ -176,7 +175,7 @@
     border-radius: 12px;
     background: var(--ds-surface);
     color: var(--ds-ink);
-    box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
+    box-shadow: var(--ds-floating);
     font: inherit;
     scrollbar-width: thin;
   }
@@ -201,7 +200,7 @@
   height: 20px;
   border: 0;
   border-radius: 999px;
-  background: light-dark(#dedfe1, #5b5d61);
+  background: var(--ds-control-border);
   padding: 2px;
 }
 .ds-settings-group > label > input[type=checkbox]::before {
@@ -212,12 +211,12 @@
   background: var(--ds-surface);
   border-radius: 999px;
 }
-.ds-settings-group > label > input[type=checkbox]:checked { background: var(--ds-ink); }
+.ds-settings-group > label > input[type=checkbox]:checked { background: var(--ds-primary); }
 .ds-settings-group > label > input[type=checkbox]:checked::before { transform: translateX(16px); }
 .ds-settings-group > .ds-average-periods { padding-block: 12px; }
 .ds-settings summary { cursor: pointer; border-radius: 8px; }
-.ds-settings button.ds-settings-primary { background: var(--ds-ink); color: var(--ds-surface); }
-.ds-settings button.ds-settings-primary:enabled:hover { background: color-mix(in srgb, var(--ds-ink) 85%, var(--ds-surface)); }
+.ds-settings button.ds-settings-primary { background: var(--ds-primary); color: var(--ds-on-accent); box-shadow: var(--ds-primary-shadow); }
+.ds-settings button.ds-settings-primary:enabled:hover { background: var(--ds-primary-hover); }
 .ds-settings-group > details, .ds-settings details.ds-settings-group { padding-block: 16px; }
 .ds-settings-actions, .ds-settings footer {
   position: relative;

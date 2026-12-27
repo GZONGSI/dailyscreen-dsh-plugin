@@ -63,7 +63,7 @@ export function CandidateRowPanel(props: CandidateRowPanelProps): React.ReactEle
       return <GroupPopup anchor={props.anchor} label="读取证券资料" onClose={props.onClose}>{status}</GroupPopup>
     }
     return (
-      <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'rgba(0,0,0,0.35)', display: 'grid', placeItems: 'center', padding: 16 }}>
+      <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'var(--ds-scrim)', display: 'grid', placeItems: 'center', padding: 16 }}>
         <section role="dialog" aria-modal="true" aria-label="读取证券资料" style={{ ...card, width: 'min(420px, 100%)', color: color.text }}>
           {status}
         </section>

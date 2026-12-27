@@ -372,6 +372,7 @@ export function SlicePicker({
       )}
       <select
         className="db-slices"
+        data-near={slice.startsWith('near:') || undefined}
         value={wide && common ? '' : slice}
         onChange={(e) => choose(e.target.value)}
         aria-label="查看名单"

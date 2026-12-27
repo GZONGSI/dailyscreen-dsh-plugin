@@ -1122,6 +1122,40 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
     const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
     writeFileSync(path.join(directory, label + '-观察均线.png'), Buffer.from(screenshot.result.data, 'base64'))
   }
+  // 均线是 Canvas 像素，图例是 CSS。切换宿主主题后，两者都要更新且不能重置可见区间。
+  const previousScheme = await evaluate('document.documentElement.style.colorScheme')
+  const range = await visibleRange()
+  try {
+    for (const scheme of ['dark', 'light']) {
+      await evaluate(`document.documentElement.style.colorScheme = '${scheme}'`)
+      const expected = scheme === 'dark' ? ['#f3be60', '#b794ff', '#54c6de'] : ['#af700b', '#8054d3', '#0b829a']
+      const painted = await poll(() => evaluate(`(() => {
+        const frame = ${activeWorkbench}?.querySelector('.ds-observation-security [data-ds-market-chart="${securityId}"]')
+        const canvas = frame?.querySelector('tr td:nth-child(2) canvas')
+        if (!canvas?.width || !canvas.height) return false
+        const colors = [...frame.parentElement.querySelectorAll('button.ds-market-average .ds-ma-swatch')]
+          .map(el => getComputedStyle(el).backgroundColor.match(/\\d+/g).map(Number))
+        if (colors.length !== 3 || !colors.every(([r,g,b], i) =>
+          ((r << 16) | (g << 8) | b) === ${JSON.stringify(expected.map(hex => parseInt(hex.slice(1),16)))}[i])) return false
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+        return colors.every(([r,g,b]) => {
+          // 1 像素宽的斜线边缘有抗锯齿，允许少量混色。
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (Math.abs(pixels[i] - r) <= 18 && Math.abs(pixels[i+1] - g) <= 18 && Math.abs(pixels[i+2] - b) <= 18) return true
+          }
+          return false
+        })
+      })()`), 5000)
+      assert(painted && range !== null && await visibleRange() === range,
+        `${label}：${scheme} 下三条均线像素与图例一致，切换主题保留日线范围`)
+      if (directory && scheme === 'dark') {
+        const shot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
+        writeFileSync(path.join(directory, label + '-观察均线-暗色.png'), Buffer.from(shot.result.data, 'base64'))
+      }
+    }
+  } finally {
+    await evaluate(`document.documentElement.style.colorScheme = ${JSON.stringify(previousScheme)}`)
+  }
   await clickButton('监控')
   for (const sampleGroupId of sampleGroupIds) {
     const result = await api('observation/groups')
@@ -1473,14 +1507,21 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
       if (getComputedStyle(panel).fontSize !== '14px' ||
           getComputedStyle(panel).fontVariantNumeric !== 'tabular-nums') return false
       try {
+        const selected = topbar.querySelector('.ds-nav button[aria-current="page"]')
+        if (!selected) return false
+        const active = () => getComputedStyle(selected)
         root.style.colorScheme = 'light'
-        const light = getComputedStyle(panel).backgroundColor === 'rgb(240, 239, 236)'
-          && getComputedStyle(panel).color === 'rgb(15, 17, 21)'
+        const light = getComputedStyle(panel).backgroundColor === 'rgb(242, 245, 250)'
+          && getComputedStyle(panel).color === 'rgb(24, 38, 60)'
           && getComputedStyle(topbar).backgroundColor === 'rgb(255, 255, 255)'
+          && active().backgroundImage.includes('linear-gradient')
+          && active().color === 'rgb(255, 255, 255)'
         root.style.colorScheme = 'dark'
-        return light && getComputedStyle(panel).backgroundColor === 'rgb(21, 21, 23)'
-          && getComputedStyle(panel).color === 'rgb(249, 250, 251)'
-          && getComputedStyle(topbar).backgroundColor === 'rgb(35, 35, 36)'
+        return light && getComputedStyle(panel).backgroundColor === 'rgb(17, 22, 31)'
+          && getComputedStyle(panel).color === 'rgb(237, 242, 250)'
+          && getComputedStyle(topbar).backgroundColor === 'rgb(27, 34, 48)'
+          && active().backgroundImage.includes('linear-gradient')
+          && active().color === 'rgb(13, 26, 48)'
       } finally {
         root.style.colorScheme = previous
       }

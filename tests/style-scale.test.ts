@@ -199,21 +199,50 @@ test('涨跌色只由 --ds-rise / --ds-fall 定义', () => {
   const offenders: string[] = []
   for (const file of [...CSS_FILES, ...SOURCE_FILES]) {
     const text = read(file)
-    const pattern = /#(?:dc2626|059669|b60027)/gi
+    const pattern = /#(?:dc2626|059669|b60027|bc263f|ff8594|00705a|58d9b0)/gi
     for (const match of text.matchAll(pattern)) {
       const line = lineAt(text, match.index ?? 0)
       const content = text.split('\n')[line - 1] ?? ''
-      const isToken = file === 'workbench.css' && /--ds-(?:rise|fall)\s*:/.test(content)
+      const isToken = file === 'palette.css' && /--ds-(?:rise|fall)\s*:/.test(content)
       if (!isToken) offenders.push(`${file}:${line} ${match[0]}`)
     }
   }
-  assert.deepEqual(offenders, [], '红绿只能来自 workbench.css 的 --ds-rise / --ds-fall')
+  assert.deepEqual(offenders, [], '红绿只能来自 palette.css 的 --ds-rise / --ds-fall')
 
-  const css = read('workbench.css')
-  assert.match(css, /--ds-rise:\s*light-dark\(#b60027,\s*#ff9aa9\)/, '--ds-rise 应声明涨色')
-  assert.match(css, /--ds-fall:\s*var\(--ds-success\)/, '--ds-fall 应复用成功色')
+  const css = read('palette.css')
+  assert.match(css, /--ds-rise:\s*light-dark\(#bc263f,\s*#ff8594\)/, '--ds-rise 应声明涨色')
+  assert.match(css, /--ds-fall:\s*light-dark\(#00705a,\s*#58d9b0\)/, '--ds-fall 应声明跌色')
 
   const monitoring = read('monitoring.css')
   assert.match(monitoring, /--ds-up:\s*var\(--ds-rise\)/, '监控页涨色应引用同一 token')
   assert.match(monitoring, /--ds-down:\s*var\(--ds-fall\)/, '监控页跌色应引用同一 token')
+})
+
+test('主区和会话复用的两套颜色覆盖正文、选中行、按钮渐变两端和图表', () => {
+  const palette = read('palette.css')
+  for (const [mode, group] of [['浅色', 2], ['深色', 3]] as const) {
+    const values = new Map<string, number>()
+    for (const match of palette.matchAll(/--ds-([a-z-]+): light-dark\(#([\da-f]{6}), #([\da-f]{6})\)/g)) {
+      const rgb = parseInt(match[group]!, 16)
+      const linear = (shift: number) => {
+        const c = ((rgb >> shift) & 255) / 255
+        return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4
+      }
+      values.set(match[1]!, .2126 * linear(16) + .7152 * linear(8) + .0722 * linear(0))
+    }
+    const check = (foregrounds: string[], backgrounds: string[], min = 4.5) => {
+      for (const fg of foregrounds) for (const bg of backgrounds) {
+        const a = values.get(fg), b = values.get(bg)
+        assert.ok(a !== undefined && b !== undefined, `缺少 ${fg} 或 ${bg} 的主题色`)
+        const ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05)
+        assert.ok(ratio >= min, `${mode} ${fg} / ${bg} 对比度 ${ratio.toFixed(2)} 低于 ${min}`)
+      }
+    }
+    check(['ink', 'muted', 'accent', 'rise', 'fall', 'success', 'warn', 'error', 'subject', 'rule', 'star'],
+      ['base', 'surface', 'selected', 'hover'])
+    check(['placeholder'], ['surface', 'field', 'hover'])
+    check(['star'], ['gold-bg'])
+    check(['on-accent'], ['blue', 'blue-edge', 'primary-hover'])
+    check(['blue', 'gold', 'rule-line', 'subject-bar'], ['surface', 'selected'], 3)
+  }
 })

@@ -6,7 +6,7 @@
  * @module client/chart-palette
  */
 
-import { resolveThemeColor } from './theme.ts'
+import { resolveThemeColors } from './theme.ts'
 
 export interface ChartPalette {
   background: string
@@ -15,6 +15,10 @@ export interface ChartPalette {
   border: string
   rise: string
   fall: string
+  blue: string
+  gold: string
+  'rule-line': string
+  'subject-bar': string
 }
 
 /**
@@ -28,9 +32,10 @@ export function chartColors(element: HTMLElement): ChartPalette {
     text: style.color,
     grid: style.borderTopColor,
     border: style.borderTopColor,
-    // 兜底色取亮色 token 的值；只有拿不到 DOM 或变量缺失时才会用到。
-    rise: resolveThemeColor('--ds-rise', '#bf2020', element),
-    fall: resolveThemeColor('--ds-fall', '#047857', element),
+    ...resolveThemeColors({
+      rise: '#bf2020', fall: '#047857', blue: '#2864db', gold: '#af700b',
+      'rule-line': '#8054d3', 'subject-bar': '#0b829a',
+    }, element),
   }
 }
 

@@ -191,7 +191,10 @@ function createLightweightCharts(): { lib: Record<string, unknown>; calls: Call[
     LineSeries: 'line',
     createSeriesMarkers: (_series: unknown, markers: { time: string }[]) => {
       calls.push({ name: 'mark', args: markers.map(m => m.time) })
-      return { detach: () => { calls.push({ name: 'detach', args: [] }) } }
+      return {
+        setMarkers: (updated: { color: string }[]) => calls.push({ name: 'recolor', args: updated.map(m => m.color) }),
+        detach: () => { calls.push({ name: 'detach', args: [] }) },
+      }
     },
     createChart: (element: unknown, options: unknown) => {
       created += 1
@@ -250,7 +253,7 @@ interface CaseEnv {
 
 /**
  * 安装假 DOM：容器本身不作为主题父级，主题颜色由独立的父元素计算样式提供，
- * resolveThemeColor 仍走真实的 theme.ts 探针路径。
+ * resolveThemeColors 仍走真实的 theme.ts 探针路径。
  */
 function installEnv(): CaseEnv {
   const env: CaseEnv = {
@@ -296,8 +299,8 @@ function installEnv(): CaseEnv {
     appendChild: () => undefined,
   })
   const vars = (): Record<string, string> => env.theme === 'dark'
-    ? { '--ds-rise': 'rgb(248, 113, 113)', '--ds-fall': 'rgb(52, 211, 153)' }
-    : { '--ds-rise': 'rgb(191, 32, 32)', '--ds-fall': 'rgb(4, 120, 87)' }
+    ? { '--ds-rise': 'rgb(248, 113, 113)', '--ds-fall': 'rgb(52, 211, 153)', '--ds-gold': 'rgb(248, 190, 62)' }
+    : { '--ds-rise': 'rgb(191, 32, 32)', '--ds-fall': 'rgb(4, 120, 87)', '--ds-gold': 'rgb(170, 105, 12)' }
   const original = {
     document: globalThis.document,
     window: globalThis.window,
@@ -536,8 +539,12 @@ test('规则详情只标记判定日的日线，缺日不挪到相邻交易日�
     for (const signalDate of ['2026-10-01', '2026-10-02']) {
       const runtime = mount({ securityId: '000001.SZ', signalDate }, env.container)
       await settle(runtime)
+      env.theme = 'dark'
+      for (const fire of env.observerCallbacks) fire()
+      await settle(runtime)
       runtime.unmount()
     }
+    assert.deepEqual(lwc.calls.filter(c => c.name === 'recolor').map(c => c.args), [['rgb(248, 190, 62)']])
     assert.deepEqual(lwc.calls.filter(c => c.name === 'mark').map(c => c.args), [['2026-10-01']])
     assert.equal(lwc.calls.filter(c => c.name === 'detach').length, 1)
     assert.equal((module.ChartViews._current as Map<string, unknown>).size, 0)
@@ -556,7 +563,7 @@ test('MarketChart 配色只在实例初始化与主题变化时解析，切股�
 
     assert.equal(lwc.created, 1, '只创建一次图表实例')
     assert.equal(env.paletteReads, 1, '初始化只解析一次配色')
-    assert.equal(env.probeResolves, 2, '只解析涨跌两个主题变量')
+    assert.equal(env.probeResolves, 3, '只解析测试主题已定义的涨跌和金色')
     const chart = lwc.charts[0]! as Record<string, any>
     const createOptions = (lwc.calls.find((call) => call.name === 'createChart')?.args[1] ?? {}) as Record<string, any>
     assert.equal(createOptions.layout.background.color, 'rgb(255, 255, 255)')
@@ -580,18 +587,22 @@ test('MarketChart 配色只在实例初始化与主题变化时解析，切股�
     assert.deepEqual(reads, ['000001.SZ', '000002.SZ'])
     assert.equal(lwc.created, 1, '切股复用同一图表实例')
     assert.equal(env.paletteReads, 1, '普通切股重绘复用配色缓存')
-    assert.equal(env.probeResolves, 2)
+    assert.equal(env.probeResolves, 3)
 
     // 切暗主题：同一图表实例刷新配色一次，背景/网格/文字/涨跌/成交量/指标同步。
     env.theme = 'dark'
     for (const fire of env.observerCallbacks) fire()
     await settle(runtime)
     assert.equal(env.paletteReads, 2, '主题变化重新解析一次')
-    assert.equal(env.probeResolves, 4)
+    assert.equal(env.probeResolves, 6)
+    assert.ok(lwc.calls.some(c => c.name === 'line.applyOptions'
+      && (c.args[0] as { color?: string }).color === 'rgb(248, 190, 62)'), '金色指标线应跟随主题更新')
     assert.equal(lwc.created, 1)
     const chartApply = [...lwc.calls].reverse().find((call) => call.name === 'chart.applyOptions')?.args[0] as Record<string, any>
     assert.equal(chartApply.layout.background.color, 'rgb(24, 36, 56)')
     assert.equal(chartApply.layout.textColor, 'rgb(226, 232, 240)')
+    assert.equal(chartApply.layout.panes.separatorColor, 'rgb(51, 65, 85)', '主副图分隔线同步切换深色')
+    assert.equal(chartApply.layout.panes.separatorHoverColor, 'rgb(51, 65, 85)')
     assert.equal(chartApply.grid.vertLines.color, 'rgb(51, 65, 85)')
     assert.equal(chartApply.grid.horzLines.color, 'rgb(51, 65, 85)')
     assert.equal(chartApply.rightPriceScale.borderColor, 'rgb(51, 65, 85)')

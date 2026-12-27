@@ -72,6 +72,7 @@ import {
   type WorkbenchLanguage,
 } from './workbench-chrome.ts'
 import { PluginSettingsDialog, type Category } from './plugin-settings.tsx'
+import paletteCss from './palette.css'
 import css from './workbench.css'
 import settingsCss from './plugin-settings.css'
 import monitoringCss from './monitoring.css'
@@ -147,7 +148,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${hubLayout}\n${hubFocus}\n${hubBoard}\n${hubStudio}\n${hubTracking}\n${paginationCss}\n${settingsCss}\n${tooltipsCss}`
+const stylesheet = `${paletteCss}\n${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${hubLayout}\n${hubFocus}\n${hubBoard}\n${hubStudio}\n${hubTracking}\n${paginationCss}\n${settingsCss}\n${tooltipsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return
@@ -1673,7 +1674,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         )}
 
         {startDialog === null ? null : (
-          <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'rgba(0,0,0,0.35)', display: 'grid', placeItems: 'center', padding: 16 }}>
+          <div style={{ position: 'fixed', inset: 0, zIndex: 45, background: 'var(--ds-scrim)', display: 'grid', placeItems: 'center', padding: 16 }}>
             <section role="dialog" aria-modal="true" aria-label="开始归类"
               style={{ width: 'min(560px, 100%)', background: color.surface, color: color.text, border: `1px solid ${color.borderStrong}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <strong>开始归类</strong>

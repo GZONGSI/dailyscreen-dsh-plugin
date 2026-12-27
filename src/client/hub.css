@@ -63,13 +63,14 @@
     box-shadow: inset 3px 0 var(--ds-accent);
   }
   & button.ih-primary {
-    background: var(--ds-accent);
+    background: var(--ds-primary);
+    box-shadow: var(--ds-primary-shadow);
     color: var(--ds-on-accent);
     border-color: transparent;
     font-weight: 600;
   }
   & button.ih-primary:enabled:hover {
-    background: color-mix(in srgb, var(--ds-accent) 85%, var(--ds-ink));
+    background: var(--ds-primary-hover);
   }
   & input[type='checkbox'] {
     width: 16px;
@@ -136,6 +137,7 @@
     color: var(--ds-accent);
   }
   & :is(.ih-list, .ih-card) {
+    box-shadow: var(--ds-shadow);
     border: var(--ih-line);
     border-radius: 12px;
     background: var(--ds-surface);

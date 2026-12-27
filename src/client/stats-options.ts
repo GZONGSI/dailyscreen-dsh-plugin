@@ -9,7 +9,7 @@
 
 import type { EChartsCoreOption } from 'echarts/core'
 
-import { fontFamily, resolveThemeColor, textSize } from './theme.ts'
+import { fontFamily, resolveThemeColors, textSize } from './theme.ts'
 
 /** 图表使用的已解析颜色；由 `resolveStatsPalette` 从宿主主题读出或回退。 */
 export interface StatsPalette {
@@ -78,44 +78,18 @@ export interface StatsPieInput {
 }
 
 // 统计图的分类色不借用行情红绿。柱形与监控统计共用青色和紫色。
-const SERIES_SLOTS = [
-  ['--ds-subject-bar', '#007393'],
-  ['--ds-rule-line', '#7212d8'],
-  ['--ds-warn-value', '#a43100'],
-  ['--ds-accent', '#003dcf'],
-  ['--ds-star', '#935900'],
-  ['--ds-muted', '#61666b'],
-] as const
-
-const FALLBACK_PALETTE: StatsPalette = {
-  text: '#0f1115',
-  muted: '#61666b',
-  border: '#e6e6e6',
-  accent: '#003dcf',
-  surface: '#ffffff',
-  series: SERIES_SLOTS.map(([, fallback]) => fallback),
-}
-
-/**
- * 读取宿主主题色。`--ds-*` 定义在 `.dailyscreen-workbench` 上且可能是 `light-dark()`，
- * 由 `resolveThemeColor` 挂探针算成具体颜色；无 document、找不到工作台根节点或读不到
- * 变量时退回固定的明暗两用色。
- *
- * 禁止在模块顶层调用：只有组件真正要画图时才读主题。
- */
 export function resolveStatsPalette(): StatsPalette {
-  const fallback = (): StatsPalette => ({ ...FALLBACK_PALETTE, series: [...FALLBACK_PALETTE.series] })
-  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return fallback()
-  const root = document.querySelector<HTMLElement>('.dailyscreen-workbench')
-  if (root === null) return fallback()
-  const read = (name: string, fallbackColor: string): string => resolveThemeColor(name, fallbackColor, root)
+  const palette = resolveThemeColors({
+    ink: '#18263c', muted: '#506079', border: '#dce3ee', surface: '#ffffff', accent: '#194fc1',
+    'subject-bar': '#0b829a', 'rule-line': '#8054d3', warn: '#994207', gold: '#af700b',
+  })
   return {
-    text: read('--ds-ink', FALLBACK_PALETTE.text),
-    muted: read('--ds-muted', FALLBACK_PALETTE.muted),
-    border: read('--ds-border', FALLBACK_PALETTE.border),
-    accent: read('--ds-accent', FALLBACK_PALETTE.accent),
-    surface: read('--ds-surface', FALLBACK_PALETTE.surface),
-    series: SERIES_SLOTS.map(([token, fallback]) => read(token, fallback)),
+    text: palette.ink,
+    muted: palette.muted,
+    border: palette.border,
+    accent: palette.accent,
+    surface: palette.surface,
+    series: [palette['subject-bar'], palette['rule-line'], palette.warn, palette.accent, palette.gold, palette.muted],
   }
 }
 

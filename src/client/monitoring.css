@@ -315,14 +315,14 @@
   padding: 4px 12px;
   border: 1px solid var(--ds-accent);
   border-radius: 8px;
-  background: var(--ds-accent);
+  background: var(--ds-primary);
   color: var(--ds-on-accent);
   font: inherit;
   font-size: var(--ds-size-secondary);
   font-weight: 600;
   cursor: pointer;
 }
-.dailyscreen-workbench .ds-monitor-primary-action:enabled:hover { filter: brightness(1.08); }
+.dailyscreen-workbench .ds-monitor-primary-action:enabled:hover { background: var(--ds-primary-hover); }
 .dailyscreen-workbench .ds-monitor-primary-action:disabled { opacity: .55; cursor: default; }
 
 .dailyscreen-workbench .ds-monitor-quiet {

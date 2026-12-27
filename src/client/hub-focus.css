@@ -1,8 +1,5 @@
 /* 关注、跟踪和试算共用同一套筛选、证券行和价量图。 */
 .dailyscreen-workbench .ds-monitor-page {
-  & .ih-viewport {
-    background: color-mix(in srgb, var(--ds-surface) 30%, var(--ds-base));
-  }
   & .ih {
     & .ih-heading {
       margin: 0;
@@ -34,6 +31,10 @@
       line-height: 1.5;
       color: var(--ds-muted);
       background: var(--ih-tint);
+    }
+    & .ih-tag:is([data-status='waiting'], [data-status='enteredWaiting']) {
+      color: var(--ds-star);
+      background: var(--ds-gold-bg);
     }
     & .ih-tag:is([data-status='confirmed'], [data-status='advanced']) {
       color: var(--ds-success);
@@ -126,6 +127,13 @@
       font-size: inherit;
       color: inherit;
     }
+    & .ih-counts button[data-highlight]:not([aria-pressed='true']) {
+      color: var(--ds-star);
+      background: var(--ds-highlight);
+    }
+    & .ih-counts button[data-highlight]:hover {
+      box-shadow: inset 0 0 0 1px var(--ds-gold-edge);
+    }
     & .ih-counts button[aria-pressed='true'] {
       box-shadow: none;
       background: var(--ds-selected);
@@ -197,7 +205,7 @@
     }
     & button.ih-stock-row[aria-pressed='true'] {
       color: var(--ds-accent);
-      background: var(--ds-selected);
+      background: var(--ds-selection);
       box-shadow: inset 3px 0 var(--ds-accent);
     }
     & button.ih-stock-row[aria-pressed='true'] :is(.ih-stock-name b, .ih-icon) {
@@ -230,8 +238,17 @@
       overflow: hidden;
       white-space: nowrap;
     }
+    & [data-move='rise'] {
+      color: var(--ds-rise);
+    }
+    & [data-move='fall'] {
+      color: var(--ds-fall);
+    }
+    & .ih-price-chart rect:not([data-move]),
+    & .ih-spark:not([data-move]) {
+      color: var(--ds-muted);
+    }
     & .ih-spark {
-      color: var(--ds-accent);
       width: 100%;
       max-width: 108px;
       justify-self: end;
@@ -375,7 +392,10 @@
       margin: 0 4px 2px 0;
     }
     & .ih-quote [data-fixed='true'] {
-      color: var(--ds-warn-value);
+      color: var(--ds-star);
+    }
+    & .ih-price-chart [data-fixed='true'] {
+      color: var(--ds-gold);
     }
     & .ih-reasons {
       display: grid;

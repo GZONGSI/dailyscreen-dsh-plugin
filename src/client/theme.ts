@@ -1,5 +1,5 @@
 /**
- * 工作台使用 DSH 中性色和 Lite 业务色，深浅模式跟随宿主。
+ * 工作台与会话菜单共用 DailyScreen 业务色，深浅模式跟随宿主。
  * @module client/theme
  */
 
@@ -22,7 +22,7 @@ export const typography = {
   '--ds-size-caption': `${textSize.caption}px`,
 }
 
-/** 工作台主题变量统一声明于 workbench.css。 */
+/** 主题变量统一声明于 palette.css。 */
 export const color = {
   text: 'var(--ds-ink)',
   muted: 'var(--ds-muted)',
@@ -41,38 +41,34 @@ export const color = {
   idle: 'var(--ds-muted)',
 } as const
 
-/**
- * 把主题变量解析成具体颜色。
- *
- * `--ds-*` 是声明值（常用 `light-dark()`），直接读自定义属性拿到的不是最终颜色；
- * 所以挂一个临时探针到工作台根节点里，让浏览器把它算成 rgb 再读回来。
- * 图表库（lightweight-charts / ECharts）只接受具体颜色，需要这一步。
- */
-export function resolveThemeColor(name: string, fallback: string, scope?: Element | null): string {
-  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return fallback
+/** Canvas 只接受具体颜色。先批量挂载，再统一读回，避免每条线都写 DOM 后立即求样式。 */
+export function resolveThemeColors<K extends string>(
+  fallback: Record<K, string>,
+  scope?: Element,
+): Record<K, string> {
+  const colors = { ...fallback }
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return colors
   const root = scope ?? document.querySelector('.dailyscreen-workbench')
-  if (root === null) return fallback
-  // 变量没在这棵子树里定义时，`var()` 会落到继承色上，读出来是文字色——先查一遍。
-  if (getComputedStyle(root).getPropertyValue(name).trim() === '') return fallback
-  const probe = document.createElement('span')
-  probe.setAttribute('aria-hidden', 'true')
-  probe.style.position = 'absolute'
-  probe.style.width = '0'
-  probe.style.height = '0'
-  probe.style.visibility = 'hidden'
-  probe.style.pointerEvents = 'none'
+  if (!root) return colors
+  const style = getComputedStyle(root)
+  const keys = (Object.keys(fallback) as K[]).filter(key => style.getPropertyValue('--ds-' + key).trim())
+  const probes = keys.map(key => {
+    const probe = document.createElement('span')
+    probe.setAttribute('aria-hidden', 'true')
+    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none'
+    probe.style.color = 'var(--ds-' + key + ')'
+    return probe
+  })
   try {
-    root.appendChild(probe)
-    probe.style.color = `var(${name})`
-    const resolved = getComputedStyle(probe).color.trim()
-    return resolved === '' ? fallback : resolved
-  } catch {
-    return fallback
+    for (const probe of probes) root.appendChild(probe)
+    keys.forEach((key, i) => {
+      colors[key] = getComputedStyle(probes[i]!).color.trim() || fallback[key]
+    })
   } finally {
-    probe.remove()
+    for (const probe of probes) probe.remove()
   }
+  return colors
 }
-
 
 export const note: React.CSSProperties = { fontSize: textSize.secondary, color: color.muted }
 
@@ -87,6 +83,7 @@ export const card: React.CSSProperties = {
   border: `1px solid ${color.border}`,
   borderRadius: '12px',
   background: color.surface,
+  boxShadow: 'var(--ds-shadow)',
   padding: '16px',
   display: 'flex',
   flexDirection: 'column',
@@ -116,7 +113,8 @@ export const button = (primary = false, danger = false): React.CSSProperties => 
   padding: '8px 12px',
   borderRadius: '8px',
   border: `1px solid ${primary ? color.accent : danger ? color.error : color.border}`,
-  background: primary ? color.accent : 'transparent',
+  background: primary ? 'var(--ds-primary)' : 'transparent',
+  boxShadow: primary ? 'var(--ds-primary-shadow)' : undefined,
   color: primary ? 'var(--ds-on-accent)' : danger ? color.error : color.text,
   fontSize: textSize.body,
   cursor: 'pointer',
@@ -175,7 +173,7 @@ export const listItem = (selected: boolean): React.CSSProperties => ({
   padding: '4px 8px',
   borderRadius: '8px',
   border: `1px solid ${selected ? 'transparent' : color.border}`,
-  background: selected ? color.surface2 : 'transparent',
+  background: selected ? 'var(--ds-selection)' : 'transparent',
   color: 'inherit',
   textAlign: 'left',
   fontSize: textSize.body,

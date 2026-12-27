@@ -56,7 +56,7 @@
     --state: var(--ds-success);
   }
   & .ih-tracking [data-status='waiting'] {
-    --state: var(--ds-accent);
+    --state: var(--ds-gold);
   }
   & .ih-tracking [data-status='advanced'] {
     --state: var(--ds-subject-value);

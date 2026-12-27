@@ -382,7 +382,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
   )
   if (props.inline) return content
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 45, padding: 16 }}>
+    <div style={{ position: 'fixed', inset: 0, background: 'var(--ds-scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 45, padding: 16 }}>
       <section
         role="dialog"
         aria-modal="true"

@@ -372,7 +372,12 @@ export function TodayWorkspace({ hub }: { hub: Hub }) {
             <div className="ih-watch-tools">
               <div className="ih-figures ih-counts">
                 {modes.map(([k, name, n]) => (
-                  <button key={k} aria-pressed={tab === k} onClick={() => browse({ tab: k })}>
+                  <button
+                    key={k}
+                    data-highlight={k === 'many' && n > 0 ? true : undefined}
+                    aria-pressed={tab === k}
+                    onClick={() => browse({ tab: k })}
+                  >
                     {name} <b>{n}</b>
                   </button>
                 ))}

@@ -18,7 +18,7 @@ import type {
 
 import type { MarketBar, MarketPeriod, MarketSeriesView, ObservationGroup } from '../contracts/api.ts'
 import * as api from './api.ts'
-import { createChartPaletteCache, type ChartPaletteCache } from './chart-palette.ts'
+import { createChartPaletteCache, type ChartPalette, type ChartPaletteCache } from './chart-palette.ts'
 import { ChartPages, PAGE } from './chart-pages.ts'
 import { bollinger, macd } from './chart-indicators.ts'
 import { chartJoins } from './chart-joins.ts'
@@ -35,7 +35,7 @@ const PERIOD_LABELS: Record<MarketPeriod, string> = { day: '日线', week: '周�
 const PERIODS: MarketPeriod[] = ['day', 'week', 'month']
 // undefined 用于不参与预取的独立图表，null 表示宿主页签已隐藏。
 export const ChartScope = React.createContext<ChartPages | null | undefined>(undefined)
-const MA_COLORS: Record<AveragePeriod, string> = { 10: '#d97706', 20: '#8b5cf6', 60: '#0891b2' }
+const MA_COLORS = { 10: 'gold', 20: 'rule-line', 60: 'subject-bar' } as const
 const NO_GROUPS: readonly ObservationGroup[] = []
 
 /** 时间轴刻度：年、月、日按刻度类型分别格式化，日刻度带月份，避免只出现「13日」。 */
@@ -175,6 +175,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   const candleRef = React.useRef<ISeriesApi<'Candlestick'> | null>(null)
   const volumeRef = React.useRef<ISeriesApi<'Histogram'> | null>(null)
   const lowerLines = React.useRef<ISeriesApi<'Line'>[]>([])
+  const refreshMarker = React.useRef<((color: string) => void) | null>(null)
   const lowerMode = React.useRef<string | null>(null)
   const bollLines = React.useRef<ISeriesApi<'Line'>[]>([])
   const library = React.useRef<typeof import('lightweight-charts') | null>(null)
@@ -279,7 +280,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
         histogram.getPane().setStretchFactor(candle.getPane().getStretchFactor() / 4)
         histogram.priceScale().applyOptions({ scaleMargins: { top: 0.12, bottom: 0.07 } })
         if (options.lower === 'macd') {
-          lowerLines.current = ['#2962ff', '#ff6d00'].map(color => chart.addSeries(lib.LineSeries, {
+          lowerLines.current = [palette.blue, palette.gold].map(color => chart.addSeries(lib.LineSeries, {
             color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false,
             priceFormat: { type: 'price', precision: 3, minMove: .001 },
           }, 1))
@@ -380,17 +381,19 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
     const setup = async (): Promise<void> => {
       const lib = await import('lightweight-charts')
       if (disposed) return
+      // 主题切换与首次挂载共用布局，避免主图、成交量之间残留旧主题的分隔线。
+      const layout = (colors: ChartPalette) => ({
+        background: { type: lib.ColorType.Solid, color: colors.background },
+        textColor: colors.text,
+        fontSize: textSize.caption,
+        fontFamily,
+        panes: { separatorColor: colors.border, separatorHoverColor: colors.grid },
+      } as const)
       const palette = paletteCache.get(element)
       chart = lib.createChart(element, {
         width: Math.max(1, element.clientWidth),
         height: Math.max(120, Math.round(element.clientHeight)),
-        layout: {
-          background: { type: lib.ColorType.Solid, color: palette.background },
-          textColor: palette.text,
-          fontSize: textSize.caption,
-          fontFamily,
-          panes: { separatorColor: palette.border, separatorHoverColor: palette.grid },
-        },
+        layout: layout(palette),
         grid: {
           vertLines: { color: palette.grid },
           horzLines: { color: palette.grid },
@@ -422,12 +425,12 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       library.current = lib
       chartRef.current = chart
       candleRef.current = candle
-      bollLines.current = ['#2962ff', '#ff6d00', '#2962ff'].map(color => chart!.addSeries(lib.LineSeries, {
+      bollLines.current = [palette.blue, palette.gold, palette.blue].map(color => chart!.addSeries(lib.LineSeries, {
         color, lineWidth: 1, visible: false, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
       }))
       for (const window of MA_PERIODS) {
         averageLines.current.set(window, chart.addSeries(lib.LineSeries, {
-          color: MA_COLORS[window],
+          color: palette[MA_COLORS[window]],
           lineWidth: 1,
           visible: false,
           priceLineVisible: false,
@@ -451,8 +454,12 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
       const repaintTheme = (): void => {
         if (chart === null) return
         const next = paletteCache.refresh(element)
+        for (const [period, line] of averageLines.current) line.applyOptions({ color: next[MA_COLORS[period]] })
+        bollLines.current.forEach((line, i) => line.applyOptions({ color: i === 1 ? next.gold : next.blue }))
+        lowerLines.current.forEach((line, i) => line.applyOptions({ color: i === 1 ? next.gold : next.blue }))
+        refreshMarker.current?.(next.gold)
         chart.applyOptions({
-          layout: { background: { type: lib.ColorType.Solid, color: next.background }, textColor: next.text },
+          layout: layout(next),
           grid: { vertLines: { color: next.grid }, horzLines: { color: next.grid } },
           rightPriceScale: { borderColor: next.border },
           timeScale: { borderColor: next.border },
@@ -746,11 +753,17 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
   const signalBar = signalDate && period === 'day' ? bars.find(bar => bar.date === signalDate) : undefined
   React.useLayoutEffect(() => {
     if (!available || !signalBar || !chartForJoins || !library.current || !candleRef.current) return
-    const markers = library.current.createSeriesMarkers(candleRef.current, [{
-      time: signalBar.date, position: 'aboveBar', shape: 'arrowDown', color: '#d97706', text: '判定日',
-    }])
-    return () => markers.detach()
-  }, [available, signalBar, chartForJoins])
+    if (!container.current) return
+    const marker = (color: string) => ({
+      time: signalBar.date, position: 'aboveBar', shape: 'arrowDown', color, text: '判定日',
+    } as const)
+    const markers = library.current.createSeriesMarkers(candleRef.current, [marker(paletteCache.get(container.current).gold)])
+    refreshMarker.current = color => markers.setMarkers([marker(color)])
+    return () => {
+      refreshMarker.current = null
+      markers.detach()
+    }
+  }, [available, signalBar, chartForJoins, paletteCache])
   useNearbyCharts(available && !loading && !loadingEarlier && !updating ? nearby : undefined, container)
   // setData 在下一次动画帧才真正绘制。同尺寸 resize 不会强制重绘，先遮住旧像素。
   React.useLayoutEffect(() => {
@@ -797,7 +810,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
             <button key={window} type="button" className="ds-market-average"
               aria-pressed={averages.includes(window)} disabled={!available}
               onClick={() => toggleAverage(window)}>
-              <span aria-hidden="true" className="ds-ma-swatch" style={{ background: MA_COLORS[window] }} />
+              <span aria-hidden="true" className="ds-ma-swatch" style={{ background: `var(--ds-${MA_COLORS[window]})` }} />
               MA{window}
             </button>
           ))}
@@ -836,7 +849,7 @@ export function MarketChart({ securityId, name, code, onUpdated, configurable = 
           {main === 'ma' ? MA_PERIODS.filter((window) => averages.includes(window)).map((window) => {
             const value = averagePoints.current.get(window)?.find((point) => point.time === readout.date)?.value
             return <span key={window} className="ds-market-average-value">
-              <span aria-hidden="true" className="ds-ma-swatch" style={{ background: MA_COLORS[window] }} />
+              <span aria-hidden="true" className="ds-ma-swatch" style={{ background: `var(--ds-${MA_COLORS[window]})` }} />
               MA{window} {value?.toFixed(2) ?? '—'}
             </span>
           }) : null}
