@@ -193,10 +193,6 @@
   &.ih-board-head .ih-head {
     margin-bottom: 4px;
   }
-  & select[aria-label='查看方案'] {
-    font-weight: 600;
-    font-size: var(--ds-size-body);
-  }
 }
 @container (max-width:660px) {
   .dailyscreen-workbench .ds-monitor-page .ih {

@@ -465,9 +465,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       {hub && <div className="ih ih-board-head">
         <div className="ih-board-title">
           <div>
-            <select aria-label="查看方案" value={key} aria-description={'查看方案 · '+hub.plan.name} onChange={e=>setKey(e.target.value)}>
-              {hub.catalog.plans.map(p=><option key={p.id} value={p.id}>{p.name}{p.enabled?'':'（暂停）'}</option>)}
-            </select>
+            <h3>{hub.plan.name}{hub.plan.enabled ? '' : '（暂停）'}</h3>
             <small aria-description={planSummary(hub.catalog,hub.plan)}>{planSummary(hub.catalog,hub.plan)}</small>
           </div>
           <OriginLink hub={hub}/>

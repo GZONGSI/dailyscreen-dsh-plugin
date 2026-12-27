@@ -503,6 +503,30 @@ function withNavigation(workspace: BuiltModule['MonitoringWorkspace']) {
 const monitorProps = { surface: 'main', onSettings() {} }
 const boardProps = { ...monitorProps, options: monitorDefaults }
 
+test('方案看板和方案表现的方案名只作标题，保留暂停状态、方案摘要和快捷切换', async () => {
+  const hooks = createHookRuntime()
+  hooks.react.useReducer = () => [0, () => undefined]
+  const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
+    "export { DailyBoards } from './src/client/daily-boards.tsx'",
+  ])
+  const plan = {
+    id: 'volumeMove', name: '量价异动', enabled: false, version: 3, ruleId: 'volumeMove', ruleVersion: 1,
+    scope: { kind: 'pool' }, schedule: 'close',
+  }
+  const hub = { plan, route: {}, catalog: { preferences: {}, plans: [plan], rules: [], groups: {} } }
+  const render = (view: number) => collectElements(hooks.render(DailyBoards, {
+    ...boardProps, active: true, view, hub, onCalendar() {},
+  }, { runEffects: false }))
+  for (const view of [0, 1, 2]) {
+    const nodes = render(view)
+    const title = nodes.find(n => n.props?.className === 'ih-board-title')
+    assert.equal(elementText(collectElements(title).find(n => n.type === 'h3')), '量价异动（暂停）')
+    assert.match(elementText(title), /方案 v3/)
+    assert.ok(!collectElements(title).some(n => n.type === 'select'))
+    assert.ok(nodes.some(n => n.props?.className === 'db-tabs'))
+  }
+})
+
 test('自定义方案读数尚未返回时切换布局，不把占位指标存成用户排序', async () => {
   const hooks = createHookRuntime()
   hooks.react.useReducer = () => [0, () => undefined]

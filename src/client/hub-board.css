@@ -17,25 +17,16 @@
       flex: 1 1 210px;
       min-width: 0;
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       justify-items: start;
       gap: 2px;
     }
-    & .ih-board-title select[aria-label='查看方案'] {
-      width: auto;
-      field-sizing: content;
+    & .ih-board-title > div:first-child > h3 {
+      margin: 0;
       max-width: 100%;
       font-size: var(--ds-size-headline);
       font-weight: 650;
       line-height: 1.35;
-      padding: 0 2px 2px;
-      margin-left: -3px;
-      background: transparent;
-      border-color: transparent;
-      cursor: pointer;
-    }
-    & .ih-board-title select[aria-label='查看方案']:is(:focus-visible, :hover) {
-      background: var(--ds-surface);
-      border-color: var(--ds-border);
     }
     & .ih-board-title > div:first-child > small {
       font-size: var(--ds-size-secondary);
@@ -397,7 +388,7 @@
       gap: 4px 12px;
       font-size: var(--ds-size-caption);
     }
-    & .ih-board-title select[aria-label='查看方案'] {
+    & .ih-board-title > div:first-child > h3 {
       font-size: var(--ds-size-section);
     }
     & .ih-board-title > div:first-child > small {
