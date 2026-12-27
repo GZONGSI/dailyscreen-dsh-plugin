@@ -36,7 +36,7 @@ import { CollaborationConflictToast, CollaborationPanel, subscribeCollaborationP
 import { recoverCommand, rejected } from './commands.ts'
 import { messageOf } from './error.ts'
 import { ImportWorkspace } from './import-workspace.tsx'
-import { GearIcon } from './icons.tsx'
+import { GearIcon, ModuleIcon } from './icons.tsx'
 import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { ChartScope, ChartViews } from './market-chart.tsx'
 import { ChartPages } from './chart-pages.ts'
@@ -65,8 +65,7 @@ import {
   topbarLabels,
   topbarLayout,
   topbarOrder,
-  navIsTight,
-  tabVisibleLabel,
+  navLayout,
   languageOf,
   type Tab,
   type TopbarLayout,
@@ -84,6 +83,7 @@ import dailyCss from './daily.css'
 import hubCss from './hub.css'
 import hubLayout from './hub-layout.css'
 import hubFocus from './hub-focus.css'
+import todaySettings from './today-settings.css'
 import hubBoard from './hub-board.css'
 import hubStudio from './hub-studio.css'
 import hubTracking from './hub-tracking.css'
@@ -150,7 +150,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${paletteCss}\n${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${hubLayout}\n${hubFocus}\n${hubBoard}\n${hubStudio}\n${hubTracking}\n${paginationCss}\n${settingsCss}\n${selectCss}\n${tooltipsCss}`
+const stylesheet = `${paletteCss}\n${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${hubLayout}\n${hubFocus}\n${todaySettings}\n${hubBoard}\n${hubStudio}\n${hubTracking}\n${paginationCss}\n${settingsCss}\n${selectCss}\n${tooltipsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return
@@ -306,8 +306,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   const [fullscreenError, setFullscreenError] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState<SecuritySearchResponse | null>(null)
   const [searchError, setSearchError] = React.useState<string | null>(null)
-  const [tight, setTight] = React.useState(false)
-  const [compactNav, setCompactNav] = React.useState(false)
+  const [navMode, setNavMode] = React.useState('full')
+  const tight = navMode === 'icons'
+  const compactNav = navMode !== 'full'
   const [analysisBusy, setAnalysisBusy] = React.useState(false)
   const [analysisNotice, setAnalysisNotice] = React.useState<StartAnalysisOutcome | null>(null)
   // 传输断了只代表结果未知：用同一个 requestId 重试，绝不换身份盲目重发。
@@ -676,20 +677,25 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     return () => observer.disconnect()
   }, [])
 
-  // 页签带可用宽度会被品牌、工具和状态条共同挤压；不足时收成首字并居中。
-  React.useEffect(() => {
+  // 只观察页签带和不受图文切换影响的标签，避免切换前后循环改宽。
+  React.useLayoutEffect(() => {
     const strip = nav.current
-    if (strip === null || typeof ResizeObserver === 'undefined') return undefined
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? 0
-      if (width > 0) {
-        setTight(navIsTight(width))
-        setCompactNav(width < 560)
-      }
-    })
+    if (!strip || typeof ResizeObserver === 'undefined') return
+    const names = Array.from(strip.querySelectorAll<HTMLElement>('.ds-nav-name'))
+    const measure = () => {
+      const width = strip.clientWidth
+      if (!width) return
+      const textWidth = names.reduce((sum, name) => sum + name.getBoundingClientRect().width, 0)
+      const layout = navLayout(width, Math.ceil(textWidth), narrow)
+      strip.style.setProperty('--ds-nav-gap', layout.gap + 'px')
+      setNavMode(layout.mode)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(strip)
+    names.forEach(name => observer.observe(name))
     return () => observer.disconnect()
-  }, [])
+  }, [narrow, stacked, language])
 
   // 跨「内联输入框 / 图标浮层」两条分支时表单会被重建：变宽把焦点交回内联输入框，
   // 变窄且已有查询或结果时直接展开浮层，避免输入与结果看起来消失了。
@@ -1224,16 +1230,16 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     ? Math.min(100, Math.floor(progress.done * 100 / progress.total)) : null
   const navSegment = (
     <nav className="ds-nav" ref={nav} aria-label="DailyScreen 工作区"
-      style={{ justifyContent: 'flex-start', gap: stacked ? 16 : narrow ? 12 : compactNav ? 8 : 'var(--ds-nav-gap, 24px)' }}>
+      style={{ justifyContent: 'flex-start', gap: 'var(--ds-nav-gap, 24px)' }}>
       {TABS.map((view, index) => {
         const label = labels[view]
         return (
           <button key={view} type="button" aria-pressed={tab === view} aria-current={tab === view ? 'page' : undefined}
             className={view === 'data' ? 'ds-data-tab' : undefined}
             aria-label={tight || view === 'data' || view === 'monitoring' ? label : undefined}
-            aria-description={view === 'data' && progress ? progressTitle(progress) : tight ? label : undefined}
+            aria-description={view === 'data' && progress ? (tight ? label + ' · ' : '') + progressTitle(progress) : tight ? label : undefined}
             style={{
-              padding: narrow || compactNav ? '4px 8px' : '5px 12px',
+              padding: navMode === 'compact' ? '4px' : narrow || tight ? '4px 8px' : '5px 8px',
               fontSize: narrow ? textSize.secondary : textSize.body,
               marginInlineStart: index === 0 ? 'auto' : undefined,
               marginInlineEnd: index === TABS.length - 1 ? 'auto' : undefined,
@@ -1243,7 +1249,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               closeSearch()
               setTab(view)
             }}>
-            {tabVisibleLabel(view, language, tight)}
+            <ModuleIcon tab={view} size={tight ? 20 : 18} />
+            <span className="ds-nav-name">{label}</span>
             {view === 'data' && <>
               {!narrow && !compactNav && <span aria-hidden="true" className="ds-run-percent"
                 data-value={warning ? '异常' : percent === null ? '' : `${percent}%`} />}

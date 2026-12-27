@@ -16,7 +16,7 @@ from ..market.calendar import latest_closed_trade_date
 from ..market.models import MarketDataError, SUSPENSION_CONTINUOUS
 from ..statistics.store import legacy_observation_gap
 from ..timekit import BEIJING, utc_stamp
-from . import builtin, parameters
+from . import builtin, parameters, readings
 from .models import invalid, normalize_date
 
 RUN = "monitoring.daily.evaluate"
@@ -288,7 +288,7 @@ def compute_config(captured):
             continue
         results.update(calculate(inputs, group, *ctx))
         if ctx:
-            for key, (meta, _) in ctx[0].items():
+            for key, (meta, _, _) in ctx[0].items():
                 active[key] = dict(active[key], custom=meta)
     return versions, active, coverage, results
 
@@ -332,8 +332,10 @@ def publish(conn, target, stamp, prepared, source):
             (r["securityId"], r["scope"], {k: v for k, v in r["basis"].items() if k != "seriesVersion"})
             for r in items
         ]
-        if key not in builtin.DEFAULTS or "plan" in active[key]:
-            bases.append([(r["measurements"], r["matched"], r["changed"]) for r in items])
+        include_results = key not in builtin.DEFAULTS or "plan" in active[key]
+        if include_results:
+            bases.append([(r["readings"], r.get("tests"), r.get("priorMatch"), r.get("priorReadings"),
+                           r.get("label"), r.get("details"), r["matched"], r["changed"]) for r in items])
             if "plan" in active[key]:
                 # 当日先加入又移出时，期末成员和入选条件都可能不变，公开事件却已变更。
                 bases.append([(r.get("outputs"), r.get("previousPublic"), r.get("businessEvent"),
@@ -344,12 +346,19 @@ def publish(conn, target, stamp, prepared, source):
                 indicators.record_usage(conn, plan.get("ruleId", key), plan.get("ruleVersion", version), target)
         identity = "daily-" + _digest([definition, bases])
         old = conn.execute(
-            "SELECT e.definition FROM daily_current c JOIN daily_evaluations e USING(evaluation_id) WHERE c.target_date=? AND c.rule_key=?",
+            """SELECT e.definition, e.evaluation_id FROM daily_current c JOIN daily_evaluations e USING(evaluation_id)
+               WHERE c.target_date=? AND c.rule_key=?""",
             (target, key),
         ).fetchone()
         origin = source
-        if old and json.loads(old[0])["version"] == version:
-            origin = "correction"
+        if old:
+            previous = json.loads(old[0])
+            previous.pop("source", None)
+            if previous["version"] == version:
+                origin = "correction"
+            if include_results and old[1] != identity and previous == definition:
+                if readings.same_legacy_results(conn, old[1], definition, items):
+                    identity = old[1]
         definition["source"] = origin
         inserted = conn.execute(
             """INSERT INTO daily_evaluations(evaluation_id,target_date,rule_key,published_at,definition)
@@ -486,6 +495,7 @@ def read(storage, payload):
                     (identity, offset),
                 )
                 return dict(securityIds=[r[0] for r in ids])
+            meta = json.loads(row["definition"])
             if payload.get("summary") is True:
                 if allowed is not None or sid:
                     raise invalid("发布摘要不支持指定证券")
@@ -494,7 +504,6 @@ def read(storage, payload):
                        total(json_extract(outcome,'$.changed')) FROM daily_outcomes WHERE evaluation_id=?""",
                     (row["evaluation_id"],),
                 ).fetchone()
-                meta = json.loads(row["definition"])
                 evaluations.append(dict(
                     evaluationId=row["evaluation_id"], publishedAt=row["published_at"],
                     ruleKey=meta["ruleKey"], source=meta["source"], version=meta["version"],
@@ -503,7 +512,7 @@ def read(storage, payload):
                 ))
                 continue
             items = [
-                json.loads(r[0])
+                readings.load(r[0], meta)
                 for r in conn.execute(
                     "SELECT outcome,security_id FROM daily_outcomes WHERE evaluation_id=? AND (? IS NULL OR security_id=?) "
                     "ORDER BY security_id",
@@ -513,7 +522,7 @@ def read(storage, payload):
             ]
             evaluations.append(
                 dict(
-                    **json.loads(row["definition"]),
+                    **meta,
                     evaluationId=row["evaluation_id"],
                     publishedAt=row["published_at"],
                     items=items,

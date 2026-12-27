@@ -758,10 +758,5 @@ class Evaluation:
             evidence=evidence,
             outputs=outputs,
             signal=signal.record("是/否"),
-            measurements=dict(
-                values=list(readings.values()),
-                checks=list(tests.values()),
-                previous=previous.value,
-                type=kind,
-            ),
+            label=kind,
         )

@@ -205,6 +205,33 @@ class ParameterTest(MonitoringTestBase):
             self.assertEqual(self.core.read(p.CATALOG, dict(ruleKey="steadyRise"))["version"], 1)
             self.assertEqual(self.command(p.APPLY, payload)["version"], 2)
 
+    def test_scope_burst_extends_one_window_and_immediate_check_interrupts_it(self):
+        service = self.core.monitoring
+        with patch("time.monotonic", side_effect=[100, 106, 116, 126, 136]):
+            service.request_check(scope=True)
+            self.assertEqual(service._scope_window[0], 112)
+            service.request_check(scope=True)
+            self.assertEqual(service._scope_window[0], 118)
+            for _ in range(3):
+                service.request_check(scope=True)
+            self.assertEqual(service._scope_window[0], 145)
+            service.request_check()
+            self.assertEqual(service._scope_window[0], 0)
+
+    def test_auto_waits_for_complete_market_run(self):
+        service = self.core.monitoring
+        conn = self.core.storage.connect_worker()
+        self.addCleanup(conn.close)
+        service._auto_check = True
+        conn.execute("UPDATE market_runs SET status='running'")
+        conn.commit()
+        self.assertFalse(history.process(service, conn))
+        self.assertFalse(self.core.read(daily.READ, dict(targetDate=TARGET))["evaluations"])
+        conn.execute("UPDATE market_runs SET status='success'")
+        conn.commit()
+        history.process(service, conn)
+        self.assertTrue(self.core.read(daily.READ, dict(targetDate=TARGET))["evaluations"])
+
     def test_resume_latest_first_and_correction(self):
         self.command(daily.RUN, dict(targetDate="2026-11-02"))
         service = self.core.monitoring

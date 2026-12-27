@@ -158,21 +158,12 @@
     background: var(--state);
     flex: 0 0 0;
   }
-  & :is(.ih-track-filters, .ih-track-settings) .ds-toolbar-popup:popover-open {
+  & .ih-track-filters .ds-toolbar-popup:popover-open {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
     padding: 16px;
     width: 300px;
-  }
-  & .ih-track-settings .ih-actions {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-  }
-  & .ih-track-settings label {
-    cursor: pointer;
-    color: var(--ds-ink);
   }
   & .ih-track-filters label {
     display: grid;

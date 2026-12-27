@@ -1,3 +1,51 @@
+
+  & .ih-plan-history {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    font-variant-numeric: tabular-nums;
+    & > button {
+      justify-self: start;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    & > button[aria-expanded='true'] svg:last-child {
+      transform: rotate(90deg);
+    }
+    & .ih-history-current {
+      background: var(--ds-selected);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    & .ih-head > div {
+      display: grid;
+      gap: 4px;
+      flex: 1 1 180px;
+    }
+    & .ih-history-list > .ih-head {
+      padding: 8px 0;
+      border-top: var(--ih-line);
+    }
+    & summary {
+      color: var(--ds-accent);
+      font-weight: 500;
+    }
+    & details[open] {
+      width: 100%;
+    }
+    & details > div {
+      margin-top: 4px;
+      max-height: 144px;
+      overflow: auto;
+    }
+    & .ih-pager {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      & small { margin-right: auto; }
+    }
+  }
 /* 工坊与监控共用信息层次。列表内主链接、次要动作和运行开关保持固定顺序。 */
 .dailyscreen-workbench .ds-monitor-page .ih {
   & :is(.ih-card, .ih-list) {

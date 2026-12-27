@@ -69,7 +69,7 @@ def freeze(conn, now, key, options, prepared):
         history.verify_inputs(conn, now, stamp, [key])
     if set(ids) - frame["rows"].keys():
         raise invalid("所选样本与当日范围不符，请刷新后重新附上")
-    fields = ("matched", "changed", "reason", "public", "readings", "measurements", "scope")
+    fields = ("matched", "changed", "reason", "public", "readings", "label", "details", "scope")
     return dict(
         plan=boards.original_plan(key, frame),
         rows={sid: {k: row[k] for k in fields if k in row} for sid in ids for row in (frame["rows"][sid],)},

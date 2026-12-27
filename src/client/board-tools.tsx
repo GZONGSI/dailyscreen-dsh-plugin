@@ -2,12 +2,13 @@ import * as React from 'react'
 import { HubIcon } from './hub-icons.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import { PlanControls } from './hub-plans.tsx'
-import { formatTime } from './time.ts'
+import { beijingStamp } from './time.ts'
 import { HubReference } from './hub-reference.tsx'
 import { messageOf } from './error.ts'
 import {
   commit,
   derived,
+  previewCoverage,
   query,
   ruleFor,
   type Hub,
@@ -57,7 +58,7 @@ export function BoardSettings({ hub }: { hub: Hub }) {
 export function BoardChanges({ hub, changes }: { hub: Hub; changes: NonNullable<Board['changes']> }) {
   const [open, setOpen] = React.useState(false)
   const { added, removed, names, previousAt, currentAt } = changes
-  const time = (stamp: string) => formatTime(stamp).replace(hub.date + ' ', '')
+  const time = (stamp: string) => beijingStamp(stamp).replace(hub.date + ' ', '')
   return (
     <div className="ih-changes">
       <button aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -74,10 +75,9 @@ export function BoardChanges({ hub, changes }: { hub: Hub; changes: NonNullable<
           </header>
           <small>
             {time(previousAt) === time(currentAt)
-              ? '与上一次评估相比'
-              : time(previousAt) + ' → ' + time(currentAt)}
+              ? '最近一次名单变化'
+              : '最近一次变化 · ' + time(previousAt) + ' → ' + time(currentAt)}
           </small>
-          {!added.length && !removed.length && <p>两次评估选出的股票相同。</p>}
           {[added, removed].map(
             (ids, i) =>
               ids.length > 0 && (
@@ -211,8 +211,8 @@ export function Tune({
                 {preview && (
                   <div className="ih-tune-result" role="status">
                     <p>
-                      同日同范围 · {preview.targetDate} · 符合 {preview.matched} · 同版信号 {preview.changed}{' '}
-                      · 未知 {preview.unknown}
+                      同日同范围 · {preview.targetDate} · 符合 {preview.matched} · 同版信号 {preview.changed}
+                      {previewCoverage(preview)}
                     </p>
                     <p>
                       {changed
@@ -263,13 +263,14 @@ export function Tune({
 }
 
 export function sliceTitle(board: Board, slice: string) {
+  if (slice === 'insufficient') return '样本不足'
   if (slice.startsWith('near:'))
     return '仅差' + (board.funnel?.find((i) => i.id === slice.slice(5))?.name ?? '指定条件')
   if (slice.startsWith('public:')) return board.public?.find((i) => i.id === slice.slice(7))?.name ?? '公开项'
   return slice === 'scope'
     ? '全部范围'
     : slice === 'unknown'
-      ? '资料缺口'
+      ? '数据缺口'
       : slice === 'changed'
         ? '当日信号'
         : '全部符合'
@@ -312,7 +313,8 @@ export function SlicePicker({
       ? [
           ...funnel.map((t) => ['near:' + t.id, '仅差' + t.name, t.near]),
           ...(board.public ?? []).map((t) => ['public:' + t.id, t.name, t.count]),
-          ['unknown', '资料缺口', count.subjects - count.evaluated],
+          ['unknown', '数据缺口', board.gaps.length],
+          ...(count.insufficient || slice === 'insufficient' ? [['insufficient', '样本不足', count.insufficient]] : []),
           ['scope', '全部范围', count.subjects],
         ]
       : []

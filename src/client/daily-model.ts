@@ -3,6 +3,11 @@ import type { StudyRow } from './studio-model.ts'
 export const rules: Record<string, string> = { volumeMove: '量价异动', steadyRise: '稳步上升', drawdownRepair: '回撤修复' }
 export const importWindow = (days:number) => days === -1 ? '长期跟踪' : days + ' 个交易日'
 export type Rule = string
+export const signalHints: Record<Rule, string> = {
+  volumeMove: '单日达标即触发信号。仅两日达标时，首次触发或方向反转才计入。',
+  steadyRise: '首次符合或重新符合稳步上升条件时触发信号，持续符合不重复计入。',
+  drawdownRepair: '本轮低点后首次达到初步反弹、接近前高或收复前高时触发信号，同一阶段不重复计入。',
+}
 export const keys = Object.keys(rules) as Rule[]
 export const typeHeaders: Record<string, string> = { volumeMove: '异动类型', steadyRise: '量能变化', drawdownRepair: '修复阶段' }
 const kindLabels: Record<string, string> = {
@@ -29,30 +34,8 @@ export const origins: Record<string, string> = {
   backfill: '迟到补算',
   replay: '统一回算',
 }
-type Move = { matched: boolean | null; returnPct?: number; multiple?: number; reason?: string }
-interface Measures {
-  values?: { value: number | boolean | string | null; reason?: string }[]
-  single?: Move
-  pair?: Move
-  direction?: string
-  extreme?: string
-  slopePct?: number
-  residualPct?: number
-  returnPct?: number
-  volumeRatio?: number
-  streak?: number
-  streakTruncated?: boolean
-  streakGap?: string
-  intercept?: number
-  beta?: number
-  peak?: number
-  low?: number
-  peakDate?: string
-  lowDate?: string
-  age?: number
-  depthPct?: number
-  progressPct?: number
-}
+type Move = { matched: boolean | null; reason?: string }
+type Readings = NonNullable<StudyRow['readings']>
 export interface Stock extends StudyRow {
   securityId: string
   name: string
@@ -60,7 +43,16 @@ export interface Stock extends StudyRow {
   moveChange?: string
   scope: { classification: string | null; groupIds: string[] | null; lastImport: string | null }
   reason: string
-  measurements: Measures
+  readings: Readings
+  label?: string
+  details?: {
+    single?: Move
+    pair?: Move
+    streakTruncated?: boolean
+    streakGap?: string
+    intercept?: number
+    beta?: number
+  }
   currentGroups: string[]
   fitDays?: number | null
   chart: [string, number | null, number | null][]
@@ -69,7 +61,7 @@ export interface Stock extends StudyRow {
 }
 // 榜单只说明哪些条件成立。是否触发新信号由当日发布结果决定，不按展示精度重算。
 export function judgmentBasis(rule: Rule, stock: Stock, slice?: string) {
-  const { measurements: m, reason } = stock
+  const { details: m = {}, reason } = stock
   if (slice?.startsWith('near:')) {
     const condition = stock.evidence?.[slice.slice(5)]
     const c = condition?.comparison
@@ -81,13 +73,14 @@ export function judgmentBasis(rule: Rule, stock: Stock, slice?: string) {
   }
   if (!stock.matched) return reason
   if (rule === 'volumeMove') {
-    if (m.direction === 'upThenDown') return '单日跌、两日涨'
-    if (m.direction === 'downThenUp') return '单日涨、两日跌'
+    if (stock.label === '先涨后跌') return '单日跌、两日涨'
+    if (stock.label === '先跌后涨') return '单日涨、两日跌'
     if (m.single?.matched && m.pair?.matched) return '单日、两日均达标'
-    return m.single?.matched ? '单日达标' : '两日达标'
+    return m.single?.matched ? '单日达标' : m.pair?.matched ? '两日达标' : reason
   }
   if (rule === 'steadyRise') {
-    if (m.streak && m.streak > 1) return `${m.streakTruncated ? '至少' : ''}连续 ${m.streak} 日达标`
+    const streak = stock.readings.streak?.value
+    if (typeof streak === 'number' && streak > 1) return `${m.streakTruncated ? '至少' : ''}连续 ${streak} 日达标`
     if (stock.changed == null) return '当日达标'
     return reason === '重新进入' ? '再次达标' : '首次达标'
   }
@@ -118,6 +111,7 @@ interface Count {
   changed: number
   subjects: number
   evaluated: number
+  insufficient: number
 }
 export interface Board {
   changes?: {
@@ -173,33 +167,29 @@ export const fmt = (n?: number | null, suffix = '%', signed = false) =>
 // 列、排序菜单与详情共用指标定义。排序按原始读数，显示时才舍入。
 interface Indicator {
   label: string
-  read: (m: Measures) => number | string | boolean | null | undefined
+  read: (m: Readings) => number | string | boolean | null | undefined
   unit?: string
   signed?: boolean
 }
 export const indicators = {
   matchedMultiple: {
     label: '达标窗口最大量比', unit: '×',
-    read(m) {
-      const single = m.single?.matched ? m.single.multiple : undefined
-      const pair = m.pair?.matched ? m.pair.multiple : undefined
-      return single == null ? pair : pair == null ? single : Math.max(single, pair)
-    },
+    read: m => m.sortMultiple?.value,
   },
-  singleMultiple: { label: '单日量比', unit: '×', read: m => m.single?.multiple },
-  singleReturn: { label: '单日涨跌', signed: true, read: m => m.single?.returnPct },
-  pairMultiple: { label: '两日量比', unit: '×', read: m => m.pair?.multiple },
-  pairReturn: { label: '两日涨跌', signed: true, read: m => m.pair?.returnPct },
-  residualPct: { label: '残差波动', read: m => m.residualPct },
-  slopePct: { label: '日斜率', signed: true, read: m => m.slopePct },
-  returnPct: { label: '窗口涨幅', signed: true, read: m => m.returnPct },
-  volumeRatio: { label: '量能比', unit: '×', read: m => m.volumeRatio },
-  streak: { label: '连续天数', unit: '日', read: m => m.streak },
-  progressPct: { label: '修复进度', read: m => m.progressPct },
-  depthPct: { label: '回撤深度', read: m => m.depthPct },
-  peak: { label: '前高', unit: '', read: m => m.peak },
-  low: { label: '低点', unit: '', read: m => m.low },
-  age: { label: '距前高', unit: '日', read: m => m.age },
+  singleMultiple: { label: '单日量比', unit: '×', read: m => m.singlemultiple?.value },
+  singleReturn: { label: '单日涨跌', signed: true, read: m => m.singlereturnPct?.value },
+  pairMultiple: { label: '两日量比', unit: '×', read: m => m.pairmultiple?.value },
+  pairReturn: { label: '两日涨跌', signed: true, read: m => m.pairreturnPct?.value },
+  residualPct: { label: '残差波动', read: m => m.residualPct?.value },
+  slopePct: { label: '日斜率', signed: true, read: m => m.slopePct?.value },
+  returnPct: { label: '窗口涨幅', signed: true, read: m => m.returnPct?.value },
+  volumeRatio: { label: '量能比', unit: '×', read: m => m.volumeRatio?.value },
+  streak: { label: '连续天数', unit: '日', read: m => m.streak?.value },
+  progressPct: { label: '修复进度', read: m => m.progressPct?.value },
+  depthPct: { label: '回撤深度', read: m => m.depthPct?.value },
+  peak: { label: '前高', unit: '', read: m => m.peak?.value },
+  low: { label: '低点', unit: '', read: m => m.low?.value },
+  age: { label: '距前高', unit: '日', read: m => m.age?.value },
 } satisfies Record<string, Indicator>
 
 type IndicatorId = string
@@ -229,7 +219,7 @@ export function boardModel(key: Rule, custom?: Board['custom']) {
   }
   const current = custom?.definition.id === key ? custom : undefined
   const display = current?.display
-  // 工坊读数有稳定身份，旧榜沿用原来的列号。数组位置仅用于读取这一版的实测值。
+  // 列宽与排序偏好保留原键，实测值始终按该发布的读数 ID 读取。
   const columnKey = (i: number) => {
     const id = current?.definition.readings?.[i]?.id
     return id ? key + '/' + id : String(i)
@@ -238,23 +228,23 @@ export function boardModel(key: Rule, custom?: Board['custom']) {
     .map((f, i) => [columnKey(i), {
       label: f.label,
       unit: f.unit === 'ratio' ? '' : f.unit === 'yuan' ? '元' : f.unit,
-      read: (m: Measures) => m.values?.[i]?.value,
+      read: (m: Readings) => m[current?.definition.readings?.[i]?.id ?? `v${i}`]?.value,
     }]))
   return {
     columns: (display?.columns ?? []).map(columnKey),
     defaultSort: { sort: columnKey(display?.sort ?? 0), asc: display?.direction === 'asc' },
     indicators: fields,
-    metric: (id: string, m: Measures, precise = false) => metric(id, m, precise, fields),
+    metric: (id: string, m: Readings, precise = false) => metric(id, m, precise, fields),
   }
 }
 
-export function metric(id: IndicatorId, m: Measures, precise = false, fields: Record<string, Indicator> = indicators) {
+export function metric(id: IndicatorId, m: Readings, precise = false, fields: Record<string, Indicator> = indicators) {
   const field = fields[id]!
   const n = field.read(m)
   if (n == null) return '—'
   if (typeof n==='string') return n
   if (field.unit === '是/否' || typeof n==='boolean') return n === 1||n===true ? '是' : '否'
-  if (field.unit === '日') return (id === 'streak' && m.streakTruncated ? '≥' : '') + n + ' 日'
+  if (field.unit === '日') return (id === 'streak' && m.streak?.reason ? '≥' : '') + n + ' 日'
   const unit = field.unit ?? '%'
   if (precise) return (field.signed && n > 0 ? '+' : '') + n + unit
   return fmt(n, unit, field.signed)

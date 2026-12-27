@@ -72,6 +72,8 @@ def fields(row):
 
 
 def capture(conn, versions, params, *, rows=None):
+    from . import assembly
+
     keys = params.keys() - builtin.DEFAULTS.keys()
     if not keys:
         return {}
@@ -88,7 +90,7 @@ def capture(conn, versions, params, *, rows=None):
         base_params = row.get("baseParams") or builtin.DEFAULTS.get(base)
         meta = dict(name=d["name"], definition=d, fields=labels, display=d["display"],
                     formula=creation.explain(d, fields), baseParams=base_params)
-        plans[key] = (meta, fields)
+        plans[key] = (meta, fields, assembly.compile_rules({base: base_params}) if base else {})
     return plans
 
 
@@ -98,7 +100,9 @@ def facts(conn, day, pool, warning):
 
 
 def evaluate(plan, sid, bars, snapshots, truncated, cache):
-    meta, fields = plan
+    from . import assembly
+
+    meta, fields, programs = plan
     d = meta["definition"]
     base = d["base"]
     results = []
@@ -115,7 +119,7 @@ def evaluate(plan, sid, bars, snapshots, truncated, cache):
         if base:
             identity = (offset, base, tuple(sorted(meta["baseParams"].items())))
             if identity not in cache:
-                cache[identity] = builtin.evaluate_rules(sample, {base: meta["baseParams"]}, truncated=truncated)[base]
+                cache[identity] = assembly.evaluate(programs, sample, truncated=truncated)[base]
             match = cache[identity]["matched"]
             if not offset and match is None:
                 base_reason = cache[identity]["reason"]
@@ -128,11 +132,12 @@ def evaluate(plan, sid, bars, snapshots, truncated, cache):
     reason = ("前值未知" if signal is None else "新进入" if signal else "持续符合") if matched else (
         "退出" if previous and matched is False else "未符合")
     if matched is None:
-        reason = next((v["reason"] for v in today["values"] if v.get("reason")), base_reason or "内置条件依据不足")
-    elif signal and any(m.get("metric") == "member" and results[1]["values"][i]["value"] == 0
-                        and today["values"][i]["value"] == 1 for i, m in enumerate(d["measures"])):
+        reason = next((v["reason"] for v in today["readings"].values() if v.get("reason")), base_reason or "内置条件依据不足")
+    elif signal and any(m.get("metric") == "member" and results[1]["readings"][f"v{i}"]["value"] == 0
+                        and today["readings"][f"v{i}"]["value"] == 1 for i, m in enumerate(d["measures"])):
         reason = "入组后新进入"
     return dict(matched=matched, changed=signal, status="evaluated" if matched is not None else
                 "business" if "历史" in reason else "missing", reason=reason,
-                measurements=dict(values=today["values"], checks=today["checks"], previous=previous,
-                                  priorValues=results[1]["values"] if len(results) > 1 else [], type=d["display"]["type"]))
+                readings=today["readings"], tests=today["tests"],
+                priorMatch=previous, label=d["display"]["type"],
+                priorReadings=results[1]["readings"] if len(results) > 1 else {})

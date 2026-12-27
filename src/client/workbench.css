@@ -93,8 +93,7 @@
   align-items: center;
   /* 首尾自动外边距负责居中；内容溢出时自动归零，首项仍从可以滚动到的左缘开始。 */
   justify-content: flex-start;
-  /* 六个中文页签各 80px，另留 40px 显示进度。空间不足时先缩小五处间距。 */
-  --ds-nav-gap: clamp(0px, 20% - 104px, 24px);
+  --ds-nav-gap: 8px;
   gap: var(--ds-nav-gap);
   min-width: 0;
   overflow-x: auto;
@@ -166,8 +165,24 @@
 
 /* 页签在窄栏可横向滚动；宽屏给足左右留白，六个中英文标签仍在同一行内可点。 */
 .dailyscreen-workbench .ds-nav button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   padding: 4px 12px;
   font-size: var(--ds-size-body);
+}
+.dailyscreen-workbench .ds-nav-name { width: max-content; }
+.dailyscreen-workbench[data-dailyscreen-tight='true'] .ds-nav button {
+  position: relative;
+  overflow: clip;
+  min-height: 32px;
+}
+/* 保留完整文字的固有宽度，便于语言切换和重新展开时测量。 */
+.dailyscreen-workbench[data-dailyscreen-tight='true'] .ds-nav-name {
+  position: absolute;
+  visibility: hidden;
 }
 
 .dailyscreen-workbench .ds-nav .ds-data-tab { position: relative; }

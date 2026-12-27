@@ -13,6 +13,7 @@ from . import board_statistics, builtin, daily, history, indicators, parameters,
 from .admission import digest
 from .formula import TREND, Series, compile_formula
 from .models import invalid, normalize_date
+from .readings import unit_name
 
 READ = "monitoring.daily.creation"
 APPLY = "monitoring.daily.publish"
@@ -210,20 +211,30 @@ def compare(a, op, b):
 
 
 def evaluate(d, fields, bars, series, facts, base):
-    values = [reading(m, compiled, bars, series, facts) for m, (_, compiled) in zip(d["measures"], fields)]
+    readings = {}
+    for i, (m, (info, compiled)) in enumerate(zip(d["measures"], fields)):
+        result = reading(m, compiled, bars, series, facts)
+        end = len(bars) - 1 - m.get("offset", 0)
+        width = info.get("minBars")
+        if "window" in m:
+            width = m["window"] + int(m["metric"] != "volume")
+        start = end + 1 - width if width else -1
+        readings[f"v{i}"] = dict(result, unit=unit_name(info["unit"]),
+                                 start=bars[start].date if start >= 0 else None,
+                                 end=bars[end].date if end >= 0 else None)
     checks = []
     for col, op, r in d["conditions"]:
         if isinstance(r, dict):
-            other = values[r["column"]]["value"]
+            other = readings[f"v{r['column']}"]["value"]
             r = None if other is None else r["factor"] * other
-        checks.append(compare(values[col]["value"], op, r))
+        checks.append(compare(readings[f"v{col}"]["value"], op, r))
     if d["join"] == "all":
         matched = False if False in checks else None if None in checks else True
     else:
         matched = True if True in checks else None if None in checks else False
     if base is not True:
         matched = base
-    return dict(values=values, checks=checks, matched=matched)
+    return dict(readings=readings, tests={f"test{i}": v for i, v in enumerate(checks)}, matched=matched)
 
 
 def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
@@ -239,6 +250,8 @@ def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
             params = previous.get("baseParams") or builtin.DEFAULTS[base]
         else:
             params = parameters.enabled({base: dict(config[base], enabled=True)})[base]
+    from . import assembly
+    programs = assembly.compile_rules({base: params}) if base else {}
     info, pool = daily.snapshot(conn, target, now, limit, allowed=allowed)
     imports, dismissed = business_facts(conn, target)
     original = previous and previous["definition"]
@@ -256,7 +269,7 @@ def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
         if reason:
             baseline = None
         elif base:
-            outcome = builtin.evaluate_rules(bars, {base: params}, truncated=basis.get("calendarTruncated", False))[base]
+            outcome = assembly.evaluate(programs, bars, truncated=basis.get("calendarTruncated", False))[base]
             baseline = outcome["matched"]
             if baseline is None:
                 reason = outcome["reason"]
@@ -287,7 +300,7 @@ def trial(core, conn, now, target, d, fields, allowed=None, previous=None):
     sort = d["display"]["sort"]
     direction = 1 if d["display"]["direction"] == "asc" else -1
     def order(item):
-        value = item["values"][sort]["value"]
+        value = item["readings"][f"v{sort}"]["value"]
         return value is None, direction * (value or 0), item["securityId"]
     items.sort(key=order)
     return dict(targetDate=target.isoformat(), importDays=limit, coverage=info, counts=counts, performance=performance,
@@ -471,7 +484,7 @@ def comparison_report(result, d, snapshot, stamp):
         lines.append(f"| {labels[key]} | {group['total']} | {group['valid']} | {fmt(group['median'])} |")
     lines.extend(["", "| 证券 | 分组 | 按指标顺序的读数 | 后 5 日 (%) |", "|---|---|---|---:|"])
     for r in result["items"]:
-        readings = "、".join(text(v.get("reason") or fmt(v["value"])) for v in r["values"])
+        readings = "、".join(text(v.get("reason") or fmt(v["value"])) for v in r["readings"].values())
         forward = r["forward"]
         lines.append(f"| {text(r['name'])} {r['securityId']} | {labels[r['group']]} | {readings} | "
                      + str(forward.get("excluded") or fmt(forward.get("returnPct"))) + " |")

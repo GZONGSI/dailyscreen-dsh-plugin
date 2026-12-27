@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import date
 
 from ..market import store as market
 from ..statistics.store import current_groups
-from . import builtin, daily, pages, parameters as p
+from . import builtin, daily, pages, parameters as p, readings
 from .models import invalid, normalize_date
 
 BOARD = "monitoring.daily.board"
@@ -79,7 +80,7 @@ def published(conn, day, evaluation_id, only, *, subscriptions=None):
         elif events == ["matched"]:
             condition = " AND json_extract(outcome,'$.matched')=1"
         rows = {
-            sid: json.loads(raw)
+            sid: readings.load(raw, meta)
             for sid, raw in conn.execute(
                 "SELECT security_id,outcome FROM daily_outcomes WHERE evaluation_id=?" + condition, (eid,)
             )
@@ -90,22 +91,20 @@ def published(conn, day, evaluation_id, only, *, subscriptions=None):
 
 def kind(key, item):
     key = item.get("ruleId", key)
-    m = item["measurements"]
+    if item.get("status") == "insufficient":
+        return "样本不足"
     if not item["matched"]:
         return "未知" if item["matched"] is None else "未符合"
-    if key == "volumeMove":
-        return {"up": "上涨", "down": "下跌"}.get(m["direction"], "方向变化")
-    if key == "steadyRise":
-        return {"shrink": "量缩", "expand": "量增", "flat": "量平"}.get(m["volumeClass"], "量能未知")
-    if key not in builtin.DEFAULTS:
-        return m.get("type") or "符合"
-    return ["未达标", "初步反弹", "接近前高", "收复前高"][m["stage"]]
+    label = item.get("label")
+    if key == "volumeMove" and label in ("先涨后跌", "先跌后涨"):
+        return "方向变化"
+    return label or "符合"
 
 
 def volume_signal_label(item, bars, params):
     """仅补充榜单说明。单日达标必触发信号，原发布没有保存昨日方向。"""
-    m = item["measurements"]
-    if not m["single"]["matched"]:
+    m = item.get("details", {})
+    if not m.get("single", {}).get("matched"):
         if item["changed"] is None:
             return "信号未知"
         if not item["changed"]:
@@ -118,7 +117,10 @@ def volume_signal_label(item, bars, params):
         if previous["matched"] is None:
             return "前值未知"
         if previous["matched"]:
-            return "同向再触发" if previous["direction"] == m["single"]["direction"] else "转向"
+            direction = item["readings"].get("singleDirection", {}).get("value")
+            if direction is None:
+                return "方向未知"
+            return "同向再触发" if readings.MOVE[previous["direction"]] == direction else "转向"
     return "新进入"
 
 
@@ -192,8 +194,10 @@ def selected_slice(key,rows,definition,slice_id):
     def matches(sid,item):
         if slice_id=="scope":
             return True
-        if slice_id=="unknown":
-            return item["matched"] is None
+        if slice_id == "insufficient":
+            return item["status"] == "insufficient"
+        if slice_id == "unknown":
+            return item["matched"] is None and item["status"] != "insufficient"
         if slice_id=="changed":
             return item["changed"] is True
         if slice_id.startswith("near:"):
@@ -207,12 +211,13 @@ def selected_slice(key,rows,definition,slice_id):
 def published_counts(conn, target, *, exclude=None):
     """只取其他方案的页签数字，避免解析整日全部发布及逐项证据。"""
     return {
-        key: dict(subjects=n, matched=matched, changed=changed, evaluated=evaluated)
-        for key, n, matched, changed, evaluated in conn.execute(
+        key: dict(subjects=n, matched=matched, changed=changed, evaluated=evaluated, insufficient=short)
+        for key, n, matched, changed, evaluated, short in conn.execute(
             """SELECT c.rule_key, count(o.security_id),
                       count(CASE WHEN json_extract(o.outcome, '$.matched')=1 THEN 1 END),
                       count(CASE WHEN json_extract(o.outcome, '$.changed')=1 THEN 1 END),
-                      count(json_extract(o.outcome, '$.matched'))
+                      count(json_extract(o.outcome, '$.matched')),
+                      count(CASE WHEN json_extract(o.outcome,'$.status')='insufficient' THEN 1 END)
                FROM daily_current c LEFT JOIN daily_outcomes o USING(evaluation_id)
                WHERE c.target_date=? AND c.rule_key IS NOT ? GROUP BY c.rule_key""",
             (target, exclude),
@@ -225,7 +230,7 @@ def with_chart(item, rid, params, window, bars, basis):
     size = window or {
         "volumeMove": 15,
         "steadyRise": params.get("days", 20),
-        "drawdownRepair": item["measurements"].get("age", 15) + 5,
+        "drawdownRepair": (item["readings"].get("age", {}).get("value") or 15) + 5,
     }.get(rid, params.get("custom", {}).get("display", {}).get("chart", 60))
     chart = []
     if item["basis"]["digest"] == basis["digest"]:
@@ -236,25 +241,45 @@ def with_chart(item, rid, params, window, bars, basis):
     return row
 
 
-def membership_changes(conn, catalog, part):
-    """与同方案同交易日的前一份留存名单比较，不受当前分组、筛选或分页影响。"""
-    previous = conn.execute(
+def membership_changes(conn, core, key, part):
+    """略过重复名单。每个方案只缓存最近查过的一份对照，筛选和翻页复用。"""
+    from .publications import members
+
+    identity = part["evaluationId"]
+    cached = core.monitoring.last_changes.get(key)
+    if cached and cached[0] == identity:
+        return cached[1]
+    after = {sid for sid, row in part["rows"].items() if row["matched"] is True}
+    result = None
+    stamp = None
+    for prior, at, current in conn.execute(
         """SELECT old.evaluation_id, old.published_at, cur.published_at
            FROM daily_evaluations cur JOIN daily_evaluations old
            ON old.rule_key=cur.rule_key AND old.target_date=cur.target_date
-           WHERE cur.evaluation_id=? AND old.rowid<cur.rowid ORDER BY old.rowid DESC LIMIT 1""",
-        (part["evaluationId"],),
-    ).fetchone()
-    if not previous:
-        return None
-    before = {row[0] for row in conn.execute(
-        """SELECT security_id FROM daily_outcomes WHERE evaluation_id=?
-           AND json_extract(outcome,'$.matched')=1""", (previous[0],)
-    )}
-    after = {sid for sid, row in part["rows"].items() if row["matched"] is True}
-    return dict(previousAt=previous[1], currentAt=previous[2],
-                added=sorted(after - before), removed=sorted(before - after),
-                names=catalog.names_for(sorted(before ^ after)))
+           WHERE cur.evaluation_id=? AND old.rowid<cur.rowid ORDER BY old.rowid DESC""",
+        (identity,),
+    ):
+        before, _ = members(conn, prior)
+        if before != after:
+            result = dict(previousAt=at, currentAt=stamp or current,
+                          added=sorted(after - before), removed=sorted(before - after),
+                          names=core.catalog.names_for(sorted(before ^ after)))
+            break
+        stamp = at
+    core.monitoring.last_changes[key] = (identity, result)
+    return result
+
+
+def sample_reason(item, rid, params, days):
+    """沿用原评估的行情起点和窗口，历史名单不读取最新日线推算样本。"""
+    first = item["basis"].get("firstDate")
+    field = {"steadyRise": "days", "drawdownRepair": "peakDays"}.get(rid)
+    if first and field and first >= days[0].isoformat():
+        available = len(days) - bisect_left(days, date.fromisoformat(first))
+        required = params[field]
+        if available < required:
+            return f"已有 {available}/{required} 个交易日，还需 {required - available} 个交易日"
+    return "样本不足，待积累足够的交易日后评估"
 
 
 def board(conn, core, key, days, frames, payload, *, inputs=None):
@@ -266,6 +291,7 @@ def board(conn, core, key, days, frames, payload, *, inputs=None):
             changed=sum(r["changed"] is True for r in rows),
             subjects=len(rows),
             evaluated=sum(r["matched"] is not None for r in rows),
+            insufficient=sum(r["status"] == "insufficient" for r in rows),
         )
     part = frames.get(key)
     rid = part["params"].get("plan", {}).get("ruleId", key) if part else key
@@ -284,6 +310,8 @@ def board(conn, core, key, days, frames, payload, *, inputs=None):
             groups.setdefault(gid, gid)
         if not matches(sid,item) and sid != payload.get("focus"):
             continue
+        if item["status"] == "insufficient":
+            item = dict(item, reason=sample_reason(item, rid, part["params"], days))
         items.append(dict(
             item, name=names.get(sid, sid), kind=kind(key, item), chart=[],
             fitDays=part["params"]["days"] if rid == "steadyRise" else None,
@@ -298,7 +326,7 @@ def board(conn, core, key, days, frames, payload, *, inputs=None):
             items[i] = with_chart(item, rid, part["params"], payload.get("chartDays"), bars, basis)
     gaps = []
     for sid, row in rows.items():
-        if row["matched"] is not None:
+        if row["matched"] is not None or row["status"] == "insufficient":
             continue
         status = row["status"]
         reason = row["reason"]
@@ -379,7 +407,7 @@ def read(core, operation, payload, *, trial=None):
             if not payload.get("evaluationId"):
                 result["counts"].update(published_counts(conn, target, exclude=key))
                 if key in frames and "slice" in payload:
-                    result["changes"] = membership_changes(conn, core.catalog, frames[key])
+                    result["changes"] = membership_changes(conn, core, key, frames[key])
         months = market.calendar_months(conn)
         dates = [
             d.isoformat()

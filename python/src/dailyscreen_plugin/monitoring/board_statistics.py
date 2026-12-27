@@ -122,26 +122,26 @@ def transition(key, item, params, next_item):
         return "同类" if boards.kind(key, item) == boards.kind(key, next_item) else "改变类型"
     if next_item["matched"]:
         return "持续"
-    m = next_item["measurements"]
-    slope = not builtin.reached(m["slopePct"], params["slopePct"])
-    noise = not builtin.reached(params["residualPct"], m["residualPct"])
+    m = next_item["readings"]
+    slope = not builtin.reached(m["slopePct"]["value"], params["slopePct"])
+    noise = not builtin.reached(params["residualPct"], m["residualPct"]["value"])
     return "两项同时退出" if slope and noise else "斜率不足" if slope else "波动超限"
 
 
 def repair_progress(m, goal, limit, following):
-    if m["stage"] >= goal:
+    if m["stage"]["value"] >= goal:
         return "已跳级达到", 0
     for elapsed, r in following:
-        if m["age"] + elapsed > limit:
+        if m["age"]["value"] + elapsed > limit:
             return "超期", None
         if not r or r["matched"] is None:
             return "出范围或缺数据", None
-        n = r["measurements"]
-        if n.get("peakDate") != m["peakDate"]:
+        n = r["readings"]
+        if n.get("peakDate", {}).get("value") != m["peakDate"]["value"]:
             return "周期中断", None
-        if n.get("lowDate") != m["lowDate"]:
+        if n.get("lowDate", {}).get("value") != m["lowDate"]["value"]:
             return "新低重置", None
-        if n.get("stage", 0) >= goal:
+        if (n.get("stage", {}).get("value") or 0) >= goal:
             return "达到", elapsed
     return "未结束", None
 
@@ -235,7 +235,10 @@ def calculate(core, now, key, days, floor, payload):
                 )
             )
             if item["matched"] is None:
-                groups["gaps"][GAPS.get(item["status"], "未知")].append(idx)
+                if item["status"] == "insufficient":
+                    groups["insufficient"]["样本不足"].append(idx)
+                else:
+                    groups["gaps"][GAPS.get(item["status"], "未知")].append(idx)
                 continue
             assessed.append(idx)
             if rule not in builtin.DEFAULTS:
@@ -243,16 +246,16 @@ def calculate(core, now, key, days, floor, payload):
                     groups["命中类型"][kind].append(idx)
                     if item["changed"] is not None:
                         groups["条件变化"]["新进入" if item["changed"] else "持续符合"].append(idx)
-                elif item["measurements"].get("previous") is True:
+                elif item.get("priorMatch") is True:
                     groups["条件变化"]["退出"].append(idx)
             if not item["matched"]:
                 continue
             matched.append(idx)
-            m = item["measurements"]
+            m = item["readings"]
             if item["changed"] is None:
                 groups["uncertain"]["信号未知"].append(idx)
             if rule == "steadyRise":
-                streak = m["streak"]
+                streak = m["streak"]["value"]
                 bucket = (
                     "1 日"
                     if streak == 1
@@ -262,7 +265,9 @@ def calculate(core, now, key, days, floor, payload):
                     if streak <= 10
                     else "11 日以上"
                 )
-                groups["streak"][bucket + ("（前史截断）" if m["streakTruncated"] else "")].append(idx)
+                if item.get("details", {}).get("streakTruncated"):
+                    bucket += "（前史截断）"
+                groups["streak"][bucket].append(idx)
             if item["changed"]:
                 hits.append((sid, idx))
                 signal_counts[sid] += 1
@@ -287,7 +292,7 @@ def calculate(core, now, key, days, floor, payload):
                     (1, 3, "初步 → 收复"),
                     (2, 3, "接近 → 收复"),
                 ):
-                    if m["stage"] != origin:
+                    if m["stage"]["value"] != origin:
                         continue
                     following = ((j - i, comparable(j, v).get(sid)) for j in range(i + 1, len(days)))
                     outcome, elapsed = repair_progress(m, goal, params["maxDays"], following)

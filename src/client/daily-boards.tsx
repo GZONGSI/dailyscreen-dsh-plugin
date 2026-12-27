@@ -14,6 +14,7 @@ import {
   kinds,
   origins,
   rules,
+  signalHints,
   states,
   typeHeaders,
   type Board,
@@ -25,7 +26,7 @@ import {
 import { boardChoices, monitorChoice, type MonitorPreferences } from './monitor-preferences.ts'
 import { preferenceKey, remember, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
-import { scopeName, query, type Hub, type Params } from './hub-model.ts'
+import { previewCoverage, scopeName, query, type Hub, type Params } from './hub-model.ts'
 import { pageSize, useResultPage } from './hub-page.ts'
 import { PageControls } from './hub-list.tsx'
 import { HubIcon } from './hub-icons.tsx'
@@ -38,11 +39,6 @@ const layouts = [
   { label: '走势墙', icon: 'grid' },
   { label: '左右分栏', icon: 'columns' },
 ] as const
-const signalHints: Record<Rule, string> = {
-  volumeMove: '单日达标即触发信号。仅两日达标时，首次触发或方向反转才计入。',
-  steadyRise: '首次符合或重新符合稳步上升条件时触发信号，持续符合不重复计入。',
-  drawdownRepair: '本轮低点后首次达到初步反弹、接近前高或收复前高时触发信号，同一阶段不重复计入。',
-}
 const allMatchesHint = '所选交易日符合规则的全部股票，包括触发信号和持续符合的股票。'
 const observationFilters: Record<string, string> = { '@observed': '在观察组内', '@unobserved': '不在观察组' }
 
@@ -325,8 +321,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         (!keyword||(r.securityId + r.name).toLowerCase().includes(keyword)),
     )
     .sort((a, b) => {
-      const x = sortMetric.read(a.measurements),
-        y = sortMetric.read(b.measurements)
+      const x = sortMetric.read(a.readings),
+        y = sortMetric.read(b.readings)
       const delta = x == null ? (y == null ? 0 : 1) : y == null ? -1 :
         (typeof x==='string'||typeof y==='string'?String(x).localeCompare(String(y),'zh-CN'):Number(x)-Number(y)) * (asc ? 1 : -1)
       return delta || a.securityId.localeCompare(b.securityId)
@@ -360,6 +356,17 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     selectStock(s)
     setInspecting(true)
   }
+  const stockCheck = (s: Stock) => hub && (
+    <input type="checkbox" aria-label={'选取' + s.name} checked={marked.has(s.securityId)}
+      onClick={e => e.stopPropagation()} onChange={() => toggle(s.securityId)} />
+  )
+  // 复选框和查看详情是两个独立的点击目标，键盘也可以分别聚焦。
+  const stockCard = (s: Stock, button: React.ReactElement) => (
+    <div className="db-stock-card" key={s.securityId}>
+      {hub && <label>{stockCheck(s)}</label>}
+      {button}
+    </div>
+  )
   const name = (s: Stock) => (
     <button
       className="db-name"
@@ -408,7 +415,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   }, [retrying])
   const gaps = board?.gaps ?? []
   const shortCalendar = gaps.filter(g => g.status === 'calendar')
-  const shortSeries = gaps.filter(g => g.status === 'insufficient')
   const missing = gaps.filter(g => g.status === 'missing')
   const filtered = Object.values(filters).some(Boolean)
   const search = (
@@ -428,7 +434,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       : !count.subjects
         ? '当日监控范围为空。'
         : !count.evaluated
-          ? shortCalendar.length ? '交易日历覆盖不足，暂时无法确认回撤周期。' : '当日样本均有缺口，暂时无法判定。'
+          ? count.insufficient === count.subjects ? '样本不足，积累足够的交易日后即可评估。'
+            : shortCalendar.length ? '交易日历覆盖不足，暂时无法确认回撤周期。' : '当日暂无可评估的股票。'
           : !count.matched
             ? '评估完成，当日没有符合条件的股票。'
             : !view && !count.changed
@@ -447,7 +454,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       setBusy(false)
     }
   }
-  const [pending,setPending]=React.useState<{ruleKey:string;targetDate:string;snapshot:string;subjects:number;matched:number;changed:number;unknown:number}>()
+  const [pending,setPending]=React.useState<{ruleKey:string;targetDate:string;snapshot:string;subjects:number;matched:number;changed:number;unknown:number;insufficient:number}>()
   React.useEffect(()=>setPending(undefined),[key,date,adjust,props.active,view,hub?.plan.version,pinned,historical])
   async function evaluate(confirm=false) {
     setBusy(true)
@@ -493,7 +500,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               {view !== 2 && count && <>
                 {' '}{count.subjects} 只
                 {count.evaluated < count.subjects && <> · 可评估 {count.evaluated} 只
-                  <button className="ih-gap-link" onClick={() => chooseSlice('unknown')}>缺口 {count.subjects - count.evaluated} 只</button>
+                  {!!gaps.length && <button className="ih-gap-link" onClick={() => chooseSlice('unknown')}>数据缺口 {gaps.length} 只</button>}
                 </>}
               </>}
             </small>
@@ -520,7 +527,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         </div>
         {pinned&&<div className="ih-head ih-origin">
           <small>{rescreen ? '仅预览，不改变当日名单' :
-            '正在查看'+(hub.route.evaluationId?'原发布':'指定版本回算')+' · 方案 v'+(board?.meta?.version??'…')}</small>
+            '正在查看'+(hub.route.evaluationId?'历史名单':'指定版本试算')+' · 方案 v'+(board?.meta?.version??'…')}</small>
           <button onClick={()=>hub.replace({section:'board',planId:key})}>{rescreen ? '返回当日名单' : '查看当前结果'}<HubIcon name="next" size={14}/></button>
         </div>}
       </div>}
@@ -668,7 +675,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       )}
       {!historical&&!pinned&&pending&&pending.ruleKey===key&&pending.targetDate===date&&<div className="ih ih-summary" role="alertdialog" aria-label="核对正式评估">
         <b>{boardName} · {date} · 完整范围 {pending.subjects} 只</b>
-        <p>符合 {pending.matched} · 信号 {pending.changed} · 未知 {pending.unknown}。按当日方案发布，可能发起或推进跟踪。相同依据复用原发布，临时筛选不参与。</p>
+        <p>符合 {pending.matched} · 信号 {pending.changed}{previewCoverage(pending)}。按当日方案发布，可能发起或推进跟踪。相同依据复用原发布，临时筛选不参与。</p>
         <div className="ih-actions"><button onClick={()=>setPending(undefined)} disabled={busy}>取消</button>
           <button className="ih-primary" disabled={busy} onClick={()=>void evaluate(true)}>确认正式评估</button>
         </div>
@@ -725,15 +732,14 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               </span>
               {filtered&&<button className="db-reset" onClick={()=>filter(clearFilters)}>清除筛选</button>}
               {board.cursor&&<PageControls index={page} total={rows.length} pageSize={pageSize} go={n=>selectStock(rows[n*pageSize]!)}/>}
-              {!!board.gaps.length && (
+              {!!gaps.length && (
                 <details>
                   <summary>
-                    缺口 {gaps.length}
+                    数据缺口 {gaps.length}
                     {!!shortCalendar.length && ` · 交易日历不足 ${shortCalendar.length}`}
-                    {!!shortSeries.length && ` · 首根日线后样本不足 ${shortSeries.length}`}
                     {!!missing.length && ` · 行情或前史缺失 ${missing.length}`}
                   </summary>
-                  {board.gaps.map((g) => (
+                  {gaps.map((g) => (
                     <p key={g.securityId}>
                       {g.securityId}　{g.reason}
                     </p>
@@ -746,7 +752,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               detail.loading?<p role="status">正在读取第 {page+1} 页走势与依据…</p>:
               !rows.length ? (
               <div className="db-empty">
-                <span>{filtered&&board.items.length?'当前筛选没有匹配的股票。':hub?.route.slice&&board.meta?'当前名单没有股票。':empty}</span>
+                <span>{filtered&&board.items.length?'当前筛选没有匹配的股票。':slice==='insufficient'&&board.meta?'当日没有样本不足的股票。':hub?.route.slice&&board.meta?'当前名单没有股票。':empty}</span>
                 {filtered&&!!board.items.length?<button onClick={()=>filter(clearFilters)}>清除筛选</button>:
                   !view && !!count?.matched && <button onClick={() => chooseSlice('matched')}>查看全部符合 {count.matched} 只</button>}
                 {hub && !filtered && !count?.matched && board.funnel?.some(f=>f.near>0) && (
@@ -790,8 +796,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                   <tbody>
                     {detail.items.map((s) => (
                       <tr key={s.securityId} data-selected={selected === s.securityId} onClick={() => inspect(s)}>
-                        <td>{hub&&<input type="checkbox" aria-label={'选取'+s.name} checked={marked.has(s.securityId)}
-                          onClick={e=>e.stopPropagation()} onChange={()=>toggle(s.securityId)}/>}{name(s)}</td>
+                        <td>{stockCheck(s)}{name(s)}</td>
                         <td>
                           <Signal rule={ruleId} stock={s} />
                         </td>
@@ -800,7 +805,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                         </td>
                         {columns.map(f => (
                           <td data-label={indicators[f]!.label} key={f}>
-                            {metric(f, s.measurements)}
+                            {metric(f, s.readings)}
                           </td>
                         ))}
                         <td>
@@ -820,8 +825,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               </div>
             ) : layout === 1 ? (
               <div className="db-wall">
-                {detail.items.map((s) => (
-                  <button key={s.securityId} type="button" aria-haspopup="dialog"
+                {detail.items.map((s) => stockCard(s,
+                  <button type="button" aria-haspopup="dialog"
                     data-selected={selected === s.securityId} onClick={() => inspect(s)}>
                     <span className="db-wall-heading">
                       <strong className="db-wall-name" aria-description={s.name}>{s.name}</strong>
@@ -836,8 +841,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ) : (
               <div className="db-split">
                 <aside aria-label="榜单股票">
-                  {detail.items.map((s) => (
-                    <button key={s.securityId} aria-pressed={s === current} onClick={() => selectStock(s)}>
+                  {detail.items.map((s) => stockCard(s,
+                    <button type="button" aria-pressed={s === current} onClick={() => selectStock(s)}>
                       <span className="db-stock-heading">
                         <strong aria-description={s.name}>{s.name}</strong>
                         <Signal rule={ruleId} stock={s} />
@@ -845,7 +850,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                       <span className="db-stock-meta">
                         <small>{s.securityId}</small>
                         <small aria-description={sortMetric.label}>
-                          {sort === 'matchedMultiple' ? '量比' : sortMetric.label} {metric(sort, s.measurements)}
+                          {sort === 'matchedMultiple' ? '量比' : sortMetric.label} {metric(sort, s.readings)}
                         </small>
                       </span>
                     </button>

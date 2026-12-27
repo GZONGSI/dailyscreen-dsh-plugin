@@ -36,6 +36,22 @@ const PANEL_LABEL = 'DailyScreen'
 /** 面板上的调用按钮文案（与 src/client/index.tsx 一致）。 */
 const CALL_BUTTON = '执行一次测试调用'
 
+async function moduleNavFits(evaluate, surface, iconsOnly) {
+  return poll(() => evaluate(`(() => {
+    const nav = document.querySelector('[data-dailyscreen-surface="${surface}"] .ds-nav')
+    if (!nav?.clientWidth || nav.scrollWidth > nav.clientWidth + 1) return false
+    const tabs = [...nav.querySelectorAll('button')]
+    return tabs.length === 6 && new Set(tabs.map(b => b.querySelector('svg path')?.getAttribute('d'))).size === 6 &&
+      tabs.every(button => {
+        const name = button.querySelector('.ds-nav-name')
+        const icon = button.querySelector('svg[aria-hidden=true]')
+        if (!icon?.getBoundingClientRect().width || !name?.textContent) return false
+        return ${iconsOnly} ? !button.innerText.trim() && button.ariaLabel === name.textContent && !!button.ariaDescription
+          : button.innerText.trim() === name.textContent
+      })
+  })()`), 3000)
+}
+
 async function verifyGlobalProgress({ evaluate, setViewport, assert, label }) {
   // 固定轮次状态，覆盖快任务与异常，避免在验收时触发真实行情采集。
   await setViewport(1440, 900)
@@ -2078,6 +2094,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         writeFileSync(path.join(directory, label + '-' + name + '.png'), Buffer.from(screenshot.result.data, 'base64'))
       }
       assert(await candidateToolbarFits(false), `${label}：主区候选六个入口在一行且样式已生效`)
+      assert(await moduleNavFits(evaluate, 'main', false), `${label}：主区六个模块各显示独立图标和完整名称`)
       await captureCandidate('候选主区')
       const queueLayout = () => evaluate(`(() => {
         const toggle = document.querySelector('.ds-candidate-queue-toggle')
@@ -3666,6 +3683,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         }, 15_000)
         assert(measuredRail && railFacts.icons && railFacts.oneRow && railFacts.overflow <= 1,
           `${label}：真实会话右栏候选工具栏为六个同行图标（${JSON.stringify(railFacts)}）`)
+        assert(await moduleNavFits(evaluate, 'session', true), `${label}：窄栏六个模块只显示图标，保留完整名称和提示`)
         const directory = process.env.DAILYSCREEN_CANDIDATE_EVIDENCE_DIR
         if (directory && railFacts) {
           const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)

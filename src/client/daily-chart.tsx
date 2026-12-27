@@ -18,12 +18,12 @@ export function Chart({stock,rule,choose,selected}:ChartProps) {
 
 function plotChart({ stock, rule, choose, selected }:ChartProps) {
   const bars = stock.chart
-  const m = stock.measurements
+  const { readings: m, details: { intercept, beta } = {} } = stock
   const move = rule === 'volumeMove'
   // 只在原回归窗口内画拟合线，缩短图窗时仍按真实交易日序号取值。
   const start = bars.length - (stock.fitDays ?? bars.length)
-  const fit = rule === 'steadyRise' && m.intercept != null
-    ? bars.slice(Math.max(0, start)).map((_, i) => Math.exp(m.intercept! + m.beta! * (i - Math.min(0, start)))) : []
+  const fit = rule === 'steadyRise' && intercept != null && beta != null
+    ? bars.slice(Math.max(0, start)).map((_, i) => Math.exp(intercept + beta * (i - Math.min(0, start)))) : []
   const prices = [...bars.map((b) => b[1]), ...fit].filter((x): x is number => x != null)
   if (!prices.length) return <small>原行情缺失或已更正</small>
   const w = 160,
@@ -88,8 +88,8 @@ function plotChart({ stock, rule, choose, selected }:ChartProps) {
           />
         )}
         {rule === 'drawdownRepair' &&
-          [m.peak, m.low].map((v, i) =>
-            v == null ? null : (
+          [m.peak?.value, m.low?.value].map((v, i) =>
+            typeof v !== 'number' ? null : (
               <line
                 key={i}
                 x1="0"
@@ -106,7 +106,7 @@ function plotChart({ stock, rule, choose, selected }:ChartProps) {
           <path key={color} d={d} stroke={color} strokeWidth={1.75} fill="none" strokeLinecap="round" />
         ))}
         {points.map((point, i) =>
-          point && (i === points.length - 1 || point.date === m.peakDate || point.date === m.lowDate) ? (
+          point && (i === points.length - 1 || point.date === m.peakDate?.value || point.date === m.lowDate?.value) ? (
             <circle
               key={point.date}
               cx={point.x}
@@ -128,18 +128,18 @@ export function WallMetrics({ rule, model, sort, stock }: {
   stock: Stock
 }) {
   const { columns, indicators, metric } = model
-  const m = stock.measurements
+  const m = stock.readings
   if (rule === 'volumeMove') {
     const maximum = indicators.matchedMultiple!.read(m)
     return (
       <span className="db-wall-metrics">
         {(['single', 'pair'] as const).map(period => {
-          const window = m[period]
-          const change = window?.returnPct ?? 0
+          const pct = m[period + 'returnPct']?.value
+          const change = typeof pct === 'number' ? pct : 0
           const multiple = period + 'Multiple'
           // 非达标窗口的量比即使更大，也不参与默认排序。
           const ranked = sort === multiple || (sort === 'matchedMultiple' && maximum != null &&
-            window?.matched && window.multiple === maximum)
+            stock.details?.[period]?.matched && m[period + 'multiple']?.value === maximum)
           return (
             <span key={period}>
               <span className="db-wall-return">
@@ -183,7 +183,8 @@ export function RuleDetail({
   onClose: () => void
   onChanged?: () => void
 }) {
-  const m = s.measurements
+  const m = s.readings
+  const extreme = m.extreme?.value
   const [date,setDate]=React.useState(board.targetDate??'')
   if (!board.meta) return null
   const { columns, indicators, metric } = boardModel(rule, board.custom)
@@ -225,16 +226,16 @@ export function RuleDetail({
           <p>{board.custom?.formula ?? thresholds(rule, board.meta.params)}</p>
           {board.custom?.definition.base && board.custom.baseParams &&
             <p>{thresholds(board.custom.definition.base, board.custom.baseParams)}</p>}
-          {rule === 'volumeMove' && (m.extreme === 'high' || m.extreme === 'low') &&
-            <p>收盘价创近 {board.meta.params.extremeDays} 个交易日新{m.extreme === 'high' ? '高' : '低'}。</p>}
+          {rule === 'volumeMove' && (extreme === '新高' || extreme === '新低') &&
+            <p>收盘价创近 {board.meta.params.extremeDays} 个交易日{extreme}。</p>}
           {rule === 'volumeMove' && s.matched && s.changed == null && <p>{s.reason}</p>}
-          {rule === 'volumeMove' && s.changed && m.pair?.reason && <p>两日数据不足，{m.pair.reason}</p>}
-          {m.peakDate && (
+          {rule === 'volumeMove' && s.changed && s.details?.pair?.reason && <p>两日数据不足，{s.details.pair.reason}</p>}
+          {m.peakDate?.value && (
             <p>
-              前高 {m.peakDate} · 低点 {m.lowDate}
+              前高 {m.peakDate.value} · 低点 {m.lowDate?.value}
             </p>
           )}
-          {m.streakGap && <p>{m.streakGap}</p>}
+          {s.details?.streakGap && <p>{s.details?.streakGap}</p>}
           <small>
             判定日归类 {states[s.scope.classification ?? 'unknown']} · 当日观察组{' '}
             {s.scope.groupIds?.map((id) => board.groups[id] ?? id).join('、') || (s.scope.groupIds ? '无' : '未知')} ·

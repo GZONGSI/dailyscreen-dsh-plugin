@@ -36,7 +36,151 @@ class HubBase(MonitoringTestBase):
         )
 
 
+class ReadingTests(HubBase):
+    def test_today_board_and_rule_use_the_same_saved_values_without_rewriting_history(self):
+        import json
+        from dailyscreen_plugin.monitoring import boards, review
+
+        request = dict(ruleKey="volumeMove", targetDate=TARGET)
+        published = self.command(daily.RUN, request)["evaluations"][0]
+        eid, sid = published["evaluationId"], "600519.SH"
+        query = "SELECT outcome FROM daily_outcomes WHERE evaluation_id=? AND security_id=?"
+        with self.core.storage.transaction() as conn:
+            row = json.loads(conn.execute(query, (eid, sid)).fetchone()[0])
+            self.assertNotIn("measurements", row)
+            self.assertEqual(row["readings"]["singlemultiple"]["unit"], "倍")
+            self.assertEqual(row["readings"]["singlemultiple"]["end"], TARGET)
+            self.assertTrue(row["readings"]["singlemultiple"]["start"])
+            self.assertTrue(row["evidence"])
+            # 旧发布的原值刻意与现有行情不同，未达标窗口的量比更大。
+            saved = {k: row[k] for k in ("securityId", "scope", "basis", "status", "matched", "changed", "reason")}
+            saved["measurements"] = dict(
+                direction="up", extreme="high",
+                single=dict(matched=True, multiple=1.7794202907243735, returnPct=6.096774193548389),
+                pair=dict(matched=False, multiple=4.52, returnPct=1.5),
+            )
+            raw = daily._json(saved)
+            conn.execute("UPDATE daily_outcomes SET outcome=? WHERE evaluation_id=? AND security_id=?", (raw, eid, sid))
+
+        def select(items):
+            return next(r for r in items if r["securityId"] == sid)
+
+        board = self.core.read(boards.BOARD, dict(request, evaluationId=eid))
+        stock = select(board["items"])
+        self.assertNotIn("measurements", stock)
+        values = stock["readings"]
+        self.assertEqual(values["singlemultiple"]["value"], 1.7794202907243735)
+        self.assertEqual(values["extreme"]["value"], "新高")
+        self.assertIsNone(values["singlemultiple"]["start"])
+        self.assertEqual(review.ranking(board["meta"])[0](values), 1.7794202907243735)
+        for brief in (True, False):
+            today = self.read("today", targetDate=TARGET, brief=brief)
+            reason = next(r for r in select(today["items"])["reasons"] if r["evaluationId"] == eid)
+            self.assertEqual(reason["readings"]["singlemultiple"], values["singlemultiple"])
+            self.assertEqual(len(reason["readings"]), 5 if brief else len(values))
+        inspect = self.read("inspectRule", id="volumeMove", version=1, targetDate=TARGET, evaluationId=eid)
+        self.assertEqual(select(inspect["items"])["readings"], values)
+        report = self.core.read(daily.READ, dict(request, evaluationId=eid))["evaluations"][0]
+        self.assertEqual(select(report["items"])["readings"], values)
+        self.assertEqual(self.command(daily.RUN, request)["evaluations"][0], published)
+        self.assertEqual(self.core.storage.connection.execute(query, (eid, sid)).fetchone()[0], raw)
+
+    def test_mixed_rows_respect_explicit_unknown_and_saved_column_ids(self):
+        from dailyscreen_plugin.monitoring import readings, review
+
+        custom = dict(definition=dict(readings=[dict(id="ratio"), dict(id="price")]),
+                      display=dict(sort=1, direction="asc"), fields=[dict(unit="ratio"), dict(unit="yuan")])
+        meta = dict(ruleKey="plan1", params=dict(plan=dict(ruleId="myRule"), custom=custom), targetDate=TARGET)
+        unknown = dict(value=None, unit="*", reason="基准均量为零")
+        row = dict(readings=dict(ratio=unknown), measurements=dict(
+            values=[dict(value=9), dict(value=0)], previous=False, checks=[False], type="自选"))
+        item = readings.load(daily._json(row), meta)
+        self.assertEqual(item["readings"], dict(ratio=unknown, price=dict(value=0, unit="元")))
+        self.assertFalse(item["priorMatch"])
+        self.assertFalse(item["tests"]["test0"])
+        self.assertEqual(review.ranking(meta)[0](item["readings"]), 0)
+        del custom["definition"]["readings"]
+        del row["readings"]
+        item = readings.load(daily._json(row), meta)
+        self.assertEqual(item["readings"]["v0"], dict(value=9, unit="*"))
+        self.assertEqual(review.ranking(meta)[0](item["readings"]), 0)
+
+
+class DisplaySettingsTests(HubBase):
+    def test_original_aliases_are_not_extra_reasons_and_preview_does_not_publish(self):
+        self.command(daily.RUN, dict(targetDate=TARGET))
+        key = "volumeMove"
+        self.write("preferences", id=key, favorite=False, events=["signal", "changed", "hit", "matched"])
+        conn = self.core.storage.connection
+        before = conn.total_changes
+        data = self.read("todaySettings", targetDate=TARGET)
+        plan = next(p for p in data["plans"] if p["id"] == key)
+        self.assertEqual(plan["events"], ["matched"])
+        self.assertTrue(plan["published"])
+        self.assertEqual(plan["hits"]["changed"], ["600519.SH"])
+        selected = [s["securityId"] for s in self.read("today", brief=True)["items"]
+                    for r in s["reasons"] if r.get("planId") == key]
+        self.assertCountEqual(selected, plan["hits"]["matched"])
+        self.assertEqual(conn.total_changes, before)
+        self.write("saveTodaySettings", plans=[dict(id=key, events=[])])
+        self.assertEqual(self.read()["preferences"][key], dict(events=[], favorite=False))
+        self.assertFalse(any(r.get("planId") == key for s in self.read("today")["items"] for r in s["reasons"]))
+        self.assertEqual(self.read("todaySettings")["plans"], [dict(p, events=[]) if p["id"] == key else p
+                                                               for p in data["plans"]])
+
+    def test_invalid_batch_rolls_back_all_changes(self):
+        prior = self.read()["preferences"]
+        with self.assertRaises(DomainError):
+            self.write("saveTodaySettings", plans=[dict(id="steadyRise", events=["matched"])],
+                       batches=[dict(batchId="unknown", subscribed=False, events=[])])
+        self.assertEqual(prior, self.read()["preferences"])
+        with self.assertRaises(DomainError):
+            self.write("saveTodaySettings", plans=[dict(id="volumeMove", events=["unknown"])])
+        self.assertEqual(prior, self.read()["preferences"])
+
+
 class PlanTests(HubBase):
+    def test_plan_history_groups_by_members_and_signals_and_keeps_originals(self):
+        from dailyscreen_plugin.monitoring import boards
+
+        request = dict(ruleKey="volumeMove", targetDate=TARGET)
+        first = self.command(daily.RUN, request)["evaluations"][0]["evaluationId"]
+        # 同一秒有多次修订，数量相同但换股、仅信号改变也要看得出来。
+        with self.core.storage.transaction() as conn:
+            for i in range(2, 78):
+                conn.execute("""INSERT INTO daily_evaluations SELECT ?,target_date,rule_key,published_at,definition
+                                FROM daily_evaluations WHERE evaluation_id=?""", (str(i), first))
+                conn.execute("""INSERT INTO daily_outcomes SELECT ?,security_id,
+                            json_set(outcome,'$.label','上涨','$.details.single.matched',json('true'),
+                            '$.matched',json(iif(security_id='000001.SZ','true','false')),
+                            '$.changed',json(iif(security_id='000001.SZ' AND ?, 'true','false')))
+                            FROM daily_outcomes WHERE evaluation_id=?""", (str(i), i >= 3, first))
+            conn.execute("UPDATE daily_current SET evaluation_id='77' WHERE evaluation_id=?", (first,))
+
+        def read(**options):
+            return self.read("planHistory", **request, **options)
+
+        overview = read()
+        self.assertEqual(overview["total"], 77)
+        self.assertEqual(overview["current"]["evaluationId"], "77")
+        self.assertEqual(overview["records"], [])
+        changes = read(view="changes")["records"]
+        self.assertEqual([r["index"] for r in changes], [3, 2, 1])
+        self.assertEqual(changes[0]["signalAdded"], ["000001.SZ"])
+        self.assertEqual(changes[1]["added"], ["000001.SZ"])
+        self.assertEqual(changes[1]["removed"], ["600519.SH"])
+        self.assertEqual([r["index"] for r in read(view="all")["records"]], [77, 76, 75, 74, 73])
+        self.assertEqual(read(view="all", page=15)["records"][-1]["evaluationId"], first)
+        diff = self.core.read(boards.BOARD, dict(request, slice="matched"))["changes"]
+        self.assertEqual(diff["added"], ["000001.SZ"])
+        self.assertEqual(diff["removed"], ["600519.SH"])
+        with self.core.storage.transaction() as conn:
+            conn.execute("UPDATE daily_current SET evaluation_id=? WHERE evaluation_id='77'", (first,))
+        self.assertEqual(read()["current"]["evaluationId"], first)
+        self.assertIsNone(self.core.read(boards.BOARD, dict(request, slice="matched"))["changes"])
+        with self.assertRaises(DomainError):
+            read(view="all", page=-1)
+
     def test_visible_trend_matches_full_quotes_at_each_historical_adjustment_anchor(self):
         from dailyscreen_plugin.market import store
         from dailyscreen_plugin.market.adjust import build_qfq
@@ -149,6 +293,9 @@ class PlanTests(HubBase):
         )
         self.assertEqual(self.core.read(boards.BOARD, dict(request, version=1))["meta"]["source"], "replay")
         published = self.core.read(daily.READ, dict(request, history=True, summary=True))["evaluations"]
+        history = self.read("planHistory", **request, view="changes")
+        self.assertEqual(history["versions"], [2, 1])
+        self.assertTrue(any(r.get("versionChanged") for r in history["records"]))
         self.assertEqual(
             [p["evaluationId"] for p in published], [p["evaluationId"] for p in (old, current, correction)]
         )

@@ -27,6 +27,8 @@ class MonitoringService:
         self.statistics_sessions = {}
         self.result_pages = {}
         self.tuning_baseline = None
+        self.last_changes = {}
+        self._scope_window = (0.0, 0.0)
         self._fill_month = fill_month
         self._retry = threading.Event()
         self._retry_at = 0.0
@@ -79,7 +81,16 @@ class MonitoringService:
         self.start()
         return not self._auto_check or self._thread is not None and self._thread.is_alive()
 
-    def request_check(self):
+    def request_check(self, *, scope=False):
+        # 连续归类只触发一次评估。持续操作时最多等待 45 秒，其他触发仍即时处理。
+        if scope:
+            now = time.monotonic()
+            due, limit = self._scope_window
+            if due <= now:
+                limit = now + 45
+            self._scope_window = (min(now + 12, limit), limit)
+        else:
+            self._scope_window = (0.0, 0.0)
         self._wake.set()
 
     def retry_calendar(self):
@@ -130,6 +141,10 @@ class MonitoringService:
             self._wake.wait(2.0)
             while not self._stop.is_set():
                 self._wake.clear()
+                delay = self._scope_window[0] - time.monotonic()
+                if delay > 0:
+                    self._wake.wait(delay)
+                    continue
                 if self._auto_check and self._run_lock.acquire(blocking=False):
                     try:
                         if history.policy(conn)["auto"] or self._retry.is_set():

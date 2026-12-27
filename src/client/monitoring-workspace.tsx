@@ -27,9 +27,11 @@ import {
   sections,
   type Catalog,
   type Hub,
+  type DisplaySource,
   type Location,
   type Section,
 } from './hub-model.ts'
+import { SettingsDialog } from './today-settings.tsx'
 import { TodayWorkspace } from './today-workspace.tsx'
 import { PlanLibrary } from './hub-plans.tsx'
 import { messageOf } from './error.ts'
@@ -120,6 +122,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   }))
   const [catalog, setCatalog] = React.useState<Catalog>()
   const [problem, setProblem] = React.useState('')
+  const [displaySource, setDisplaySource] = React.useState<DisplaySource>()
   const [refresh, setRefresh] = React.useState(0)
   const reload = () => setRefresh((n) => n + 1)
   const [stack, setStack] = React.useState<Visit[]>([])
@@ -345,6 +348,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       back,
       origin: previous,
       showList: () => selectObject({ section }),
+      showSettings: setDisplaySource,
       replace,
       reload,
       date: cutoff,
@@ -461,6 +465,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   }
   return (
     <div ref={root} className="ds-monitor-page" role="region" aria-label="投研中枢" hidden={!props.active}>
+      {hub && props.active && displaySource && (
+        <SettingsDialog key={hub.date} hub={hub} {...displaySource} close={() => setDisplaySource(undefined)} />
+      )}
       <div className="ih-shell" data-rail={rail} data-mode={modeNav}>
         <HubNavigation hub={hub} page={page} section={section} options={options}
           today={today && today.day === cutoff && today.refresh === hub?.refresh ? today.count : undefined}

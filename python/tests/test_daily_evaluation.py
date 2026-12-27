@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dailyscreen_plugin.core import CoreError
-from dailyscreen_plugin.monitoring import builtin as rules
+from dailyscreen_plugin.monitoring import builtin
+import legacy_daily as rules
 from dailyscreen_plugin.monitoring import daily
 from test_monitoring_service import MonitoringTestBase, DAYS, TARGET, beijing
 
@@ -177,8 +178,8 @@ class DailyCoreTest(MonitoringTestBase):
         before = self.publish()
         conn = self.core.storage.connection
         sig = history.signature(conn, TARGET)
-        version = rules.ALGORITHM_VERSION
-        with patch.object(rules, "ALGORITHM_VERSION", version + 1):
+        version = builtin.ALGORITHM_VERSION
+        with patch.object(builtin, "ALGORITHM_VERSION", version + 1):
             self.assertNotEqual(sig, history.signature(conn, TARGET))
             after = self.publish()
             self.assertNotEqual(before[0]["evaluationId"], after[0]["evaluationId"])
@@ -210,13 +211,11 @@ class DailyCoreTest(MonitoringTestBase):
         item = detail["items"][0]
         self.assertEqual(item["securityId"], "600519.SH")
         self.assertEqual(item["basis"]["anchorDate"], TARGET)
-        self.assertEqual(item["measurements"]["single"]["multiple"], 3)
+        self.assertEqual(item["readings"]["singlemultiple"]["value"], 3)
         self.assertTrue(item["changed"])
         self.assertEqual(detail["version"], 1)
         self.assertEqual(
-            self.read_day(ruleKey="drawdownRepair", securityId="002594.SZ")[0]["items"][0]["measurements"][
-                "stage"
-            ],
+            self.read_day(ruleKey="drawdownRepair", securityId="002594.SZ")[0]["items"][0]["readings"]["stage"]["value"],
             1,
         )
         self.assertEqual(

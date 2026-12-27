@@ -748,7 +748,10 @@ class Core:
             prepared_change=prepared_change,
         )
         result = spec.handler(request, payload)
-        if name.startswith(("observation.", "candidate.act", "import.", "monitoring.daily.apply", "monitoring.daily.control", creation.APPLY, hub.WRITE)):
+        if name in ("candidate.act", OBSERVATION_OBSERVE, OBSERVATION_LEAVE,
+                    OBSERVATION_MEMBERSHIP_SAVE, OBSERVATION_GROUP_DELETE):
+            self.monitoring.request_check(scope=True)
+        elif name.startswith(("import.", "monitoring.daily.apply", "monitoring.daily.control", creation.APPLY, hub.WRITE)):
             self.monitoring.request_check()
         row = self.storage.get_receipt(request_id)
         if result is None:

@@ -1,13 +1,5 @@
 /* 方案看板的入口、结果范围和选择操作在同一视野内。 */
 .dailyscreen-workbench .ds-monitor-page {
-  & .ih-plan-history {
-    display: grid;
-    gap: 12px;
-    border-top: var(--ih-line);
-    padding-top: 12px;
-    & > button { justify-self: start; }
-    & .ih-head small { display: block; }
-  }
   & .ih-shell:not([data-mode='drawer']) .db-tabs {
     display: none;
   }

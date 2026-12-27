@@ -10,10 +10,9 @@ import {
   TABS,
   TOPBAR_BREAKPOINTS,
   languageOf,
-  navIsTight,
+  navLayout,
   pageTitle,
   tabLabel,
-  tabVisibleLabel,
   topbarLabels,
   topbarLayout,
   topbarOrder,
@@ -65,16 +64,6 @@ test('顶栏 DOM 顺序：宽屏品牌→页签→工具，窄栏工具在页签
   assert.deepEqual(topbarOrder(true), ['brand', 'tools', 'nav'], '窄栏第一行是品牌与工具，第二行是页签')
 })
 
-test('极窄栏页签：只显示首字，完整名称保留给可访问名与提示', () => {
-  assert.deepEqual(
-    TABS.map((tab) => tabVisibleLabel(tab, 'zh', true)),
-    ['问', '导', '候', '自', '投', '数'],
-    '六个中文页签收成首字',
-  )
-  assert.equal(tabVisibleLabel('wencai', 'zh', false), '问财选股', '宽屏仍显示完整名称')
-  assert.equal(tabVisibleLabel('wencai', 'en', true), 'W', '英文取首字母，完整名称在 aria-label/title')
-})
-
 test('顶栏形态：先收紧字号与查找框，再不够才排两行', () => {
   assert.deepEqual(topbarLayout(1160), { narrow: false, stacked: false }, '主区宽屏：一行、查找内联、页签 14px')
   assert.deepEqual(topbarLayout(1100), { narrow: true, stacked: false }, '查找收成图标，页签仍是一行')
@@ -89,7 +78,6 @@ test('顶栏断点：一行先收紧，只有确实放不下才排两行', () =>
   assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.stacked).stacked, false, '正好达到两行断点时仍排一行')
   assert.equal(topbarLayout(TOPBAR_BREAKPOINTS.stacked - 1).stacked, true, '再窄就排两行')
   assert.ok(TOPBAR_BREAKPOINTS.stacked < TOPBAR_BREAKPOINTS.inlineSearch, '先收紧窄栏形态、再排两行')
-  assert.ok(TOPBAR_BREAKPOINTS.tightNav < TOPBAR_BREAKPOINTS.stacked, '收首字必须比排两行更晚出现')
   // 两行布局一定同时是窄栏形态：否则 14px 页签 + 内联查找框会重新挤压页签。
   for (let width = 1; width <= 2400; width += 7) {
     const layout = topbarLayout(width)
@@ -97,12 +85,19 @@ test('顶栏断点：一行先收紧，只有确实放不下才排两行', () =>
   }
 })
 
-test('页签带：只有完整名称确实放不下时才收成首字', () => {
-  assert.equal(navIsTight(440), true, '更窄的右栏里六个完整名称放不下')
-  assert.equal(navIsTight(484), false, '544px 容器的页签带是 484px，六个完整名称刚好放得下（实测需要 468）')
-  assert.equal(navIsTight(TOPBAR_BREAKPOINTS.tightNav - 1), true, '低于断点 1 像素就收成首字')
-  assert.equal(navIsTight(TOPBAR_BREAKPOINTS.tightNav), false, '刚好到达断点时仍用完整名称')
-  assert.equal(TOPBAR_BREAKPOINTS.tightNav, 475, '断点值比实测的 468px 略宽，留 7px 余量')
-  assert.equal(navIsTight(0), false, '首帧没量到宽度时不收字')
-  assert.equal(navIsTight(Number.NaN), false, '宽度异常时保持完整名称')
+test('六个模块共用图文断点，完整名称放不下时只显示图标', () => {
+  const chinese = 6 * 4 * 13
+  const minimum = chinese + 6 * (18 + 4 + 8) + 5 * 4
+  assert.equal(navLayout(380, chinese, true).mode, 'icons')
+  assert.equal(navLayout(minimum - 1, chinese, true).mode, 'icons')
+  assert.equal(navLayout(minimum, chinese, true).mode, 'compact')
+  assert.equal(navLayout(620, chinese, false).mode, 'full')
+  assert.equal(navLayout(620, 540, false).mode, 'icons', '实际文案较长时自动切换')
+  assert.equal(navLayout(940, 540, false).mode, 'full')
+  for (let width = 240; width <= 1100; width++) {
+    const { mode, gap } = navLayout(width, chinese, false)
+    const tabs = mode === 'icons' ? 6 * 36 : chinese + 6 * (22 + (mode === 'compact' ? 8 : 16))
+    const progress = mode === 'full' ? 40 : 0
+    assert.ok(tabs + 5 * gap + progress <= width, '图标、文字和进度在 ' + width + 'px 内放得下')
+  }
 })

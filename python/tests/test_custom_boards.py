@@ -178,6 +178,34 @@ class CustomBoardsTest(MonitoringTestBase):
         self.assertIn(" < 日均成交量", report["markdown"])
         self.assertIn("日均成交量 10 日（截至 3 日前） v1", report["markdown"])
 
+    def test_previous_publication_is_not_reissued_for_a_storage_format_change(self):
+        import json
+        self.observe("000001.SZ")
+        request = dict(targetDate=TARGET, ruleKey=self.key)
+        eid = self.command(daily.RUN, request)["evaluations"][0]["evaluationId"]
+        prior = "prior-format"
+        with self.core.storage.transaction() as conn:
+            conn.execute("""INSERT INTO daily_evaluations SELECT ?,target_date,rule_key,published_at,definition
+                            FROM daily_evaluations WHERE evaluation_id=?""", (prior, eid))
+            for sid, raw in conn.execute("SELECT security_id,outcome FROM daily_outcomes WHERE evaluation_id=?", (eid,)):
+                row = json.loads(raw)
+                self.assertNotIn("measurements", row)
+                self.assertEqual(row["readings"]["v1"]["end"], TARGET)
+                def values(key):
+                    return [dict(value=v["value"]) for v in row.pop(key).values()]
+                row["measurements"] = dict(values=values("readings"), priorValues=values("priorReadings"),
+                                           previous=row.pop("priorMatch"), checks=list(row.pop("tests").values()),
+                                           type=row.pop("label"))
+                conn.execute("INSERT INTO daily_outcomes VALUES(?,?,?)", (prior, sid, daily._json(row)))
+            conn.execute("UPDATE daily_current SET evaluation_id=? WHERE evaluation_id=?", (prior, eid))
+        stock, = self.read(boards.BOARD)["items"]
+        self.assertEqual(stock["readings"]["v0"]["value"], 1)
+        self.assertEqual(self.command(daily.RUN, request)["evaluations"][0]["evaluationId"], prior)
+        with self.core.storage.transaction() as conn:
+            conn.execute("""UPDATE daily_outcomes SET outcome=json_set(outcome,'$.measurements.values[0].value',0)
+                            WHERE evaluation_id=? AND security_id='000001.SZ'""", (prior,))
+        self.assertEqual(self.command(daily.RUN, request)["evaluations"][0]["evaluationId"], eid)
+
     def test_join_and_historical_stats(self):
         group = self.default_group()
         self.assertEqual(self.core.read(creation.READ)["groups"][group["groupId"]], group["name"])
@@ -196,7 +224,7 @@ class CustomBoardsTest(MonitoringTestBase):
         self.assertEqual(wider["meta"]["evaluationId"], data["meta"]["evaluationId"])
         with self.assertRaises(DomainError):
             self.read(boards.BOARD, chartDays=-1)
-        self.assertEqual(stock["measurements"]["previous"], False)
+        self.assertEqual(stock["priorMatch"], False)
         report = self.read(boards.STATISTICS, period=1, paged=True)
         with self.assertRaisesRegex(DomainError, "原统计榜单"):
             self.core.read(boards.STATISTICS, dict(ruleKey="volumeMove", cursor=report["cursor"], cancel=True))

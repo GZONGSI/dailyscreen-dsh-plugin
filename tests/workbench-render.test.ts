@@ -14,6 +14,7 @@ import { build } from 'esbuild'
 
 import { repoRoot } from './harness.ts'
 import { monitorDefaults } from '../src/client/monitor-preferences.ts'
+import { previewCoverage } from '../src/client/hub-model.ts'
 import { boardModel, indicators, judgmentBasis, rankings, signalNote, type Stock } from '../src/client/daily-model.ts'
 import { ObservationGroupCache } from '../src/client/observation-group-cache.ts'
 
@@ -54,6 +55,7 @@ interface BuiltModule {
   SlicePicker: (props: Record<string, unknown>) => unknown
   Chart: (props: Record<string, unknown>) => unknown
   plot: typeof import('../src/client/hub-trend.tsx').plot
+  previewFocus: (props: Record<string, unknown>) => unknown
   Sparkline: (props: Record<string, unknown>) => unknown
   StockTrend: (props: Record<string, unknown>) => unknown
   WallMetrics: (props: Record<string, unknown>) => unknown
@@ -263,6 +265,7 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
     readFileSync(path.join(repoRoot, 'src/client/hub.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/hub-layout.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/hub-focus.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/today-settings.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/hub-board.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/hub-studio.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/hub-tracking.css'), 'utf8'),
@@ -325,6 +328,22 @@ test('投研中枢走势在无行情日留白，孤立收盘点和横盘也有�
   assert.deepEqual([flat.x(0),flat.y(7)],[60,20])
 })
 
+test('显示设置预览按证券合并方案、自选条件和跟踪，保留各条依据', async () => {
+  const { previewFocus } = await buildWorkbenchModule(reactStub, [
+    "export { previewFocus } from './src/client/today-settings.tsx'",
+  ])
+  const plans = [
+    { events: ['matched'], hits: { matched: ['a', 'b'], changed: ['a'] } },
+    { events: ['entered', 'waiting'], hits: { entered: ['a'], waiting: ['a', 'c'] } },
+    { events: [], hits: { changed: ['e'] } },
+  ]
+  const batches = [{ subscribed: true, events: ['confirmed'], hits: { confirmed: ['c', 'd'], gap: ['e'] } }]
+  assert.deepEqual(previewFocus({ plans, batches }), { signals: 5, tracks: 2, total: 4 })
+  batches[0]!.subscribed = false
+  plans[0]!.events = ['changed']
+  assert.deepEqual(previewFocus({ plans, batches }), { signals: 4, tracks: 0, total: 2 })
+})
+
 test('今日关注列表和详情按相邻收盘分段着色，保留量柱、参照与当前证券入口', async () => {
   const { Sparkline, StockTrend } = await buildWorkbenchModule(reactStub, [
     "export { Sparkline, StockTrend } from './src/client/hub-trend.tsx'",
@@ -362,13 +381,17 @@ test('今日关注列表和详情按相邻收盘分段着色，保留量柱、�
   assert.ok(!corrected.some(n => n.props?.className === 'ih-price-chart'))
 })
 
+function boardReadings(values: Record<string, number | null>) {
+  return Object.fromEntries(Object.entries(values).map(([id, value]) => [id, { value, unit: '*' }]))
+}
+
 test('三榜迷你折线按走向着色，缺口断线，末点跟随最后一段，辅助线独立', async () => {
   const { Chart } = await buildWorkbenchModule(reactStub, [
     "export { Chart } from './src/client/daily-chart.tsx'",
   ])
   const render = (rule: string, prices: (number | null)[]) => collectElements(Chart({ rule, stock: {
     name: '样本', chart: prices.map((price, i) => [String(i), price, 100]),
-    measurements: { peak: 14, low: 10, intercept: Math.log(10), beta: 0.01 },
+    readings: boardReadings({ peak: 14, low: 10 }), details: { intercept: Math.log(10), beta: 0.01 },
   } }))
   for (const rule of ['volumeMove', 'steadyRise', 'drawdownRepair']) {
     const nodes = render(rule, [10, 12, 12, null, 13, 14, 13])
@@ -395,10 +418,10 @@ test('走势墙按周期配对量价，选出实际参与排序的量比，其�
   const { WallMetrics } = await buildWorkbenchModule(reactStub, [
     "export { WallMetrics } from './src/client/daily-chart.tsx'",
   ])
-  const stock = { measurements: {
-    single: { matched: false, multiple: 7, returnPct: -1.5 },
-    pair: { matched: true, multiple: 5, returnPct: 6.8 },
-  } }
+  const stock = {
+    readings: boardReadings({ singlemultiple: 7, singlereturnPct: -1.5, pairmultiple: 5, pairreturnPct: 6.8, sortMultiple: 5 }),
+    details: { single: { matched: false }, pair: { matched: true } },
+  }
   const volume = (sort: string) => WallMetrics({ rule: 'volumeMove', model: boardModel('volumeMove'), stock, sort })
   const values = volume('matchedMultiple')
   assert.equal(elementText(values), '单日-1.50%量比 7.00×两日+6.80%量比 5.00×')
@@ -425,18 +448,18 @@ test('判定依据区分单日、两日、反向、数据不全与持续达标�
   const stock: Stock = {
     name: '英洛华', securityId: '000795.SZ', matched: true, changed: true, kind: '上涨',
     currentGroups: [], scope: { classification: null, groupIds: [], lastImport: null }, chart: [],
-    measurements: { single: { matched: true }, pair: { matched: true } }, reason: '双窗同向达标', moveChange: '同向再触发',
+    readings: {}, details: { single: { matched: true }, pair: { matched: true } }, reason: '双窗同向达标', moveChange: '同向再触发',
   }
-  const basis = (measurements: Stock['measurements']) => judgmentBasis('volumeMove', { ...stock, measurements })
-  assert.equal(basis(stock.measurements), '单日、两日均达标')
+  const basis = (details: Stock['details'], label?: string) => judgmentBasis('volumeMove', { ...stock, details, label })
+  assert.equal(basis(stock.details), '单日、两日均达标')
   assert.equal(basis({ single: { matched: true }, pair: { matched: null } }), '单日达标')
   assert.equal(basis({ single: { matched: false }, pair: { matched: true } }), '两日达标')
-  assert.equal(basis({ direction: 'upThenDown' }), '单日跌、两日涨')
-  assert.equal(basis({ direction: 'downThenUp' }), '单日涨、两日跌')
+  assert.equal(basis({}, '先涨后跌'), '单日跌、两日涨')
+  assert.equal(basis({}, '先跌后涨'), '单日涨、两日跌')
   assert.match(signalNote('volumeMove', stock), /再次触发/)
   assert.match(signalNote('volumeMove', { ...stock, changed: null }), /不足/)
   assert.match(signalNote('volumeMove', { ...stock, changed: false }), /不重复/)
-  assert.equal(judgmentBasis('steadyRise', { ...stock, measurements: { streak: 3, streakTruncated: true } }), '至少连续 3 日达标')
+  assert.equal(judgmentBasis('steadyRise', { ...stock, readings: boardReadings({ streak: 3 }), details: { streakTruncated: true } }), '至少连续 3 日达标')
   assert.equal(judgmentBasis('drawdownRepair', stock), '首次达到该阶段')
   assert.equal(judgmentBasis('drawdownRepair', { ...stock, changed: false }), '未进入更高阶段')
   assert.equal(judgmentBasis('custom', { ...stock, reason: '入组后新进入' }), '入组后达标')
@@ -461,7 +484,7 @@ test('自定义榜沿用发布的列顺序和未单列的默认排序，读数�
   const model = boardModel('pullback', custom)
   assert.deepEqual(model.columns, ['1'])
   assert.deepEqual(model.defaultSort, { sort: '0', asc: true })
-  const m = { values: [{ value: 0.613 }, { value: -5 }] }
+  const m = boardReadings({ v0: 0.613, v1: -5 })
   assert.equal(model.indicators['0']!.read(m), 0.613)
   assert.equal(model.metric('0', m), '0.61')
   assert.equal(model.metric('1', m), '-5.00%')
@@ -480,16 +503,16 @@ test('方案升级后读数改变位置，原排序和列宽仍指向同一项�
   const moved = model(['量比', '涨幅'])
   assert.equal(moved.columns[0], ratio)
   assert.equal(moved.indicators[ratio]!.label, '量比')
-  assert.equal(moved.indicators[ratio]!.read({ values: [{ value: 0.7 }, { value: 12 }] }), 0.7)
+  assert.equal(moved.indicators[ratio]!.read(boardReadings({ 涨幅: 12, 量比: 0.7 })), 0.7)
   assert.equal(model(['涨幅', '回撤']).indicators[ratio], undefined)
 })
 
 test('量价榜默认只比较达标窗口最大量比，选择列后按该列原值排序', () => {
-  const m = { single: { matched: false, multiple: 7 }, pair: { matched: true, multiple: 5 } }
+  const m = boardReadings({ singlemultiple: 7, pairmultiple: 5, sortMultiple: 5 })
   const primary = indicators[rankings.volumeMove.defaultSort.sort]
   assert.equal(primary.read(m), 5)
   assert.equal(indicators.singleMultiple.read(m), 7)
-  m.single.matched = true
+  m.sortMultiple!.value = 7
   assert.equal(primary.read(m), 7)
   assert.equal(indicators.pairMultiple.read(m), 5)
 })
@@ -513,17 +536,20 @@ test('更多名单只列额外名单，窄屏保留信号和符合入口，提�
   const plan = { id: 'demo' }
   const board = {
     meta: { plan },
-    counts: { demo: { changed: 0, matched: 8, subjects: 267, evaluated: 260 } },
+    counts: { demo: { changed: 0, matched: 8, subjects: 267, evaluated: 265, insufficient: 1 } },
+    gaps: [{ securityId: '000001.SZ', status: 'missing', reason: '日线缺失' }],
     funnel: [{ id: 'shrink', name: '缩量', near: 12 }],
     public: [{ id: 'waiting', name: '等待缩量', count: 9 }],
   }
-  const extra = ['near:shrink', 'public:waiting', 'unknown', 'scope']
+  const extra = ['near:shrink', 'public:waiting', 'unknown', 'insufficient', 'scope']
   const render = (wide: boolean, slice: string) => {
     const nodes = collectElements(SlicePicker({ hub: { plan }, board, wide, slice, choose() {} }))
     const select = nodes.find(n => n.type === 'select')!
     const options = nodes.filter(n => n.type === 'option' && !n.props?.hidden)
     assert.ok(options.every(n => !n.props?.disabled))
     assert.deepEqual(options.map(n => n.props?.value), wide ? extra : ['matched', 'changed', ...extra])
+    assert.equal(elementText(options.find(n => n.props?.value === 'unknown')), '数据缺口 · 1')
+    assert.equal(elementText(options.find(n => n.props?.value === 'insufficient')), '样本不足 · 1')
     assert.equal(nodes.filter(n => n.type === 'button').length, wide ? 2 : 0)
     return select
   }
@@ -534,6 +560,33 @@ test('更多名单只列额外名单，窄屏保留信号和符合入口，提�
     assert.equal(render(false, slice).props?.value, slice)
   }
   assert.equal(render(true, 'near:shrink').props?.value, 'near:shrink')
+  assert.equal(render(false, 'insufficient').props?.['aria-description'], '查看名单 · 样本不足')
+})
+
+test('方案看板只缺样本时保留可评估数，不显示数据缺口提示', async () => {
+  assert.equal(previewCoverage({ unknown: 1, insufficient: 1 }), ' · 样本不足 1')
+  assert.equal(previewCoverage({ unknown: 2, insufficient: 1 }), ' · 样本不足 1 · 数据缺口 1')
+  const hooks = createHookRuntime()
+  hooks.react.useReducer = () => [0, () => undefined]
+  const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
+    "export { DailyBoards } from './src/client/daily-boards.tsx'",
+  ])
+  const restore = stubBrowserGlobals()
+  const plan = { id: 'steadyRise', name: '稳步上升', enabled: true, ruleId: 'steadyRise', scope: { kind: 'pool' } }
+  const hub = { plan, route: {}, catalog: { preferences: {}, plans: [plan], groups: {} } }
+  const stub = stubFetch(() => ({
+    latest: '2026-12-25', targetDate: '2026-12-25', groups: {}, gaps: [], items: [], job: { state: 'idle' },
+    counts: { steadyRise: { subjects: 312, evaluated: 311, insufficient: 1, matched: 0, changed: 0 } },
+  }))
+  try {
+    const render = () => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, view: 1, hub, onCalendar() {} }))
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    const tree = render()
+    assert.match(elementText(tree.find(n => n.props?.className === 'ih-board-title')), /可评估 311 只/)
+    assert.ok(!tree.some(n => n.props?.className === 'ih-gap-link'))
+    assert.doesNotMatch(elementText(tree.find(n => n.props?.className === 'db-summary')), /缺口/)
+  } finally { stub.restore(); restore() }
 })
 
 test('方案看板和方案表现的方案名只作标题，保留暂停状态、方案摘要和快捷切换', async () => {
@@ -686,7 +739,7 @@ test('榜单布局不注册数字快捷键，不足 760px 时退回行情表，�
       securityId: '000795.SZ', name: '英洛华', kind: '上涨', matched: true, changed: true, moveChange: '同向再触发',
       scope: { classification: 'pending', groupIds: [] },
       currentGroups: ['甲组', '★ 乙组'],
-      measurements: { single: { matched: true, multiple: 7.13 } },
+      readings: boardReadings({ singlemultiple: 7.13, sortMultiple: 7.13 }), details: { single: { matched: true } },
     }],
   }))
   let resize: (width: number) => void
@@ -743,6 +796,74 @@ test('榜单布局不注册数字快捷键，不足 760px 时退回行情表，�
   } finally { stub.restore(); restore() }
 })
 
+test('方案看板三个布局共用逐股勾选，查看股票和自动退回行情表不改变名单', async () => {
+  const hooks = createHookRuntime(true)
+  hooks.react.useLayoutEffect = hooks.react.useEffect
+  hooks.react.useReducer = () => [0, () => undefined]
+  const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
+    "export { DailyBoards } from './src/client/daily-boards.tsx'",
+  ])
+  const restore = stubBrowserGlobals()
+  const plan = { id: 'volumeMove', name: '量价异动', enabled: true, ruleId: 'volumeMove', scope: { kind: 'pool' } }
+  const hub = { plan, route: {}, catalog: { preferences: {}, plans: [plan], groups: {} } }
+  const items = ['甲', '乙', '丙'].map((name, i) => ({
+    name, securityId: String(i), matched: true, changed: true, scope: { groupIds: [] },
+    readings: boardReadings({ singlemultiple: 5, sortMultiple: 5 }), details: { single: { matched: true } },
+  }))
+  const stub = stubFetch(() => ({
+    items, groups: {}, gaps: [], job: { state: 'idle' }, meta: { plan, coverage: {}, params: {} },
+    counts: { volumeMove: { subjects: 3, evaluated: 3, matched: 3, changed: 3 } },
+  }))
+  let resize: (width: number) => void
+  Object.assign(window, { ResizeObserver: class {
+    constructor(notify: (entries: unknown[]) => void) {
+      resize = width => notify([{ contentRect: { width } }])
+    }
+    observe() {}
+  } })
+  try {
+    const props = { ...boardProps, active: true, view: 1, hub, onCalendar() {} }
+    const render = () => collectElements(hooks.render(DailyBoards, props, { runEffects: false }))
+    const root = render().find(n => n.props?.className === 'db-root')!.props!.ref as { current: unknown }
+    root.current = { clientWidth: 900, querySelector: () => null }
+    hooks.runEffects()
+    await new Promise(resolve => setImmediate(resolve))
+    const control = (name: string) => render().find(n => n.props?.['aria-label'] === name)!.props!
+    const layout = (name: string) => (control(name).onClick as () => void)()
+    const toggle = (name: string) => (control('选取' + name).onChange as () => void)()
+    const verify = (ids: string[]) => {
+      const nodes = render()
+      assert.deepEqual(items.filter(s => control('选取' + s.name).checked).map(s => s.securityId), ids)
+      assert.deepEqual(nodes.find(n => n.props?.check && n.props?.rows)?.props?.checked, ids)
+      for (const b of nodes.filter(n => n.type === 'button')) {
+        assert.ok(!collectElements(b).some(n => n.props?.type === 'checkbox'))
+      }
+    }
+    toggle('甲')
+    layout('走势墙')
+    verify(['0'])
+    toggle('丙')
+    verify(['0', '2'])
+    assert.ok(!render().some(n => n.props?.stock && n.props?.onClose))
+    layout('左右分栏')
+    verify(['0', '2'])
+    const list = render().find(n => n.props?.['aria-label'] === '榜单股票')
+    const second = collectElements(list).filter(n => n.type === 'button')[1]!
+    ;(second.props!.onClick as () => void)()
+    toggle('甲')
+    verify(['2'])
+    assert.equal(control('左右分栏')['aria-pressed'], true)
+    assert.equal(render().find(n => n.props?.embedded)?.props?.stock, items[1])
+    resize!(759)
+    assert.equal(control('行情表')['aria-pressed'], true)
+    verify(['2'])
+    resize!(900)
+    toggle('丙')
+    layout('行情表')
+    verify([])
+  } finally { stub.restore(); restore() }
+})
+
 test('排序入口与表头联动，布局切换保留顺序，缺值始终排末尾', async () => {
   const hooks = createHookRuntime()
   hooks.react.useReducer = () => [0, () => undefined]
@@ -754,7 +875,7 @@ test('排序入口与表头联动，布局切换保留顺序，缺值始终排�
     counts: {}, groups: {}, gaps: [], job: { state: 'idle' },
     items: [['B', 2], ['A', 2], ['C', 5], ['D', null]].map(([name, multiple], i) => ({
       name, securityId: name, scope: { groupIds: [] }, currentGroups: [], changed: true,
-      measurements: { single: { matched: true, multiple }, pair: { matched: i === 0, multiple: 8 } },
+      readings: boardReadings({ singlemultiple: Number(multiple) || null, pairmultiple: 8, sortMultiple: i === 0 ? 8 : Number(multiple) || null }),
     })),
   }))
   try {
@@ -799,7 +920,7 @@ test('三榜按判定日筛选，归类和观察组互斥时以最后选择为�
       securityId: String(i), name: '股票' + i,
       scope: { groupIds, classification: ['observed','pending','dismissed',null,'later','cleared','pending'][i] },
       currentGroups: i === 2 ? ['甲组'] : [],
-      changed: true, measurements: {},
+      changed: true, readings: {},
     })),
   }))
   try {
@@ -2595,7 +2716,7 @@ test('顶栏骨架：宽屏一行三段的品牌、六个页签与唯一「刷�
     marginInlineStart?: string
   } | undefined
   assert.equal(firstTabStyle?.fontSize, 14, '宽屏页签字号内联')
-  assert.equal(firstTabStyle?.padding, '5px 12px', '宽屏页签留白内联')
+  assert.equal(firstTabStyle?.padding, '5px 8px', '宽屏图文页签留白内联')
   assert.equal(firstTabStyle?.marginInlineStart, 'auto', '首项自动外边距：装得下时居中，装不下时从 0 开始')
   const tabs = elements.filter((element) => element.type === 'button' && element.props?.['aria-pressed'] !== undefined)
   const lastTabStyle = tabs.at(-1)?.props?.style as { marginInlineEnd?: string } | undefined

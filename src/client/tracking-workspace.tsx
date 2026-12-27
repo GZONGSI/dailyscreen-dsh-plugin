@@ -3,6 +3,7 @@ import { HubIcon } from './hub-icons.tsx'
 import { OriginLink } from './hub-navigation.tsx'
 import { StockTrend, useTrends } from './hub-trend.tsx'
 import { HubSearch, PageControls, SampleList } from './hub-list.tsx'
+import { TodaySettings } from './today-settings.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import { HubReference } from './hub-reference.tsx'
 import { messageOf } from './error.ts'
@@ -158,7 +159,7 @@ function Start({ hub, origin }: { hub: Hub; origin: TrackSource }) {
               checked={d.subscribed}
               onChange={() => patch({ subscribed: !d.subscribed })}
             />
-            跟踪变化纳入今日关注
+            在今日关注显示本批次的进展
           </label>
         </section>
         <section className="ih-card">
@@ -403,7 +404,7 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   const latest = hub.date === hub.catalog.latest
-  async function action(op: string, event?: string) {
+  async function action(op: 'template' | 'stopTrack') {
     setBusy(true)
     setError('')
     try {
@@ -412,28 +413,13 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
         hub.go({ section: 'plans', edit: 'new', template, securityId: r.securityId })
         return
       }
-      await commit(
-        op,
-        op === 'stopTrack'
-          ? {
-              batchId: b.batchId,
-              securityId: r.securityId,
-              expectedDate: r.current.date,
-              expectedStatus: r.current.status,
-              reason,
-            }
-          : {
-              batchId: b.batchId,
-              subscribed: event ? b.subscribed : !b.subscribed,
-              ...(event
-                ? {
-                    events: b.events.some((k) => k === event)
-                      ? b.events.filter((k) => k !== event)
-                      : [...b.events, event],
-                  }
-                : {}),
-            },
-      )
+      await commit(op, {
+        batchId: b.batchId,
+        securityId: r.securityId,
+        expectedDate: r.current.date,
+        expectedStatus: r.current.status,
+        reason,
+      })
       setStop(false)
       hub.reload()
     } catch (e) {
@@ -444,7 +430,6 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
   }
   const rule = sourceRule(hub.catalog, b.binding)
   const current = r.current
-  const [settings, setSettings] = React.useState(false)
   return (
     <div className="ih-round-body">
       <header className="ih-head">
@@ -492,42 +477,7 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
           <HubIcon name="plans" />
           保存为研究方案
         </button>
-        <div className="ih-track-settings">
-          <button aria-expanded={settings} aria-haspopup="dialog" onClick={() => setSettings(!settings)}>
-            <HubIcon name="today" />
-            批次提醒
-          </button>
-          {settings && (
-            <ToolbarPopup label="批次提醒" onClose={() => setSettings(false)}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={b.subscribed}
-                  disabled={busy}
-                  onChange={() => void action('followTrack')}
-                />
-                关注本批变化
-              </label>
-              {b.subscribed && (
-                <div className="ih-actions">
-                  {Object.entries(states)
-                    .filter(([key]) => key !== 'waiting')
-                    .map(([id, label]) => (
-                      <label key={id}>
-                        <input
-                          type="checkbox"
-                          checked={b.events.some((k) => k === id)}
-                          disabled={busy}
-                          onChange={() => void action('followTrack', id)}
-                        />
-                        {label}
-                      </label>
-                    ))}
-                </div>
-              )}
-            </ToolbarPopup>
-          )}
-        </div>
+        <TodaySettings hub={hub} batchId={b.batchId} />
         {latest && active(current.status) && (
           <button disabled={busy} onClick={() => setStop(!stop)}>
             主动结束

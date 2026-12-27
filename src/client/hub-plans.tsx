@@ -16,17 +16,16 @@ import { HubReference } from './hub-reference.tsx'
 import { Differences, ParameterFields, Parameters, ScopeFields } from './hub-fields.tsx'
 import { forDerivation, forTemplate, PlanInspection, StudioEditor } from './studio-workspace.tsx'
 import { blank, type Source } from './studio-model.ts'
-import { PlanEvents } from './today-workspace.tsx'
+import { TodaySettings } from './today-settings.tsx'
 import { PlanStages } from './tracking-stages.tsx'
 import { sourceRule, stageLabel, triggerLabel } from './tracking-model.ts'
-import { dailyRules } from './api.ts'
-import { formatTime } from './time.ts'
-import { origins, type Board } from './daily-model.ts'
+import { PlanHistory } from './plan-history.tsx'
 import { messageOf } from './error.ts'
 import {
   commit,
   derived,
   planSummary,
+  previewCoverage,
   query,
   ruleFor,
   scopeName,
@@ -71,26 +70,7 @@ export function PlanControls({ hub, plan }: { hub: Hub; plan: Plan }) {
         />
         <span>常用显示</span>
       </label>
-      <label
-        aria-description={
-          preference.events.includes('changed') ? '取消在今日关注显示本方案信号' : '在今日关注显示本方案信号'
-        }
-      >
-        <input
-          type="checkbox"
-          disabled={busy}
-          checked={preference.events.includes('changed')}
-          onChange={() =>
-            void save('preferences', {
-              id: plan.id,
-              events: preference.events.includes('changed')
-                ? preference.events.filter((k) => k !== 'changed')
-                : [...preference.events, 'changed'],
-            })
-          }
-        />
-        <span>关注信号</span>
-      </label>
+      <TodaySettings hub={hub} planId={plan.id} />
       {!preview ? (
         <button
           disabled={busy}
@@ -110,8 +90,8 @@ export function PlanControls({ hub, plan }: { hub: Hub; plan: Plan }) {
           </b>
           {preview.targetDate && (
             <p>
-              {preview.targetDate} · 范围 {preview.subjects} · 符合 {preview.matched} · 信号 {preview.changed}{' '}
-              · 未知 {preview.unknown}
+              {preview.targetDate} · 范围 {preview.subjects} · 符合 {preview.matched} · 信号 {preview.changed}
+              {previewCoverage(preview)}
             </p>
           )}
           <p>{preview.activeRounds} 轮活动跟踪按原条件继续，历史记录保留。</p>
@@ -339,7 +319,7 @@ function PlanEditor({ hub, initial }: { hub: Hub; initial: PlanDraft }) {
                   {preview.subjects != null ? (
                     <p>
                       {preview.targetDate} 试算 · 范围 {preview.subjects} · 符合 {preview.matched} · 信号{' '}
-                      {preview.changed} · 未知 {preview.unknown}
+                      {preview.changed}{previewCoverage(preview)}
                     </p>
                   ) : (
                     <p>暂无已收盘行情，保存后可再试算。</p>
@@ -377,142 +357,6 @@ function PlanEditor({ hub, initial }: { hub: Hub; initial: PlanDraft }) {
         )}
       </div>
     </div>
-  )
-}
-
-type Publication = {
-  evaluationId: string
-  publishedAt: string
-  version: number
-  source: string
-  matched: number
-  changed: number
-}
-
-function PlanHistory({ hub, plan }: { hub: Hub; plan: Plan }) {
-  const [open, setOpen] = React.useState(false)
-  const [date, setDate] = React.useState(hub.date || hub.catalog.latest || '')
-  const [data, setData] = React.useState<{
-    records: Publication[]
-    versions: number[]
-    job: Board['job']
-  }>()
-  const [version, setVersion] = React.useState(plan.version)
-  const [error, setError] = React.useState('')
-  const [busy, setBusy] = React.useState(false)
-  React.useEffect(() => {
-    if (!open) return
-    let ignore = false
-    setError('')
-    setData(undefined)
-    const ruleKey = plan.id
-    Promise.all([
-      date
-        ? dailyRules<{ evaluations: Publication[] }>('results', {
-            ruleKey,
-            targetDate: date,
-            history: true,
-            summary: true,
-          })
-        : { evaluations: [] },
-      dailyRules<{ history: { version: number }[]; job: Board['job'] }>('parameters', { ruleKey }),
-    ])
-      .then(([actual, params]) => {
-        const versions = [...new Set(params.history.map((h) => h.version))].sort((a, b) => b - a)
-        if (!ignore) setData({ records: actual.evaluations, versions, job: params.job })
-      })
-      .catch((e) => {
-        if (!ignore) setError(messageOf(e))
-      })
-    return () => {
-      ignore = true
-    }
-  }, [open, plan.id, date, hub.refresh])
-  const job = data?.job
-  const resume = job?.state === 'paused' || job?.error
-  async function control() {
-    setBusy(true)
-    try {
-      await dailyRules('control', { ruleKey: plan.id, action: resume ? 'resume' : 'pause' })
-      hub.reload()
-    } catch (e) {
-      setError(messageOf(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  function view(record: { evaluationId: string } | { version: number }) {
-    hub.go({ section: 'board', planId: plan.id, slice: 'matched', ...record }, date)
-  }
-  return (
-    <section className="ih-plan-history">
-      <button aria-expanded={open} onClick={() => setOpen(!open)}>
-        <HubIcon name="tracking" />
-        发布记录与补算
-      </button>
-      {open && (
-        <>
-          <label>
-            交易日{' '}
-            <input
-              type="date"
-              value={date}
-              max={hub.catalog.latest ?? undefined}
-              onChange={(e) => setDate(e.target.value)}
-            />
-          </label>
-          {error && <p role="alert">{error}</p>}
-          {!data && !error && <p role="status">正在读取记录…</p>}
-          {data && (
-            <>
-              {data.records.map((p, i) => (
-                <div className="ih-head" key={p.evaluationId}>
-                  <div>
-                    <b>
-                      {formatTime(p.publishedAt)} · {origins[p.source] ?? '正式发布'} · v{p.version}
-                    </b>
-                    <small>
-                      符合 {p.matched} 只 · 信号 {p.changed} 只
-                    </small>
-                  </div>
-                  <button onClick={() => view({ evaluationId: p.evaluationId })}>
-                    {i ? '查看第 ' + (i + 1) + ' 次发布' : '查看首次发布'}
-                  </button>
-                </div>
-              ))}
-              {date && !data.records.length && <small>当天没有发布记录。</small>}
-              <div className="ih-actions">
-                <label>
-                  方案版本{' '}
-                  <select value={version} onChange={(e) => setVersion(Number(e.target.value))}>
-                    {data.versions.map((v) => (
-                      <option key={v} value={v}>
-                        v{v}
-                        {v === plan.version && '（当前）'}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <button disabled={!date} onClick={() => view({ version })}>
-                  只读回算
-                </button>
-              </div>
-              {job && job.state !== 'idle' && (
-                <div className="ih-head">
-                  <span>
-                    历史补算 {job.done}/{job.total} ·{' '}
-                    {job.error || (resume ? '已暂停' : job.state === 'waiting' ? '等待中' : '进行中')}
-                  </span>
-                  <button disabled={busy} onClick={() => void control()}>
-                    {job.state === 'paused' ? '继续补算' : job.error ? '重试补算' : '暂停补算'}
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-        </>
-      )}
-    </section>
   )
 }
 
@@ -579,6 +423,7 @@ export function PlanLibrary({ hub }: { hub: Hub }) {
                 {current.scope.securityIds.join('、')}
               </details>
             )}
+            <PlanHistory key={current.id + ':' + current.version} hub={hub} plan={current} />
             <h3>判定依据</h3>
             <div className="ih-actions ih-plan-basis">
               <button
@@ -634,10 +479,7 @@ export function PlanLibrary({ hub }: { hub: Hub }) {
                 </button>
               </>
             )}
-            <h3>今日关注订阅</h3>
-            <PlanEvents hub={hub} plan={current} />
             <PlanControls hub={hub} plan={current} />
-            <PlanHistory key={current.id + ':' + current.version} hub={hub} plan={current} />
           </article>
           <PlanInspection key={current.id + ':' + current.version} hub={hub} rule={rule} plan={current} />
         </div>

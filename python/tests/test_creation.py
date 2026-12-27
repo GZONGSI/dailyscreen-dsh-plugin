@@ -29,17 +29,18 @@ class Expressions(unittest.TestCase):
         fields = c.validate(d, rows)
         prices = [10]*19 + [13.5, 12]
         series = Series(prices)
+        bars = [Day(str(i), price, 100) for i, price in enumerate(prices)]
         def run():
-            return c.evaluate(d, fields, prices, series, {}, True)
+            return c.evaluate(d, fields, bars, series, {}, True)
         a = run()
         self.assertTrue(a["matched"])
-        self.assertEqual(a["values"], [dict(value=0.4, net=2, path=5)])
+        self.assertEqual(a["readings"], {"v0": dict(value=0.4, net=2, path=5, start="0", end="20", unit="*")})
         d["conditions"][0][2] = 0.45
         b = run()
         self.assertFalse(b["matched"])
-        self.assertEqual(b["values"], a["values"])
+        self.assertEqual(b["readings"], a["readings"])
         series = Series([10]*19+[None, 12])
-        self.assertIn("缺失", run()["values"][0]["reason"])
+        self.assertIn("缺失", run()["readings"]["v0"]["reason"])
         self.assertIsNone(run()["matched"])
 
     def test_pullback_offsets_and_comparison(self):

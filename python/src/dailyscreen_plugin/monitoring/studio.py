@@ -203,11 +203,6 @@ def preview(core, data):
                 if (plan["ruleId"], plan["ruleVersion"]) != (d["id"], data["version"]):
                     raise invalid("规则版本与原发布不符")
                 published = [dict(row, securityId=sid) for sid, row in frame["rows"].items()]
-                for row in published:
-                    if "readings" not in row and "values" in row.get("measurements", {}):
-                        row["readings"] = {
-                            f"v{i}": value for i, value in enumerate(row["measurements"]["values"])
-                        }
             program, signature = Program(d, plan["params"] if plan else data.get("params"), archive), None
         else:
             program, signature = checked(conn, dict(data, now=now))

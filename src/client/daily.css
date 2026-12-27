@@ -478,7 +478,40 @@
   & .db-wall {
     grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   }
-  & .db-wall > button {
+  & .db-stock-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    & > * {
+      grid-area: 1 / 1;
+    }
+    & > label {
+      z-index: 1;
+      display: grid;
+      place-items: center;
+      width: 32px;
+      cursor: pointer;
+    }
+    & input[type='checkbox'] {
+      width: 15px;
+      height: 15px;
+      padding: 0;
+      margin: 0;
+      accent-color: var(--ds-accent);
+      cursor: pointer;
+    }
+    & > label:has(:checked) + button {
+      background: var(--ds-selected);
+    }
+  }
+  & .db-wall .db-stock-card > label {
+    align-self: start;
+    height: 32px;
+    margin: 8px 4px 0;
+  }
+  & .db-wall label + button .db-wall-heading {
+    padding-left: 24px;
+  }
+  & .db-wall .db-stock-card > button {
     container-type: inline-size;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -487,7 +520,7 @@
     text-align: left;
     line-height: 1.5;
   }
-  & .db-wall > button[data-selected='true'] {
+  & .db-wall button[data-selected='true'] {
     border-color: var(--ds-accent);
   }
   & .db-wall-heading {
@@ -610,6 +643,9 @@
     gap: 2px;
     padding: 4px 8px;
     line-height: 1.35;
+  }
+  & .db-split aside label + button > span {
+    padding-left: 24px;
   }
   & .db-stock-heading,
   & .db-stock-meta {

@@ -126,7 +126,9 @@ export type Location = {
   edit?: 'new' | 'edit' | 'derive'
   template?: PlanDraft
 }
+export type DisplaySource = { planId?: string; batchId?: string }
 export type Hub = {
+  showSettings: (source: DisplaySource) => void
   catalog: Catalog
   plan: Plan
   route: Location
@@ -159,8 +161,14 @@ export type Preview = {
   matched: number
   changed: number
   unknown: number
+  insufficient: number
   diff?: Diff
   names?: Record<string, string>
+}
+
+export function previewCoverage({ unknown, insufficient = 0 }: Pick<Preview, 'unknown' | 'insufficient'>) {
+  const gaps = unknown - insufficient
+  return (insufficient ? ' · 样本不足 ' + insufficient : '') + (gaps ? ' · 数据缺口 ' + gaps : '')
 }
 
 export const query = <T>(op: string, data: object = {}) => dailyRules<T>('hub', { op, ...data })

@@ -142,14 +142,21 @@ def query(core, data):
             return pages.index(core, studio.preview(core, data))
         return studio.preview(core, data)
     with core.storage.transaction(read_only=True) as conn:
+        if data.get("op") == "planHistory":
+            from . import publications
+
+            return publications.read(conn, core._clock(), data, core.catalog)
         if data.get("op") == "trends":
             from . import review
 
             day = date.fromisoformat(normalize_date(data.get("targetDate"), "判定日"))
             _, dates = daily.calendar(conn, day, core._clock())
             return review.trends(conn, dates, data.get("securityIds"))
-        if data.get("op") == "today":
+        if data.get("op") in ("today", "todaySettings"):
             from . import review
+
+            if data["op"] == "todaySettings":
+                return review.display_settings(conn, core._clock(), data, plans(conn))
 
             return review.today(core, conn, core._clock(), data)
         if data.get("op") == "trackTemplate":
@@ -272,6 +279,16 @@ def configuration(plan):
     return dict(plan["params"], enabled=plan["enabled"], plan=plan)
 
 
+def preview_counts(items):
+    return dict(
+        subjects=len(items),
+        matched=sum(r["matched"] is True for r in items),
+        changed=sum(r["changed"] is True for r in items),
+        unknown=sum(r["matched"] is None for r in items),
+        insufficient=sum(r["status"] == "insufficient" for r in items),
+    )
+
+
 def preview_run(core, data):
     key = data.get("ruleKey")
     if not isinstance(key, str) or set(data) - {"op", "ruleKey", "targetDate"} or not data.get("targetDate"):
@@ -284,16 +301,12 @@ def preview_run(core, data):
     _, active, _, rows = prepared
     if key not in active:
         raise invalid("当日方案未启用或不在运行期内")
-    items = rows[key]
     return dict(
         snapshot=daily._digest([signature, target, key]),
         targetDate=target,
         ruleKey=key,
         plan=active[key].get("plan"),
-        subjects=len(items),
-        matched=sum(r["matched"] is True for r in items),
-        changed=sum(r["changed"] is True for r in items),
-        unknown=sum(r["matched"] is None for r in items),
+        **preview_counts(rows[key]),
     )
 
 
@@ -359,12 +372,7 @@ def preview_plan(core, data):
         return rows
 
     items = evaluate(capture)
-    result.update(
-        subjects=len(items),
-        matched=sum(r["matched"] is True for r in items),
-        changed=sum(r["changed"] is True for r in items),
-        unknown=sum(r["matched"] is None for r in items),
-    )
+    result.update(preview_counts(items))
     if before:
         previous = baseline.matches if baseline else evaluate(original)
         result["diff"] = compare(previous, items)
@@ -459,9 +467,11 @@ def publish(conn, now, source, prepared):
     return result
 
 
-def preferences(conn, data):
+def preferences(conn, data, available=None):
     key = data.get("id")
-    if not isinstance(key, str) or key not in plans(conn):
+    if available is None:
+        available = plans(conn)
+    if not isinstance(key, str) or key not in available:
         raise invalid("方案不存在")
     row = conn.execute("SELECT body FROM hub_preferences WHERE id=?", (key,)).fetchone()
     settings = json.loads(row[0]) if row else dict(favorite=True, events=["changed"])
@@ -473,7 +483,7 @@ def preferences(conn, data):
         events = data["events"]
         from . import tracking_rules as tr
 
-        choices = tr.outputs(tr.Rules(conn).program(plans(conn)[key]))
+        choices = tr.outputs(tr.Rules(conn).program(available[key]))
         if not isinstance(events, list) or any(not isinstance(e, str) or e not in choices for e in events):
             raise invalid("请核对规则公开的关注事件")
         settings["events"] = list(dict.fromkeys(events))
@@ -482,6 +492,23 @@ def preferences(conn, data):
         (key, daily._json(settings)),
     )
     return dict(id=key, **settings)
+
+
+def save_display_settings(conn, data):
+    """只写本次改动的来源，沿用各入口的校验，在同一事务提交。"""
+    changes, batches = data.get("plans", []), data.get("batches", [])
+    if not isinstance(changes, list) or not isinstance(batches, list):
+        raise invalid("请核对今日关注显示设置")
+    available = plans(conn)
+    for change in changes:
+        if not isinstance(change, dict) or set(change) != {"id", "events"}:
+            raise invalid("请选择方案及显示内容")
+        preferences(conn, change, available)
+    for batch in batches:
+        if not isinstance(batch, dict) or set(batch) != {"batchId", "events", "subscribed"}:
+            raise invalid("请选择跟踪批次及显示内容")
+        tracking.preferences(conn, batch)
+    return dict(plans=len(changes), batches=len(batches))
 
 
 def commit(core, request, data):
@@ -516,6 +543,8 @@ def commit(core, request, data):
             result = tracking.stop(conn, request.now, data)
         elif op == "followTrack":
             result = tracking.preferences(conn, data)
+        elif op == "saveTodaySettings":
+            result = save_display_settings(conn, data)
         elif op == "preferences":
             result = preferences(conn, data)
         elif op == "saveDefinition":

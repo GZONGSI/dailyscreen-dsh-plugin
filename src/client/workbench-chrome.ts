@@ -62,30 +62,16 @@ export function tabLabel(tab: Tab, language: WorkbenchLanguage): string {
 }
 
 /**
- * 极窄栏的页签只显示首字，完整名称保留给 `aria-label` / `title`。
- * @param tight - 容器宽度是否低于单字断点。
- */
-export function tabVisibleLabel(tab: Tab, language: WorkbenchLanguage, tight: boolean): string {
-  const label = TOPBAR_LABELS[language][tab]
-  return tight ? Array.from(label)[0] ?? label : label
-}
-
-/**
- * 顶栏断点（工作台自身宽度，不是视口宽度）。取值按一行装得下多少东西量出来：
- * 六个完整页签 600（14px）／468（13px）；窄栏还要算品牌图标 24、图标查找 + 刷新 + 齿轮
- * 约 120、内联查找框 196，以及外边距。
- *
+ * 顶栏断点按工作台自身宽度计算，页签带的图文切换另按实际剩余宽度判断。
  * - ≥ 1140：一行，查找框内联，页签 14px。
  * - 700–1140：一行但收成窄栏形态——页签 13px、品牌只留图标、查找收成图标 + 浮层。
- * - < 700：排两行，整整一行让给六个完整页签；页签带仍不足 475 才收成首字。
+ * - < 700：排两行，整整一行让给六个页签。
  */
 export const TOPBAR_BREAKPOINTS = {
   /** 低于此宽度顶栏排成两行：品牌与工具一行，六个页签独占一行。 */
   stacked: 700,
   /** 低于此宽度顶部收成窄栏形态：页签 13px、品牌只留图标、查找收成图标 + 浮层。 */
   inlineSearch: 1140,
-  /** 页签带低于此宽度才收成首字（更窄的右栏，完整名称确实放不下）。 */
-  tightNav: 475,
 } as const
 
 /** 顶栏形态：是否窄栏形态、是否两行、查找框是否留在顶栏里。 */
@@ -100,7 +86,7 @@ export interface TopbarLayout {
  * 按容器宽度决定顶栏形态。
  *
  * 优先保住六个完整页签：宽度不够时先收紧字号与查找框，再不够才排成两行；
- * 页签收成首字是最后手段，和这些断点分开判断（见 `tightNav`）。
+ * 图标和文字放不下时再单独收起文字。
  * 宽度未知（首帧尚未量到）时按宽屏渲染，量到后再收紧。
  * @param width - 工作台内容宽度。
  */
@@ -112,9 +98,15 @@ export function topbarLayout(width: number): TopbarLayout {
   }
 }
 
-/** 页签带是否窄到只能显示首字。 */
-export function navIsTight(navWidth: number): boolean {
-  return Number.isFinite(navWidth) && navWidth > 0 && navWidth < TOPBAR_BREAKPOINTS.tightNav
+/** 用完整标签的实际宽度判断，隐藏文字后依然能测量，不随当前选中项或进度改变。 */
+export function navLayout(width: number, labels: number, narrow: boolean) {
+  const iconsAndText = labels + TABS.length * (18 + 4)
+  const minimum = iconsAndText + TABS.length * 8 + (TABS.length - 1) * 4
+  if (width < minimum) return { mode: 'icons', gap: Math.max(4, Math.min(16, Math.floor((width - 6 * 36) / 5))) }
+  // 常规按钮每侧留 8px，宽栏再给数据后台的百分比预留 40px。
+  const available = width - iconsAndText - TABS.length * 16 - (narrow ? 0 : 40)
+  if (available < 0) return { mode: 'compact', gap: 4 }
+  return { mode: 'full', gap: Math.min(narrow ? 16 : 24, Math.floor(available / (TABS.length - 1))) }
 }
 
 /** 顶栏三段：身份、页签、工具。 */

@@ -48,33 +48,6 @@
       color: var(--ds-warn-value);
       background: var(--ih-warning);
     }
-    & .ih-subscriptions .ds-toolbar-popup:popover-open {
-      width: 420px;
-      grid-template-columns: minmax(0, 1fr);
-      padding: 16px;
-      display: grid;
-      gap: 8px;
-    }
-    & .ih-subscriptions .ds-toolbar-popup .ih-head {
-      margin: 0;
-    }
-    & .ih-subscriptions .ds-toolbar-popup button {
-      width: auto;
-      justify-self: start;
-    }
-    & .ih-source {
-      padding-top: 8px;
-      border-top: var(--ih-divider);
-      display: grid;
-      gap: 4px;
-    }
-    & .ih-source label {
-      color: var(--ds-ink);
-      cursor: pointer;
-    }
-    & .ih-source small {
-      font-size: var(--ds-size-caption);
-    }
     & .ih-today {
       display: grid;
       grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
@@ -528,8 +501,7 @@
     & .ih-today .ih-heading > .ih-actions {
       margin-left: auto;
     }
-    & .ih-heading .ih-actions > button,
-    & .ih-subscriptions > button {
+    & .ih-heading .ih-actions > button {
       min-height: 30px;
       padding: 4px 8px;
     }

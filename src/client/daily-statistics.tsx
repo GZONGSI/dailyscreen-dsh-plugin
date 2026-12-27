@@ -80,7 +80,8 @@ const ratio = (a: number, b: number) => (b ? fmt((a * 100) / b) : '—')
 const labels: Record<string, string> = {
   classification: '信号触发时归类',
   streak: '连续符合 · 股日',
-  gaps: '不可评估股日',
+  gaps: '数据缺口 · 股日',
+  insufficient: '等待样本积累 · 股日',
   uncertain: '对照缺口',
 }
 

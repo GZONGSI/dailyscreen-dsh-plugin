@@ -66,7 +66,7 @@ class Replay:
         original = custom.evaluate(
             plans[key], sid, rows, snapshots, basis.get("calendarTruncated", False), {}
         )
-        return dict(original, readings=result["readings"])
+        return dict(original, readings={**result["readings"], **original["readings"]})
 
     def evidence(self, sid, day, ref):
         try:
@@ -372,7 +372,15 @@ def get(conn, bid, *, include_origin=True):
         raise invalid("跟踪批次不存在")
     pref = conn.execute("SELECT body FROM hub_preferences WHERE id=?", (bid,)).fetchone()
     events = json.loads(pref[0])["events"] if pref else list(CHANGES)
-    return dict(json.loads(row[0]), batchId=bid, subscribed=bool(row[1]), events=events)
+    batch = json.loads(row[0])
+    # 早期批次可能只固定了发布编号，缺少逐股读数。只查这一次发布，保留已有快照。
+    missing = {sid for sid, item in batch.get("origin", {}).items() if item.get("readings") is None}
+    if missing and batch.get("evaluationId"):
+        frame = boards.published(conn, date.fromisoformat(batch["start"]), batch["evaluationId"], batch["planId"])
+        rows = frame.get(batch["planId"], {}).get("rows", {})
+        for sid in missing & rows.keys():
+            batch["origin"][sid]["readings"] = rows[sid]["readings"]
+    return dict(batch, batchId=bid, subscribed=bool(row[1]), events=events)
 
 
 def create(conn, bid, batch, entries, stamp, automatic=False):
@@ -614,7 +622,7 @@ def preferences(conn, data):
     bid = data.get("batchId")
     if not isinstance(bid, str) or type(data.get("subscribed")) is not bool:
         raise invalid("请选择批次及关注方式")
-    batch = get(conn, bid)
+    batch = get(conn, bid, include_origin=False)
     events = data.get("events", batch["events"])
     if not isinstance(events, list) or any(k not in CHANGES for k in events):
         raise invalid("请核对跟踪变化类型")
@@ -640,7 +648,7 @@ def trigger_members(plan, items):
             continue
         if trigger["mode"] == "enter":
             prev = (
-                row.get("priorMatch", row.get("measurements", {}).get("previous"))
+                row.get("priorMatch")
                 if key == "matched"
                 else row.get("previousPublic", {}).get(key)
             )

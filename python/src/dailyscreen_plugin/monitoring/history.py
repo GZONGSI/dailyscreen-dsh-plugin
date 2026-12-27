@@ -330,14 +330,14 @@ def process(service, conn):
     from . import tracking as rounds
 
     latest = p.latest(conn, now)
-    if not latest or not policy(conn)["auto"]:
+    if not latest or not policy(conn)["auto"] or market.active_run(conn):
         return False
     # 暂停方案阻止新扫描，已发起的等待仍沿用原方法逐日结算。
     progress = rounds.prepare(conn, latest)
     with service._tx(conn):
         job = load(conn)
         settings = job.get("policy", DEFAULT_POLICY)
-        if not settings["auto"]:
+        if not settings["auto"] or market.active_run(conn):
             return False
         if latest != p.latest(conn, now) or progress.stale(conn):
             return True
@@ -421,7 +421,7 @@ def process(service, conn):
         release = daily.publication(conn, target, data)
         with service._tx(conn):
             current = load(conn)
-            if service._stop.is_set() or not service._auto_check:
+            if service._stop.is_set() or not service._auto_check or market.active_run(conn):
                 return False
             if release[1].stale(conn) or current != job or any(signature(conn, p.latest(conn, now), [k]) != rules[k]["signature"] for k in keys):
                 return True

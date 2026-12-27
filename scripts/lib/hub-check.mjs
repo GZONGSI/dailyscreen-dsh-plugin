@@ -137,12 +137,40 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       '输入' + value,
     )
   await click('今日关注')
-  await has('关注来源')
+  await has('显示设置')
   if (process.env.DAILYSCREEN_REPLAY_HUB === '1') {
     await check(
       'return [...page.querySelectorAll(".ih-figures b")].filter(b=>b.offsetWidth).map(b=>b.textContent).join(",")==="36,30,8,2"',
       '12/23 方案信号 30、跟踪变化 8，合计 36 只，其中两只多重依据',
     )
+    const displayTotal = n => check(`const panel=find('dialog.ih-display[open]')
+      return panel?.querySelector('.ih-display-preview b')?.innerText===${JSON.stringify(n+' 只股票')}
+        && panel.scrollWidth<=panel.clientWidth+1 && panel.querySelector('.ih-display-body').scrollWidth<=panel.querySelector('.ih-display-body').clientWidth+1`,
+      '显示设置预览合并为 '+n+' 只，内容不横向溢出')
+    await click('显示设置')
+    await displayTotal(36)
+    await check(`const modes=find('.ih-display [data-plan=volumeMove] .ih-display-options')
+      if(modes?.children.length!==3 || modes.querySelector('[aria-pressed=true]')?.dataset.mode!=='changed')return false
+      modes.querySelector('[data-mode="matched"]').click();return true`, '量价异动只提供三个互斥选项')
+    await check(`return find('.ih-display [data-plan=volumeMove] [aria-pressed=true]')?.dataset.mode==='matched'`, '先预览全部符合')
+    await capture('显示设置-' + surface)
+    await click('取消')
+    await click('显示设置')
+    await displayTotal(36)
+    await click('跟踪进展')
+    await check(`const input=find('.ih-display-watch input')
+      if(!input?.checked || !text.includes('失效条件触发'))return false
+      input.click();return true`, '预览关闭批次显示')
+    await displayTotal(30)
+    await click('应用设置')
+    await check(`return !find('dialog.ih-display[open]') && find('.ih-today .ih-heading b')?.innerText==='30 只股票'`, '关闭后只保留方案来源')
+    await click('显示设置')
+    await displayTotal(30)
+    await click('跟踪进展')
+    await click('恢复本页默认')
+    await displayTotal(36)
+    await click('应用设置')
+    await check(`return !find('dialog.ih-display[open]') && find('.ih-today .ih-heading b')?.innerText==='36 只股票'`, '恢复跟踪进展并保留原有名单')
     await check(
       `const chart=find('.ih-quote[data-security="300695.SZ"] .ih-price-chart')
       return chart?.getAttribute('aria-label')?.includes('2026-12-23') && chart.querySelectorAll('rect').length>1
@@ -226,7 +254,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await capture('两条依据-' + surface)
     await click('当日方案名单')
     await check(
-      'return text.includes("原发布")&&[...page.querySelectorAll("[data-selected=true]")].some(el=>el.innerText.includes("兆丰股份"))',
+      'return text.includes("正在查看历史名单")&&[...page.querySelectorAll("[data-selected=true]")].some(el=>el.innerText.includes("兆丰股份"))',
       '原发布定位到兆丰股份',
     )
     await check(
@@ -239,7 +267,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         find('.ds-monitor-date')?.dataset.start === '2026-12-21' && text.includes('回到方案看板')`,
         '从原发布进入周统计并保留来源')
       await click('回到方案看板')
-      await check(`return text.includes('原发布') && text.includes('回到今日关注') &&
+      await check(`return text.includes('正在查看历史名单') && text.includes('回到今日关注') &&
         [...page.querySelectorAll('[data-selected=true]')].some(el => el.innerText.includes('兆丰股份'))`,
         '区间统计逐级返回原发布且保留选股')
     }
@@ -248,6 +276,16 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       'return find(\'button[aria-label="走势墙"]\')?.getAttribute("aria-pressed")==="true"',
       '切换同方案布局',
     )
+    await check(`const box=find('.db-wall input[aria-label="选取兆丰股份"]')
+      if(!box?.offsetWidth || box.checked)return false
+      box.click();return true`, '在走势墙只勾选兆丰股份')
+    for(const view of ['行情表','左右分栏','走势墙']){
+      if (view==='左右分栏' && !await run('return !!find(\'button[aria-label="左右分栏"]:enabled\')?.offsetWidth')) continue
+      await click(view)
+      await check(`return find('button[aria-label="${view}"]')?.getAttribute('aria-pressed')==='true'
+        && [...page.querySelectorAll('input[aria-label^="选取"]:checked')].filter(b=>b.offsetWidth).map(b=>b.ariaLabel).join()==='选取兆丰股份'`, view+'沿用同一勾选')
+    }
+    await run(`find('.db-wall input[aria-label="选取兆丰股份"]').click();return true`)
     await capture('回踩-' + surface)
     const picked = await run(`
       const card=[...page.querySelectorAll('.db-wall button')].find(el=>el.offsetWidth&&!el.innerText.includes('兆丰股份'))
@@ -418,15 +456,35 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     )
     await click('更多操作')
     await click('在工坊管理方案')
-    await click('发布记录与补算')
-    await has('查看首次发布')
-    await click('只读回算')
-    await has('正在查看指定版本回算 · 方案 v1')
+    await click('历史名单')
+    await has('查看名单')
+    await has('仅预览，不覆盖原结果')
+    await check('return !find(".ih-history-list") && find(".ih-history-current")?.innerText.includes("符合 8 只")',
+      '打开只展示当日名单')
+    await click('查看变化')
+    await check(`const rows=page.querySelectorAll('.ih-history-list > .ih-head')
+      return rows.length===2 && rows[0].innerText.includes('新增 1') && rows[1].innerText.includes('首次名单')`,
+      '连续同名单更正折叠，保留首次与实际新增')
+    await check(`const el=find('.ih-history-list summary'); el?.click(); return !!el`, '展开新增股票')
+    await check(`return !!find('.ih-history-list details[open] button')?.offsetWidth`, '可直接查看新增证券')
+    await fits()
+    await capture('历史名单-' + surface)
+    await click('全部评估 · 6')
+    await check(`return page.querySelectorAll('.ih-history-list > .ih-head').length===5`, '完整记录每页五条')
+    await check(`const b=find('.ih-history-list [aria-label="下一页"]'); b?.click();return !!b`, '翻到历史末页')
+    await check(`return find('.ih-history-list')?.innerText.includes('第 1 次')`, '按倒序回到首次评估')
+    await pickMonitoringDates(evaluate, '2026-12-22', undefined, surface)
+    await check(`return find('.ih-history-current')?.innerText.includes('2026-12-22') && !find('.ih-history-list')`,
+      '顶部切换交易日同步历史名单，收起旧明细')
+    await pickMonitoringDates(evaluate, '2026-12-23', undefined, surface)
+    await check(`return find('.ih-history-current')?.innerText.includes('2026-12-23')`, '回到最新交易日')
+    await click('按此版本试算')
+    await has('正在查看指定版本试算 · 方案 v1')
     await click('更多操作')
     await click('在工坊管理方案')
-    await click('发布记录与补算')
-    await click('查看首次发布')
-    await has('正在查看原发布 · 方案 v1')
+    await click('历史名单')
+    await click('查看名单')
+    await has('正在查看历史名单 · 方案 v1')
     await click('查看当前结果')
     await click('统计复盘')
     await click('跟踪复盘')
@@ -505,7 +563,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         'const b=find(".ih-comparison-sample");if(!b?.innerText.includes("002043.SZ"))return false; b.click();return true',
         '从超过单帧的漏选结果打开第二页的具体证券',
       )
-      await has('正在查看指定版本回算 · 方案 v1')
+      await has('正在查看指定版本试算 · 方案 v1')
       await has('002043.SZ')
       await click('回到比较结果')
       await check(
@@ -706,10 +764,10 @@ async function verifyExternal({ evaluate, click, check, has, capture }) {
     await click('核对成员与参照')
     await has('发起前核对 · 2026-12-23 · ' + ids.length + ' 只')
     await click('取消')
-    await has('关注来源')
+    await has('显示设置')
   }
   await click('今日关注')
-  await has('关注来源')
+  await has('显示设置')
   const positions = await state()
   await act((w) => {
     const el = w.querySelector('.ds-monitor-page input[aria-label="查找当日证券"]')

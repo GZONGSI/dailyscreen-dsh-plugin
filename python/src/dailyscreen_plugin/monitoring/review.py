@@ -4,8 +4,9 @@ from collections import defaultdict
 from datetime import date
 import json
 
-from . import boards, daily, parameters as p, tracking, tracking_rules as tr
+from . import boards, daily, parameters as p, readings, tracking, tracking_rules as tr
 from .models import invalid, normalize_date
+from .rule_graphs import BUILTIN
 
 
 def trends(conn, days, ids):
@@ -21,6 +22,58 @@ def trends(conn, days, ids):
             bars=[[b.date, b.close, b.volume] for b in rows[-24:]],
         )
     return result
+
+
+def plan_events(rule_id, events):
+    """内置规则的公开项与名单同义。旧设置勾选两种时，全部符合已经包含当天信号。"""
+    if rule_id not in BUILTIN:
+        return events
+    if "matched" in events or "hit" in events:
+        return ["matched"]
+    return ["changed"] if "changed" in events or "signal" in events else []
+
+
+def display_settings(conn, now, data, plans):
+    """只读当天的名单和批次变化。浏览器用证券身份合并预览，切换选项不用再查库。"""
+    day = data.get("targetDate") or p.latest(conn, now)
+    if day:
+        day = normalize_date(day, "判定日")
+        daily.calendar(conn, date.fromisoformat(day), now)
+    saved = {k: json.loads(body)["events"] for k, body in conn.execute("SELECT id,body FROM hub_preferences")}
+    sources = {}
+    for key, plan in plans.items():
+        events = plan_events(plan["ruleId"], saved.get(key, ["changed"]))
+        sources[key] = dict(id=key, events=events, hits={}, published=False)
+    for key, eid in conn.execute("SELECT rule_key,evaluation_id FROM daily_current WHERE target_date=?", (day,)):
+        if key not in sources:
+            continue
+        sources[key]["published"] = True
+        hits = sources[key]["hits"]
+        for sid, changed, matched, public in conn.execute(
+            """SELECT security_id,json_extract(outcome,'$.changed'),json_extract(outcome,'$.matched'),
+                      json_extract(outcome,'$.public') FROM daily_outcomes WHERE evaluation_id=?""", (eid,)
+        ):
+            if changed:
+                hits.setdefault("changed", []).append(sid)
+            if matched:
+                hits.setdefault("matched", []).append(sid)
+            if public and plans[key]["ruleId"] not in BUILTIN:
+                for event, value in json.loads(public).items():
+                    if value is True:
+                        hits.setdefault(event, []).append(sid)
+
+    batches = {}
+    for bid, start, goal, source, subscribed in conn.execute(
+        """SELECT id,start,json_extract(body,'$.goal'),json_extract(body,'$.source'),subscribed
+           FROM track_batches ORDER BY start DESC,created_at DESC,id"""
+    ):
+        batches[bid] = dict(batchId=bid, start=start, goal=goal, source=source, subscribed=bool(subscribed),
+                            events=saved.get(bid, list(tracking.CHANGES)), hits={})
+    for bid, sid, status in conn.execute(
+        "SELECT batch_id,security_id,status FROM track_steps WHERE day=? AND status!='waiting'", (day,)
+    ):
+        batches[bid]["hits"].setdefault(status, []).append(sid)
+    return dict(targetDate=day, plans=list(sources.values()), batches=list(batches.values()))
 
 
 def today(core, conn, now, data):
@@ -43,6 +96,7 @@ def today(core, conn, now, data):
             if not subscriptions:
                 continue
             plan = boards.original_plan(key, frame)
+            subscriptions = plan_events(plan["ruleId"], subscriptions)
             program = rules.program(plan)
             outputs = tr.outputs(program)
             columns = program.d.get("display", {}).get("columns", []) if program else []
@@ -130,20 +184,14 @@ def today(core, conn, now, data):
 def ranking(frame):
     plan = frame["params"].get("plan", {})
     key = plan.get("ruleId", frame.get("ruleKey"))
-    if key == "volumeMove":
-
-        def multiple(m):
-            return max((m[k]["multiple"] for k in ("single", "pair") if m[k].get("matched")), default=None)
-
-        return multiple, True
-    if key == "steadyRise":
-        return lambda m: m.get("residualPct"), False
-    if key == "drawdownRepair":
-        return lambda m: m.get("progressPct"), True
-    display = frame["params"]["custom"]["display"]
-    return lambda m: m["values"][display["sort"]]["value"] if m.get("values") else None, display[
-        "direction"
-    ] == "desc"
+    if key in BUILTIN:
+        display = BUILTIN[key]["display"]
+        column = display["sort"]
+    else:
+        custom = frame["params"]["custom"]
+        display = custom["display"]
+        column = readings.column(custom, display["sort"])
+    return lambda values: values.get(column, {}).get("value"), display["direction"] == "desc"
 
 
 def compare(core, data):
@@ -287,7 +335,7 @@ def compare_days(core, data, now, end):
                 rep[field] += sum(cells[sid][field] is True for sid in known)
             value, desc = ranking(part)
             candidates = {
-                sid: value(cells[sid]["measurements"]) for sid in sorted(known) if cells[sid][kind] is True
+                sid: value(cells[sid]["readings"]) for sid in sorted(known) if cells[sid][kind] is True
             }
             rep["eligible"] += len(candidates)
             ranked = sorted(

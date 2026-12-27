@@ -1,14 +1,14 @@
 import * as React from 'react'
 import { messageOf } from './error.ts'
-import { commit, query, ruleFor, type Hub, type Location, type Plan } from './hub-model.ts'
+import { query, type Hub, type Location } from './hub-model.ts'
 import { isReturnReading } from './studio-catalog.ts'
 import { showValue, type Value } from './studio-model.ts'
-import { outputs, states, type Step } from './tracking-model.ts'
+import { states, type Step } from './tracking-model.ts'
 
 import { HubIcon } from './hub-icons.tsx'
 import { Sparkline, StockTrend, useTrends, type Marker } from './hub-trend.tsx'
 import { HubSearch, SampleList } from './hub-list.tsx'
-import { ToolbarPopup } from './toolbar-popup.tsx'
+import { TodaySettings } from './today-settings.tsx'
 
 type PlanReason = {
   digest?: string
@@ -43,46 +43,6 @@ type Today = {
   published: number
   counts: { securities: number; multiple: number; plans: number; tracks: number }
   items: Item[]
-}
-
-export function PlanEvents({ hub, plan }: { hub: Hub; plan: Plan }) {
-  const [error, setError] = React.useState('')
-  const [busy, setBusy] = React.useState(false)
-  const r = ruleFor(hub.catalog, plan)
-  const events = hub.catalog.preferences[plan.id]?.events ?? ['changed']
-  async function toggle(event: string) {
-    setBusy(true)
-    setError('')
-    try {
-      const next = events.includes(event) ? events.filter((k) => k !== event) : [...events, event]
-      await commit('preferences', { id: plan.id, events: next })
-      hub.reload()
-    } catch (e) {
-      setError(messageOf(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <div>
-      <div className="ih-actions">
-        {r &&
-          outputs(r).map((o) => (
-            <label key={o.id}>
-              <input
-                type="checkbox"
-                disabled={busy}
-                checked={events.includes(o.id)}
-                onChange={() => void toggle(o.id)}
-              />
-              {o.name}
-              <small> · {o.kind === 'state' ? '每日状态' : '事件'}</small>
-            </label>
-          ))}
-      </div>
-      {error && <p role="alert">{error}</p>}
-    </div>
-  )
 }
 
 function ruleOf(hub: Hub, r: PlanReason) {
@@ -244,7 +204,6 @@ export function TodayWorkspace({ hub, onCount }: { hub: Hub; onCount: (value: { 
   const { route } = hub
   const [data, setData] = React.useState<Today>()
   const [problem, setProblem] = React.useState('')
-  const [subscriptions, setSubscriptions] = React.useState(false)
   React.useEffect(() => {
     let ignore = false
     setProblem('')
@@ -266,7 +225,7 @@ export function TodayWorkspace({ hub, onCount }: { hub: Hub; onCount: (value: { 
   const counts = result?.counts ?? { securities: 0, plans: 0, tracks: 0, multiple: 0 }
   const modes = [
     ['all', '全部', counts.securities],
-    ['plan', '方案信号', counts.plans],
+    ['plan', '方案选股', counts.plans],
     ['track', '跟踪变化', counts.tracks],
     ['many', '多条依据', counts.multiple],
   ] as const
@@ -309,43 +268,13 @@ export function TodayWorkspace({ hub, onCount }: { hub: Hub; onCount: (value: { 
             {result && (
               <>
                 {' '}
-                · {counts.plans + counts.tracks} 条变化，合并为 <b>{counts.securities} 只股票</b>
+                · {counts.plans + counts.tracks} 条依据，合并为 <b>{counts.securities} 只股票</b>
               </>
             )}
           </p>
         </div>
         <div className="ih-actions">
-          <div className="ih-subscriptions">
-            <button
-              aria-haspopup="dialog"
-              aria-expanded={subscriptions}
-              onClick={() => setSubscriptions(!subscriptions)}
-            >
-              <HubIcon name="adjust" />
-              关注来源
-            </button>
-            {subscriptions && (
-              <ToolbarPopup label="关注来源" onClose={() => setSubscriptions(false)}>
-                <header className="ih-head">
-                  <h3>关注来源</h3>
-                  <button aria-label="关闭关注来源" onClick={() => setSubscriptions(false)}>
-                    <HubIcon name="close" />
-                  </button>
-                </header>
-                <p>勾选后立即生效。查看历史时也使用当前订阅。</p>
-                {hub.catalog.plans.map((p) => (
-                  <div className="ih-source" key={p.id}>
-                    <b>{p.name}</b>
-                    <PlanEvents hub={hub} plan={p} />
-                  </div>
-                ))}
-                <button onClick={() => hub.go({ section: 'tracking' })}>
-                  管理批次提醒
-                  <HubIcon name="next" size={14} />
-                </button>
-              </ToolbarPopup>
-            )}
-          </div>
+          <TodaySettings hub={hub} />
           <button
             className="ih-primary"
             aria-description={selected ? '跟踪所选证券 · ' + selected.name : '选择跟踪成员和条件'}
@@ -440,7 +369,7 @@ export function TodayWorkspace({ hub, onCount }: { hub: Hub; onCount: (value: { 
                       : !hub.date
                         ? '请先准备行情与交易日历。'
                         : result.published
-                          ? '当日没有已订阅的变化。'
+                          ? '当前显示设置下，当日没有符合条件的股票。'
                           : '当日暂无正式发布，可在方案看板评估。'}
                   </p>
                   {!!result.items.length && (

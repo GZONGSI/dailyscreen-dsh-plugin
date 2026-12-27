@@ -19,12 +19,17 @@ def index(core, result, *, chart=None, key=None):
     # 排序、筛选、全选仍针对全名单。索引与详情来自同次计算，绝不再次运行规则。
     keep = ("securityId", "name", "reason", "matched", "changed")
     if chart:
-        keep += ("scope", "kind", "measurements", "fitDays", "currentGroups", "chart")
+        keep += ("scope", "kind", "details", "label", "fitDays", "currentGroups", "chart")
     else:
         keep += ("public", "tests")
     cursor = uuid4().hex
     views = core.monitoring.result_pages
     summary = dict(result, cursor=cursor, items=[{k: s[k] for k in keep if k in s} for s in items])
+    if chart:
+        # 索引保留排序值、单位及连续天数的截断说明，完整依据由可见页返回。
+        for entry, row in zip(summary["items"], items):
+            entry["readings"] = {k: v if k == "streak" else {"value": v["value"], "unit": v["unit"]}
+                                 for k, v in row["readings"].items()}
     views[cursor] = ({s["securityId"]: s for s in items}, chart, key, summary)
     while len(views) > 6:
         views.pop(next(iter(views)), None)

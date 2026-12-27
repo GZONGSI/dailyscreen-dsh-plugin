@@ -121,7 +121,7 @@ class HubReplay(unittest.TestCase):
         current, other = self.read("page", cursor=token, securityIds=pair)["items"]
         self.assertEqual(other, neighbor)
         self.assertEqual(current["chart"], [])
-        for field in ("basis", "measurements", "matched", "changed", "reason"):
+        for field in ("basis", "readings", "details", "matched", "changed", "reason"):
             self.assertEqual(current[field], old[field])
 
     def test_comparison_uses_one_snapshot_and_reads_large_miss_lists_by_page(self):
@@ -213,7 +213,8 @@ class HubReplay(unittest.TestCase):
         self.assertEqual(self.read("inspectRule", id="steadyRise", version=1)["matched"], 45)
 
     def test_all_three_reassembled_rules_match_the_original_on_identical_stock_days(self):
-        from dailyscreen_plugin.monitoring import builtin, assembly
+        import legacy_daily
+        from dailyscreen_plugin.monitoring import builtin, assembly, readings
         from dailyscreen_plugin.monitoring.composition import Program, Evaluation
         from collections import Counter
 
@@ -249,7 +250,7 @@ class HubReplay(unittest.TestCase):
                 rows = [
                     builtin.Day(d, p, v) for d, p, v in zip(data["days"][: i + 1], stock["p"], stock["v"])
                 ]
-                old = builtin.evaluate_rules(rows)
+                old = legacy_daily.evaluate_rules(rows)
                 published = assembly.evaluate(programs, rows)
                 for key, program in programs.items():
                     target = old[key]
@@ -258,8 +259,12 @@ class HubReplay(unittest.TestCase):
                     self.assertEqual(
                         (actual["matched"], actual["changed"]), (target["matched"], target["changed"]), ref
                     )
-                    for field in ("reason", "status", "measurements", "matched", "changed"):
+                    for field in ("reason", "status", "matched", "changed"):
                         self.assertEqual(published[key][field], target[field], (*ref, field))
+                    self.assertEqual(published[key]["readings"], actual["readings"], ref)
+                    meta = dict(ruleKey=key, params=program.params, targetDate=day)
+                    restored = readings.normalize(target.copy(), meta)
+                    self.assertEqual(published[key].get("details"), restored.get("details"), ref)
                     checked += 1
                     if not target["matched"]:
                         continue
@@ -303,7 +308,10 @@ class HubReplay(unittest.TestCase):
                         sort = m["progressPct"]
                         if (day, stock["s"]) in (("2026-12-18", "300686.SZ"), ("2026-12-22", "000525.SZ")):
                             examples.append((day, actual["changed"]))
-                    self.assertEqual(actual["measurements"]["type"], label, ref)
+                    self.assertEqual(actual["label"], label, ref)
+                    self.assertEqual(restored["label"], label, ref)
+                    for k, v in want.items():
+                        self.assertEqual(restored["readings"][k]["value"], v, (*ref, k))
                     self.assertAlmostEqual(x[program.d["display"]["sort"]], sort, msg=ref)
                     for k, v in want.items():
                         self.assertAlmostEqual(x[k], v, msg=(*ref, k))
@@ -410,6 +418,26 @@ class HubReplay(unittest.TestCase):
         retry = self.write("startTrack", track=d, snapshot=preview["snapshot"])
         self.assertEqual(result["batchId"], retry["batchId"])
         return plan, result["batchId"], d
+
+    def test_old_tracking_origin_only_recovers_missing_readings_from_original_publication(self):
+        from dailyscreen_plugin.monitoring import tracking
+        import json
+
+        _, bid, _ = self.wait_for_shrink(22)
+        with self.core.storage.transaction() as conn:
+            original = tracking.get(conn, bid)["origin"]
+            first, second = list(original)[:2]
+            batch = json.loads(conn.execute("SELECT body FROM track_batches WHERE id=?", (bid,)).fetchone()[0])
+            batch["origin"][first]["readings"] = None
+            batch["origin"][second]["readings"] = {}
+            saved = daily._json(batch)
+            conn.execute("UPDATE track_batches SET body=? WHERE id=?", (saved, bid))
+            restored = tracking.get(conn, bid)["origin"]
+            self.assertTrue(restored[first]["readings"])
+            self.assertEqual(restored[first], original[first])
+            self.assertEqual(restored[second]["readings"], {})
+            self.assertNotIn("origin", tracking.get(conn, bid, include_origin=False))
+            self.assertEqual(conn.execute("SELECT body FROM track_batches WHERE id=?", (bid,)).fetchone()[0], saved)
 
     def test_tracking_twelve_names_keep_fixed_start_when_rolling_result_or_plan_changes(self):
         from dailyscreen_plugin.monitoring import boards
@@ -593,6 +621,18 @@ class HubReplay(unittest.TestCase):
             ),
             1,
         )
+        settings = self.read("todaySettings")
+        track = next(b for b in settings["batches"] if b["batchId"] == batch)
+        self.assertEqual(len(track["hits"]["invalidated"]), 8)
+        self.assertTrue(track["subscribed"])
+        self.write("saveTodaySettings", plans=[dict(id=plan["id"], events=["waiting", "enteredWaiting"])],
+                   batches=[dict(batchId=batch, subscribed=False, events=track["events"])])
+        self.assertEqual(self.read("today")["counts"]["tracks"], 0)
+        saved = self.read("todaySettings", targetDate="2026-12-22")
+        self.assertFalse(next(b for b in saved["batches"] if b["batchId"] == batch)["subscribed"])
+        source = next(p for p in saved["plans"] if p["id"] == plan["id"])
+        self.assertTrue(source["hits"]["waiting"])
+        self.assertEqual(source["events"], ["waiting", "enteredWaiting"])
         self.write("followTrack", batchId=batch, subscribed=True, events=["advanced", "confirmed"])
         self.assertEqual(self.read("today")["counts"]["tracks"], 0)
         self.assertEqual(self.read("tracking", batchId=batch)["counts"], dict(invalidated=8, waiting=4))

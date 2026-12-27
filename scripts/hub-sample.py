@@ -78,6 +78,19 @@ def prepare(directory, earlier_days):
         hidden = plan("已观察 · 缩量", dict(kind="state", state="observed"))
         commit("preferences", id=hidden["id"], favorite=False, events=["changed"])
         stamp = stamp.replace(day=23)
+        # 独立样本中模拟同一分钟连续更正，最后恢复原量，核对历史折叠与翻页。
+        request = dict(ruleKey=p["id"], targetDate="2026-12-23")
+        _, _, _, prepared, _, _ = daily.prepare_run(core.storage, stamp, request, preview=True)
+        sid = next(r["securityId"] for r in prepared[-1][p["id"]] if r["matched"])
+        with core.storage.transaction(read_only=True) as conn:
+            volume = conn.execute("SELECT volume_lots FROM market_raw_bars WHERE security_id=? AND trade_date=?",
+                                  (sid, request["targetDate"])).fetchone()[0]
+        for delta in (5, 4, 3, 2, 1, 0):
+            with core.storage.transaction() as conn:
+                conn.execute("UPDATE market_raw_bars SET volume_lots=? WHERE security_id=? AND trade_date=?",
+                             (volume + delta * 10000000, sid, request["targetDate"]))
+            if delta:
+                core.execute(uuid4().hex, "web-panel", dict(name=daily.RUN, input=request))
         core.execute(uuid4().hex, "web-panel", dict(name=daily.RUN, input=dict(targetDate="2026-12-23")))
         counts = query("today")["counts"]
         if len(members) != 12 or counts != dict(plans=30, tracks=8, securities=36, multiple=2):
