@@ -68,7 +68,7 @@ function Threshold({
 }) {
   const n = resolve(value, params)
   return (
-    <div className="ih-actions">
+    <div className="ih-actions ih-threshold">
       <label>
         {label}{' '}
         <input
@@ -115,7 +115,7 @@ function CriterionFields({
   const fields = r.definition?.readings ?? []
   const choices = outputs(r)
   return (
-    <div className="ih-stage-condition">
+    <div className="ih-stage-condition" data-stop={title === '失效'}>
       <b>{title}</b>
       <div className="ih-actions">
         <select
@@ -262,7 +262,7 @@ function StageFields({
           <ParameterFields rule={current} params={params} change={(params) => patch({ params })} />
         </details>
       )}
-      <div className="ih-actions">
+      <div className="ih-actions ih-lock">
         <label>
           进入本段时锁定{' '}
           <select
@@ -308,7 +308,11 @@ function StageFields({
           />
         )}
         {lock.kind === 'reading' && (
-          <select aria-label="锁定读数" value={lock.id} onChange={(e) => setLock({ ...lock, id: e.target.value })}>
+          <select
+            aria-label="锁定读数"
+            value={lock.id}
+            onChange={(e) => setLock({ ...lock, id: e.target.value })}
+          >
             {r.definition?.readings.map((i) => (
               <option key={i.id} value={i.id}>
                 {i.name}
@@ -367,7 +371,7 @@ export function Stages({
 }) {
   const r = sourceRule(catalog, base)!
   return (
-    <section className="ih-stack">
+    <section className="ih-stack ih-stages">
       {stages.map((s, i) => (
         <div className="ih-group" key={i}>
           <header className="ih-head">
@@ -376,7 +380,7 @@ export function Stages({
             </h3>
             <button onClick={() => change(stages.filter((_, j) => j !== i))}>移除阶段</button>
           </header>
-          <p>{stageLabel(catalog, base, s)}</p>
+          <p className="ih-stage-intro">{stageLabel(catalog, base, s)}</p>
           <StageFields
             catalog={catalog}
             base={base}
@@ -394,7 +398,8 @@ export function Stages({
       </div>
       {!!stages.length && (
         <p>
-          进入日为第 0 日，下一交易日开始判断。同日先检查失效，再确认或推进，最后到期。缺口可能影响结局时暂停判断。
+          进入日为第 0
+          日，下一交易日开始判断。同日先检查失效，再确认或推进，最后到期。缺口可能影响结局时暂停判断。
         </p>
       )}
     </section>
@@ -417,7 +422,8 @@ export function PlanStages({
   return (
     <details className="ih-block" open={stageList.length > 0 || undefined}>
       <summary>
-        持续跟踪 · {stageList.length ? (t ? '自动发起' : '手动发起') + ' · ' + stageList.length + ' 段' : '未配置'}
+        持续跟踪 ·{' '}
+        {stageList.length ? (t ? '自动发起' : '手动发起') + ' · ' + stageList.length + ' 段' : '未配置'}
       </summary>
       <div className="ih-stack">
         {stageList.length > 0 && (
@@ -437,7 +443,9 @@ export function PlanStages({
                 onChange={(e) => {
                   const [kind, id] = e.target.value.split('.')
                   const mode =
-                    kind === 'business' || items.find((o) => o.id === id)?.kind === 'event' ? 'event' : 'enter'
+                    kind === 'business' || items.find((o) => o.id === id)?.kind === 'event'
+                      ? 'event'
+                      : 'enter'
                   patch({ trigger: kind ? { kind: kind as Trigger['kind'], id: id!, mode } : undefined })
                 }}
               >

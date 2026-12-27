@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { readStatistics } from './statistics-reader.ts'
 import { HubReference } from './hub-reference.tsx'
 import { periods, type MonitorPreferences } from './monitor-preferences.ts'
 import { dailyRules } from './api.ts'
@@ -71,12 +72,6 @@ type Report = {
   performance: Record<string, Result>
 }
 type List = { title: string; ids: number[]; horizon?: number }
-type Page = {
-  cursor: string
-  progress?: { stage: string; done: number; total: number }
-  chunk?: string
-  next?: number
-}
 function release(ruleKey: Rule, cursor: string) {
   void dailyRules('statistics', { ruleKey, cursor, cancel: true }).catch(() => {})
 }
@@ -171,38 +166,19 @@ export function DailyStatistics({
       setError('请选择统计起日')
       return
     }
-    let cursor: string | undefined
     setProgress('')
     cancel.current = () => {
       ignore = true
       setError('统计已取消')
     }
-    async function load() {
-      let response = await dailyRules<Page>('statistics', {
-        targetDate: date, ruleKey: rule, filters: debounced, horizons: terms,
-        version, paged: true, ...(period ? { period } : { start }),
-      })
-      cursor = response.cursor
-      let text = ''
-      while (!ignore) {
-        if (response.progress) {
-          const { stage, done, total } = response.progress
-          setProgress(stage + ' · ' + done + '/' + total)
-        } else {
-          text += response.chunk
-          if (!response.next) {
-            setReport({ ...JSON.parse(text), cursor })
-            cursor = undefined // 交由报表持有，弹窗关闭前仍可查样本。
-            return
-          }
-        }
-        response = await dailyRules<Page>('statistics', { ruleKey: rule, cursor, offset: response.next })
-      }
-    }
-    void load().catch((e) => {
+    void readStatistics<Report>(
+      (params) => dailyRules('statistics', { ruleKey: rule, ...params }),
+      { targetDate: date, filters: debounced, horizons: terms, version, ...(period ? { period } : { start }) },
+      () => !ignore,
+      setProgress,
+      setReport,
+    ).catch((e) => {
       if (!ignore) setError(String(e))
-    }).finally(() => {
-      if (cursor) release(rule, cursor)
     })
     return () => {
       ignore = true

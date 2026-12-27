@@ -1,5 +1,6 @@
 """规则与指标创设，验证对象是公开的试算结果、准入和被方案采用的版本。"""
 
+import json
 from copy import deepcopy
 from test_investment_hub import HubBase, TARGET, DomainError
 from dailyscreen_plugin.monitoring import boards
@@ -371,6 +372,26 @@ class StudioTests(StudioBase):
         self.assertEqual(duplicate["securities"], 2)
         self.assertEqual(duplicate["mode"], "replay")
         self.assertFalse(duplicate["plans"][0]["selected"][0].get("evaluationId"))
+
+        # 只分批读明细，不改变名额、顺序、缺口、版本或发布依据。
+        for options, expected in ((q, result), (dict(q, capacity=2, mode="replay"), duplicate)):
+            page = self.read("compare", **options, paged=True)
+            token = page["cursor"]
+            while "progress" in page:
+                page = self.read("compare", cursor=token)
+            view = json.loads(page["chunk"])
+            for plan in view["plans"]:
+                for name in ("selected", "missed"):
+                    part = plan[name]
+                    offset = part["offset"]
+                    indices = list(range(offset, offset + part["length"]))
+                    plan[name] = self.read("compare", cursor=token, indices=indices)["rows"]
+            self.assertEqual(view, expected)
+            with self.assertRaisesRegex(DomainError, "样本"):
+                self.read("compare", cursor=token, indices=[0] * 51)
+            self.assertTrue(self.read("compare", cursor=token, cancel=True)["cancelled"])
+            with self.assertRaisesRegex(DomainError, "已释放"):
+                self.read("compare", cursor=token, indices=[0])
 
 
 class VersionedSources(StudioBase):

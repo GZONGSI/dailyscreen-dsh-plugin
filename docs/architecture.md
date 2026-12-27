@@ -27,6 +27,8 @@
 
 **升级与会话只提交核对过的影响。** [升级准备](../python/src/dailyscreen_plugin/monitoring/upgrades.py)递归检查规则、指标及跟踪阶段的引用，逐方案列出参数、输出和同日差异。只给选中的方案及必要的依赖追加版本，按一笔事务验证输入、保留启停、写入及重评。未选择的方案仍可单独升级。原生会话遵循[规则创造指引](../skills/dailyscreen-creation/SKILL.md)，`dailyscreen_monitor` 的 `hub` 查询与人工共用试算，`dailyscreen_business` 的 [investment 动作](../python/src/dailyscreen_plugin/collaboration/investment.py)进入既有授权、冲突检查和回执流程。页面对象引用固定条件与证据，不授予写入权限。旧版 `creation`、`indicator` 保留兼容查阅与原比较报告复核，原版本仍可从 `indicator_versions` 读取。
 
+**大名单按需读取。** 看板和工坊从[同一份计算结果](../python/src/dailyscreen_plugin/monitoring/pages.py)取名单索引与当页依据，名单超过 24 只时分开传输。排序、筛选和选取仍作用于全名单。今日关注只读可见证券的价量，遇到行情修订时保留原判定。连续试调仅复用输入和原方案判定，新参数每次重算。跨方案比较与单方案统计共用[分段计算和快照检查](../python/src/dailyscreen_plugin/monitoring/board_statistics.py)，每次按需读取明细，支持中途取消。
+
 **业务统计从已保存的业务记录派生。** 只读 `statistics` 在同一日期范围与日/周/月分桶下汇总导入、归类与观察组，回放各期期末状态并说明历史覆盖；不复制业务事实，也不参与写入。
 
 **使用现有行情来源和独立数据目录。** 默认日线使用通达信原始日包和新浪复权因子。真实历史日换手率、交易日历和停复牌由 Market 的现有来源提供。CNEquity 保留为比较资料。已安装的首轮包与目标设计之间的迁移顺序见[源码复用与实施顺序](#8-源码复用与实施顺序)。

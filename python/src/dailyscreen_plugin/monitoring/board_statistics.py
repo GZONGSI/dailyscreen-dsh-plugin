@@ -328,6 +328,11 @@ def calculate(core, now, key, days, floor, payload):
 # 每日独立取快照、事务外计算。分页和最终交付时校验，避免混用不同时间的输入。
 def report(core, now, key, days, floor, payload, stamp):
     steps = calculate(core, now, key, days, floor, payload)
+    return paginate(core, key, payload, stamp, steps, summary)
+
+
+def paginate(core, key, payload, stamp, steps, summarize_page):
+    """统计和方案比较共用分段计算、快照检查与按索引取样。"""
     if not payload.get("paged"):
         # 本地只读回放直接消费同一个迭代器。
         try:
@@ -341,7 +346,7 @@ def report(core, now, key, days, floor, payload, stamp):
     while len(sessions) >= 4:
         sessions.pop(next(iter(sessions)))
     token = uuid4().hex
-    sessions[token] = dict(steps=steps, signature=stamp, ruleKey=key)
+    sessions[token] = dict(steps=steps, signature=stamp, ruleKey=key, summarize=summarize_page)
     return advance(core, dict(cursor=token))
 
 
@@ -371,8 +376,6 @@ def summary(session, result):
         column["valid"] = [r["index"] for r in rows if not r.get("excluded")]
         column["relativeIds"] = [r["index"] for r in rows if r.get("relative") is not None]
         column["excludedIds"] = [r["index"] for r in rows if r.get("excluded")]
-    # 极长区间的索引本身也可能超过单帧，按字符分段传送同一份摘要。
-    session["text"] = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
 
 def advance(core, payload):
@@ -398,7 +401,9 @@ def advance(core, payload):
                 except StopIteration as end:
                     check_snapshot(core, session["signature"])
                     session.pop("steps")
-                    summary(session, end.value)
+                    session.pop("summarize")(session, end.value)
+                    # 极长区间的索引本身也可能超过单帧，按字符分段传送同一份摘要。
+                    session["text"] = json.dumps(end.value, ensure_ascii=False, separators=(",", ":"))
                     break
                 if monotonic() >= deadline:
                     break
@@ -414,6 +419,8 @@ def advance(core, payload):
             type(i) is not int or not 0 <= i < len(samples) for i in indices
         ):
             raise invalid("每次最多读取 50 个有效样本")
+        if "events" not in session:
+            return dict(rows=[samples[i] for i in indices])
         events = session["events"].get(payload.get("horizon"), {})
         return dict(rows=[dict(**samples[i], event=events.get(i)) for i in indices])
     offset = payload.get("offset", 0)

@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { states } from './daily-model.ts'
+import { PageControls } from './hub-list.tsx'
 import type { Catalog, Diff, Params, RuleInfo, Scope } from './hub-model.ts'
 
 export function ScopeFields({
@@ -86,7 +87,10 @@ export function ScopeFields({
           </label>
           <label>
             名单来源
-            <input value={scope.source ?? ''} onChange={(e) => change({ ...scope, source: e.target.value })} />
+            <input
+              value={scope.source ?? ''}
+              onChange={(e) => change({ ...scope, source: e.target.value })}
+            />
           </label>
           <label className="ih-wide">
             证券代码（含市场，用空格分隔）
@@ -116,11 +120,13 @@ export function ScopeFields({
 export function ParameterFields({
   rule,
   params,
+  baseline,
   change,
   openOnly = false,
 }: {
   rule: RuleInfo
   params: Params
+  baseline?: Params
   change: (v: Params) => void
   openOnly?: boolean
 }) {
@@ -132,6 +138,10 @@ export function ParameterFields({
             {field.label} {field.unit}
             <input
               aria-label={field.label}
+              aria-description={
+                baseline && baseline[id] !== params[id] ? '原值 ' + baseline[id] + field.unit : undefined
+              }
+              data-changed={baseline && baseline[id] !== params[id]}
               type="number"
               step={field.integer ? 1 : 'any'}
               min={field.min ?? undefined}
@@ -162,7 +172,15 @@ export function Parameters({ rule, params }: { rule: RuleInfo; params: Params })
   )
 }
 
-export function Differences({ diff, open }: { diff: Diff; open: (id: string) => void }) {
+export function Differences({
+  diff,
+  name,
+  open,
+}: {
+  diff: Diff
+  name: (id: string) => string | undefined
+  open: (id: string) => void
+}) {
   const parts = {
     added: '新增',
     removed: '移出',
@@ -171,22 +189,45 @@ export function Differences({ diff, open }: { diff: Diff; open: (id: string) => 
     scopeAdded: '范围增加',
     scopeRemoved: '范围移出',
   }
+  const [expanded, setExpanded] = React.useState<keyof Diff>()
+  const [page, setPage] = React.useState(0)
+  const members = expanded && diff[expanded]
+  const size = 8
+  const index = members ? Math.min(page, Math.max(0, Math.ceil(members.length / size) - 1)) : 0
   return (
     <div className="ih-diffs">
-      {(Object.keys(parts) as (keyof Diff)[]).map((k) => (
-        <details key={k}>
-          <summary>
+      {(Object.keys(parts) as (keyof Diff)[]).map((k) =>
+        diff[k].length ? (
+          <button
+            key={k}
+            aria-expanded={expanded === k}
+            onClick={() => {
+              setPage(0)
+              setExpanded(expanded === k ? undefined : k)
+            }}
+          >
             {parts[k]} <b>{diff[k].length}</b>
-          </summary>
-          {diff[k].length
-            ? diff[k].map((s) => (
-                <button key={s} onClick={() => open(s)}>
-                  {s}
+          </button>
+        ) : (
+          <small key={k}>{parts[k]} 0</small>
+        ),
+      )}
+      {expanded && members && members.length > 0 && (
+        <div role="group" aria-label={parts[expanded] + '的证券'} className="ih-diff-members">
+          <div className="ih-actions" key={expanded + index}>
+            {members.slice(index * size, (index + 1) * size).map((id) => {
+              const label = name(id)
+              return (
+                <button key={id} onClick={() => open(id)}>
+                  {label && label !== id && <b>{label} </b>}
+                  {id}
                 </button>
-              ))
-            : '无'}
-        </details>
-      ))}
+              )
+            })}
+          </div>
+          <PageControls index={index} total={members.length} pageSize={size} go={setPage} />
+        </div>
+      )}
     </div>
   )
 }

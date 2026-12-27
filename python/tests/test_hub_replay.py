@@ -46,6 +46,122 @@ class HubReplay(unittest.TestCase):
         )
         return saved["plan"], trial
 
+    def test_large_board_and_trial_keep_one_snapshot_within_the_host_frame(self):
+        from dailyscreen_plugin.monitoring import boards
+        from dailyscreen_plugin.protocol import MAX_FRAME_BYTES
+        import json
+
+        def size(data):
+            return len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode())
+
+        args = dict(ruleKey="volumeMove", targetDate=self.day(23))
+        self.core.execute(uuid4().hex, "web-panel", dict(name=daily.RUN, input=args))
+        request = dict(args, slice="scope", chartDays=250)
+        raw = self.core.read(boards.BOARD, request)
+        self.assertGreater(size(raw), MAX_FRAME_BYTES)
+        board = self.core.read(boards.BOARD, dict(request, paged=True))
+        self.assertLess(size(board), MAX_FRAME_BYTES // 2)
+        self.assertEqual(board["counts"], raw["counts"])
+        self.assertEqual(len(board["items"]), 267)
+        by_id = {r["securityId"]: r for r in raw["items"]}
+        ids = list(reversed(list(by_id)))[:24]
+        detail = self.read("page", cursor=board["cursor"], securityIds=ids)["items"]
+        self.assertLess(size(detail), MAX_FRAME_BYTES // 2)
+        self.assertEqual(detail, [by_id[sid] for sid in ids])
+        self.assertEqual(len(detail[-1]["chart"]), 110)
+        inspect = dict(id="volumeMove", version=1, targetDate=self.day(23))
+        full = self.read("inspectRule", **inspect)
+        trial = self.read("inspectRule", paged=True, **inspect)
+        self.assertLess(size(trial), MAX_FRAME_BYTES // 2)
+        self.assertEqual(trial["matched"], full["matched"])
+        self.assertEqual([r.get("tests") for r in trial["items"]], [r.get("tests") for r in full["items"]])
+        self.assertEqual(trial["cursor"], self.read("inspectRule", paged=True, **inspect)["cursor"])
+        self.write("preferences", id="volumeMove", events=[])
+        self.assertNotEqual(trial["cursor"], self.read("inspectRule", paged=True, **inspect)["cursor"])
+        index = {r["securityId"]: r for r in full["items"]}
+        self.assertEqual(self.read("page", cursor=trial["cursor"], securityIds=ids)["items"], [index[sid] for sid in ids])
+        self.assertEqual(self.read("page", cursor=board["cursor"], securityIds=ids[:1])["items"], detail[:1])
+        catalog = self.read("catalog")
+        self.assertEqual(catalog["publishedSignature"], self.core.monitoring.signal()["publishedSignature"])
+        profile = self.read("metric", id="priceChange", version=1, targetDate=self.day(23), paged=True)
+        change = profile["distribution"]["change"]
+        self.assertEqual(sum(change["bins"]), change["count"])
+        self.assertEqual(change["count"] + change["missing"], profile["subjects"])
+        row = self.read("page", cursor=profile["cursor"], securityIds=[ids[-1]])["items"][0]
+        single = self.read("metric", id="priceChange", version=1, targetDate=self.day(23), securityId=ids[-1])
+        self.assertEqual(row, single["stock"])
+
+    def test_board_page_never_attaches_corrected_prices_to_an_old_decision(self):
+        from dailyscreen_plugin.domain import DomainError
+        from dailyscreen_plugin.monitoring import boards
+
+        args = dict(ruleKey="volumeMove", targetDate=self.day(23))
+        self.core.execute(uuid4().hex, "web-panel", dict(name=daily.RUN, input=args))
+        board = self.core.read(boards.BOARD, dict(args, slice="scope", paged=True))
+        ids = [s["securityId"] for s in board["items"]]
+        token = board["cursor"]
+        with self.assertRaisesRegex(DomainError, "原名单"):
+            self.read("page", cursor=token, securityIds=ids[:25])
+        with self.assertRaisesRegex(DomainError, "原名单"):
+            self.read("page", cursor=token, securityIds=["not-a-member"])
+
+        # 模拟在翻到下一页前，行情后台只更正了其中一只的成交量。
+        pair = ids[24:26]
+        old, neighbor = self.read("page", cursor=token, securityIds=pair)["items"]
+        self.assertTrue(old["chart"])
+        worker = self.core.storage.connect_worker()
+        try:
+            worker.execute(
+                "UPDATE market_raw_bars SET volume_lots=volume_lots+1 WHERE security_id=? AND trade_date=?",
+                (pair[0], args["targetDate"]),
+            )
+            worker.commit()
+        finally:
+            worker.close()
+        current, other = self.read("page", cursor=token, securityIds=pair)["items"]
+        self.assertEqual(other, neighbor)
+        self.assertEqual(current["chart"], [])
+        for field in ("basis", "measurements", "matched", "changed", "reason"):
+            self.assertEqual(current[field], old[field])
+
+    def test_comparison_uses_one_snapshot_and_reads_large_miss_lists_by_page(self):
+        import json
+        from dailyscreen_plugin.domain import DomainError
+        from dailyscreen_plugin.protocol import MAX_FRAME_BYTES
+
+        # 放宽门槛，让所有有完整后续的样本都进入对照，漏选明细超过一帧。
+        args = dict(
+            planIds=["volumeMove", "steadyRise", "drawdownRepair"],
+            mode="replay", list="matched", start="2026-11-26", targetDate=self.day(23),
+            horizon=1, gain=-99, capacity=10, paged=True,
+        )
+        first = self.read("compare", **args)
+        self.assertIn("progress", first)
+        self.assertTrue(self.read("compare", cursor=first["cursor"], cancel=True)["cancelled"])
+        with self.assertRaisesRegex(DomainError, "已释放"):
+            self.read("compare", cursor=first["cursor"])
+
+        page = self.read("compare", **args)
+        token = page["cursor"]
+        while "progress" in page:
+            self.assertNotIn("chunk", page)
+            page = self.read("compare", cursor=token)
+        self.assertLess(len(page["chunk"].encode()), MAX_FRAME_BYTES)
+        report = json.loads(page["chunk"])
+        self.assertEqual((report["subjectDays"], report["targetHits"], report["repeated"]), (1749, 1483, 10))
+        self.assertEqual([p["missed"]["length"] for p in report["plans"]], [1413, 1413, 1422])
+        rows = []
+        for plan in report["plans"]:
+            span = plan["missed"]
+            start = span["offset"]
+            end = start + span["length"]
+            for i in range(start, end, 50):
+                part = self.read("compare", cursor=token, indices=list(range(i, min(i + 50, end))))
+                self.assertLess(len(json.dumps(part).encode()), MAX_FRAME_BYTES)
+                rows.extend(part["rows"])
+        self.assertGreater(len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()), MAX_FRAME_BYTES)
+        self.assertEqual((rows[20]["securityId"], rows[20]["date"]), ("002043.SZ", "2026-12-14"))
+
     def test_fixed_sample_selection_and_variants(self):
         plan, trial = self.pullback(22)
         self.assertEqual(trial["matched"], 0)
@@ -57,6 +173,8 @@ class HubReplay(unittest.TestCase):
         self.assertEqual(data["matched"], 11)
         self.assertEqual(len(data["diff"]["added"]), 3)
         self.assertEqual(len(data["diff"]["kept"]), 8)
+        self.assertEqual(data["names"]["002708.SZ"], "光洋股份")
+        self.assertEqual(set(data["names"]), set(data["diff"]["added"] + data["diff"]["kept"]))
         self.assertFalse(self.core.read(daily.READ, dict(targetDate=self.day(23)))["evaluations"])
 
     def test_unlocked_core_and_shared_window(self):
@@ -224,7 +342,8 @@ class HubReplay(unittest.TestCase):
         args["targetDate"] = self.day(23)
         self.core.execute(uuid4().hex, "web-panel", dict(name=daily.RUN, input=args))
         self.assertEqual(len(board()["items"]), 8)
-        self.assertEqual(len(board(version=1, adjust={"ratio": 0.8})["items"]), 11)
+        expected = board(version=1, adjust={"ratio": 0.8})
+        self.assertEqual(len(expected["items"]), 11)
         self.assertEqual(len(board()["items"]), 8)
         self.assertEqual(len(board(slice="unknown")["items"]), 0)
         replay = self.core.read(parameters.TRIAL, dict(args, variants=[{plan["id"]: {"ratio": 0.8}}]))
@@ -232,7 +351,14 @@ class HubReplay(unittest.TestCase):
         self.assertEqual(len(variant["added"]), 3)
         self.assertEqual(len(variant["changed"]), 9)
         changed = dict(plan, params=dict(plan["params"], ratio=0.8))
-        diff = self.read("previewPlan", plan=changed, targetDate=self.day(23))
+        diff = self.read("previewPlan", plan=changed, targetDate=self.day(23), board=dict(slice="matched"))
+        # 同一次试算即读回所看名单，无需再发起全榜回算。核对成员、读数、价量和逐项漏选。
+        for key in ("items", "public", "funnel", "gaps", "custom"):
+            self.assertEqual(diff["board"][key], expected[key])
+        self.assertEqual(diff["board"]["meta"]["plan"]["version"], 1)
+        self.assertEqual(diff["board"]["meta"]["plan"]["params"]["ratio"], 0.8)
+        self.assertEqual(diff["board"]["counts"][plan["id"]]["changed"], 9)
+        self.assertEqual(len(board()["items"]), 8)
         self.assertEqual(len(diff["diff"]["added"]), 3)
         self.assertEqual(diff["diff"]["removed"], [])
         saved = self.write("savePlan", plan=changed, snapshot=diff["snapshot"], targetDate=self.day(23))
@@ -301,6 +427,25 @@ class HubReplay(unittest.TestCase):
         data = self.read("tracking", batchId=batch)
         self.assertEqual(data["counts"], dict(invalidated=8, waiting=4))
         self.assertEqual(len(data["rows"]), 12)
+        for n in (22, 23):
+            target = f"2026-12-{n}"
+            brief = self.read("tracking", batchId=batch, targetDate=target, brief=True)
+            full = self.read("tracking", batchId=batch, targetDate=target)
+            self.assertEqual(brief["counts"], full["counts"])
+            meta = {k: v for k, v in full["batches"][batch].items() if k != "origin"}
+            self.assertEqual(brief["batches"], {batch: meta})
+            first = full["rows"][0]
+            focus = self.read("tracking", batchId=batch, targetDate=target, brief=True, focus=first["securityId"])
+            self.assertEqual(focus["rows"][0], first)
+            self.assertTrue(all(not r["timeline"] for r in focus["rows"][1:]))
+            detail = self.read("tracking", batchId=batch, targetDate=target, securityId=first["securityId"], timelineOnly=True)
+            self.assertEqual(detail["rows"], [first])
+            self.assertFalse(detail["batches"])
+            for row, original in zip(brief["rows"], full["rows"], strict=True):
+                self.assertEqual(row["securityId"], original["securityId"])
+                self.assertFalse(row["timeline"])
+                self.assertEqual(row["current"]["status"], original["current"]["status"])
+                self.assertEqual(row["current"]["date"], target)
         zhao = next(r for r in data["rows"] if "兆丰股份" in r["name"])
         self.assertEqual(zhao["current"]["status"], "invalidated")
         self.assertAlmostEqual(zhao["current"]["invalidate"]["actual"], -11.11, places=2)
@@ -399,11 +544,36 @@ class HubReplay(unittest.TestCase):
         feed = self.read("today")
         self.assertEqual(feed["counts"], dict(plans=30, tracks=8, securities=36, multiple=2))
         self.assertEqual(feed, self.read("today"))
+        summary = self.read("today", brief=True)
+        self.assertEqual(summary["counts"], feed["counts"])
+        self.assertEqual(summary["published"], feed["published"])
+        for item, full in zip(summary["items"], feed["items"], strict=True):
+            self.assertEqual(item["securityId"], full["securityId"])
+            for reason, original in zip(item["reasons"], full["reasons"], strict=True):
+                field = "readings" if reason["kind"] == "plan" else "step"
+                subset = reason[field]
+                self.assertTrue(subset)
+                self.assertEqual(subset, {k: original[field][k] for k in subset})
+                self.assertEqual(dict(reason, **{field: original[field]}), original)
         row = next(r for r in feed["items"] if "兆丰股份" in r["name"])
         self.assertEqual(len(row["reasons"]), 2)
         self.assertEqual({x["kind"] for x in row["reasons"]}, {"plan", "track"})
         reason = next(x for x in row["reasons"] if x["kind"] == "plan")
         self.assertEqual(reason["planId"], plan["id"])
+        # 侧栏计数取当日正式信号，和个人订阅的理由条数分开。回看不能泄露未来批次。
+        links = self.read("shortcuts", targetDate="2026-12-23")
+        self.assertEqual(links["signals"][plan["id"]], 8)
+        self.assertEqual(links["batches"][0]["id"], batch)
+        self.assertEqual(links["batches"][0]["count"], 12)
+        self.assertEqual(self.read("shortcuts", targetDate="2026-12-21")["batches"], [])
+        sid = row["securityId"]
+        chart = self.read("trends", targetDate="2026-12-23", securityIds=[sid])[sid]
+        self.assertEqual(chart["digest"], reason["digest"])
+        self.assertEqual(chart["bars"][-1][:2], ["2026-12-23", 67.87])
+        self.assertEqual(len(chart["bars"]), 24)
+        prior = self.read("trends", targetDate="2026-12-22", securityIds=[sid])[sid]
+        self.assertEqual(prior["bars"][-1][0], "2026-12-22")
+        self.assertNotEqual(prior["digest"], chart["digest"])
         self.assertEqual(
             len(
                 self.core.read(
@@ -421,6 +591,7 @@ class HubReplay(unittest.TestCase):
         self.assertEqual(self.read("today")["counts"]["tracks"], 0)
         self.assertEqual(self.read("tracking", batchId=batch)["counts"], dict(invalidated=8, waiting=4))
         self.write("preferences", id=plan["id"], events=["waiting", "enteredWaiting"])
+        self.assertEqual(self.read("shortcuts", targetDate="2026-12-23"), links)
         self.assertTrue(
             any(
                 a["event"] == "waiting"

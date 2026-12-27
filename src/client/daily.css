@@ -1,11 +1,8 @@
 /* 分栏沿用候选归类的页面内边距。工具栏占用实际高度，两栏共用剩余空间。 */
-.dailyscreen-workbench .ds-page-content:has(.db-root[data-active='true'] > .db-split) {
+.dailyscreen-workbench .ih-content:has(.db-root[data-active='true'] > .db-split) {
   height: 100%;
-  & .ds-monitor-page {
+  & > div {
     height: 100%;
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  & .ds-monitor-page > div {
     min-height: 0;
   }
   & .db-root {

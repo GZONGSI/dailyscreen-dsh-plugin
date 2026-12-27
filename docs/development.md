@@ -6,7 +6,7 @@ DSH 宿主升级后的适配与例行验收统一记在[常驻工单：DSH 升�
 
 ## 投研中枢与 schema 44
 
-候选 `0.9.0-core.182` 沿用 DSH 公共插件接口和独立 Core。入口与升级见 [README](../README.md#投研中枢)，方案、规则和指标的边界见[架构](architecture.md#方案评估持续跟踪与历史)。修改发布、跟踪、定义或协作契约后先执行全量回归，再打包做双端核对。跨 core.181 的升级另用 `pnpm run migration:verify --plans`。
+候选 `0.9.0-core.184` 沿用 DSH 公共插件接口和独立 Core。入口与升级见 [README](../README.md#投研中枢)，方案、规则和指标的边界见[架构](architecture.md#方案评估持续跟踪与历史)。修改发布、跟踪、定义或协作契约后先执行全量回归，再打包做双端核对。跨 core.181 的升级另用 `pnpm run migration:verify --plans`。
 
 ## 规则榜单日历补齐（2026-12-25）
 

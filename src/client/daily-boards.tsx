@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { dailyRules } from './api.ts'
 import { Chart, RuleDetail, Signal, WallMetrics } from './daily-chart.tsx'
-import { PlanComparison } from './plan-comparison.tsx'
+import { PlanComparison, useComparisonSnapshot } from './plan-comparison.tsx'
 import { DailyStatistics } from './daily-statistics.tsx'
 import { DetailIcon } from './icons.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
@@ -26,9 +26,11 @@ import { boardChoices, monitorChoice, type MonitorPreferences } from './monitor-
 import { preferenceKey, remember, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
 import { planSummary, query, ruleFor, type Hub, type Params } from './hub-model.ts'
-import { PlanControls } from './hub-plans.tsx'
+import { pageSize, useResultPage } from './hub-page.ts'
+import { moveInList, PageControls } from './hub-list.tsx'
+import { HubIcon } from './hub-icons.tsx'
 import { Parameters } from './hub-fields.tsx'
-import { boardTrack, BoardHistory, Slices, Tune } from './board-tools.tsx'
+import { boardTrack, BoardSettings, BoardHistory, SlicePicker, Slices, Tune } from './board-tools.tsx'
 
 const splitMinWidth = 760
 const layouts = [
@@ -125,6 +127,7 @@ function BoardSort({ model, sort, asc, onChange }: BoardOrder & {
 
 export function DailyBoards(props: MonitoringWorkspaceProps & {
   hub?: Hub
+  keepComparison?: boolean
   options: MonitorPreferences
   rememberDisplay: (patch:Partial<MonitorPreferences>)=>void
   day: string
@@ -139,6 +142,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const [choice, selectRule] = React.useState(() => monitorChoice('board', surface))
   const [customs, setCustoms] = React.useState<Board['customs']>()
   const hub = props.hub
+  const comparing = !!hub && view===2 && (hub.route.tab==='compare'||hub.route.tab==='compared')
+  const comparison=useComparisonSnapshot(hub?.route.tab==='compared'||!!props.keepComparison,hub?.refresh)
   const available = hub?.catalog.plans.filter(p=>hub.catalog.preferences[p.id]?.favorite!==false)
   const choices = boardChoices(available ? {...options,hidden:[...options.hidden,...hub!.catalog.plans
     .filter(p=>!available.includes(p)).map(p=>p.id)]} : options,
@@ -149,7 +154,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     selectRule(next)
     saveSurfacePreference('monitor-board', next, surface)
   }
-  const [trial,setTrial]=React.useState<{key:string;date:string;version:number;params:Params}>()
+  const [trial,setTrial]=React.useState<{
+    key:string; date:string; version:number; params:Params
+    slice:string; chartDays:number; refresh:number; board?:Board
+  }>()
   const adjust=trial&&trial.key===key&&trial.date===hub?.date&&trial.version===hub?.plan.version&&props.active&&view!==2
     ? trial.params:undefined
   const slice=hub?.route.slice??(view===0?'changed':'matched')
@@ -158,7 +166,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const board = snapshot?.key === key ? snapshot.data : undefined
   const [prefs, setPrefs] = React.useState<Record<string, Partial<ReturnType<typeof preferences>>>>({})
   const ruleId = board?.meta?.ruleId ?? hub?.plan.ruleId ?? key
-  const model = boardModel(ruleId, board?.custom)
+  const model = React.useMemo(()=>boardModel(ruleId, board?.custom),[ruleId,board?.custom])
   const { columns, defaultSort, indicators, metric } = model
   const custom = !keys.includes(ruleId)
   const boardName = hub?.plan.name ?? (custom ? customs?.[key]?.name ?? key : rules[key])
@@ -246,14 +254,18 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   }
   React.useEffect(() => {
     // 后台补算可能更新发布。读完当前详情后再切换榜单快照。
-    if (!props.active || inspecting) return
+    if (!props.active || inspecting || comparing) return
     let ignore = false
     const identity = [key,day,slice,hub?.route.evaluationId,hub?.route.version,JSON.stringify(adjust)].join('|')
     setLoading(loaded.current !== identity)
     setError('')
-    dailyRules<Board>('board', { targetDate: day, ruleKey: key, chartDays: options.chartDays,
-      ...(hub?{slice}:{}),
+    // 一次试算已含当前窗口的名单。切换筛选、窗口或刷新后再读取新截面。
+    const prepared = adjust && trial?.slice===slice && trial.chartDays===options.chartDays
+      && trial.refresh===hub?.refresh && trial.board
+    const request = prepared ? Promise.resolve(prepared) : dailyRules<Board>('board', { targetDate: day, ruleKey: key, chartDays: options.chartDays,
+      ...(hub?{slice,paged:true}:{}),
       ...(adjust?{version:hub?.plan.version,adjust}:hub?.route.version?{version:hub.route.version}:{evaluationId:hub?.route.evaluationId}) })
+    request
       .then((data) => {
         if (!ignore) {
           loaded.current = identity
@@ -274,7 +286,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     return () => {
       ignore = true
     }
-  }, [day, key, options.chartDays, revision, props.active, props.factsToken, onCalendar, inspecting,hub?.refresh,hub?.route.evaluationId,hub?.route.version,slice,adjust])
+  }, [day, key, options.chartDays, revision, props.active, comparing, props.factsToken, onCalendar, inspecting,hub?.refresh,hub?.route.evaluationId,hub?.route.version,slice,adjust])
   React.useEffect(() => {
     if (!props.active) return
     const handle = (e: KeyboardEvent) => {
@@ -317,14 +329,17 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const trendTitle = options.chartDays ? `近${options.chartDays}日走势` : ruleId === 'drawdownRepair'
     ? '调整周期走势'
     : `近${ruleId === 'volumeMove' ? 15 : (board?.custom?.display.chart ?? board?.meta?.params.days ?? 20)}日走势`
-  const rows = (board?.items ?? [])
+  const marked=new Set(checked)
+  const keyword=filters.query.trim().toLowerCase()
+  const scoped = !!hub
+  const rows = React.useMemo(() => (props.active && view!==2 && board?.items || [])
     .filter(
       (r) =>
-        (hub || view !== 0 || r.changed) &&
+        (scoped || view !== 0 || r.changed) &&
         (!filters.kind || filters.kind === r.kind) &&
         (!filters.state || filters.state === (r.scope.classification ?? 'unknown')) &&
         matchesGroup(filters.group, r.scope.groupIds) &&
-        (r.securityId + r.name).toLowerCase().includes(filters.query.trim().toLowerCase()),
+        (!keyword||(r.securityId + r.name).toLowerCase().includes(keyword)),
     )
     .sort((a, b) => {
       const x = sortMetric.read(a.measurements),
@@ -332,8 +347,18 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       const delta = x == null ? (y == null ? 0 : 1) : y == null ? -1 :
         (typeof x==='string'||typeof y==='string'?String(x).localeCompare(String(y),'zh-CN'):Number(x)-Number(y)) * (asc ? 1 : -1)
       return delta || a.securityId.localeCompare(b.securityId)
-    })
+    }), [props.active, view, board?.items, scoped, filters, keyword, sortMetric, asc])
   const focus = props.active && hub?.route.securityId
+  const position = Math.max(0, rows.findIndex((r) => r.securityId === (focus||selected)))
+  const page = board?.cursor ? Math.floor(position/pageSize) : 0
+  const sliceRows=board?.cursor ? rows.slice(page*pageSize,(page+1)*pageSize) : rows
+  const detail=useResultPage(loading ? undefined:board?.cursor,sliceRows)
+  const current=detail.items[position-page*pageSize]
+  const keyFocus = React.useRef(false)
+  React.useEffect(()=>{
+    const list=root.current?.querySelector('.db-quotes, .db-wall, .db-split aside')
+    if(list)list.scrollTop=0
+  },[page,filters.query,filters.state,filters.kind,filters.group,sort,asc])
   React.useEffect(()=>{
     if(!focus || !board || loading || !board.items.some(i=>i.securityId===focus)) return
     if(focus!==selected || !rows.some(i=>i.securityId===focus)) {
@@ -341,15 +366,20 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     }
   },[focus,board,loading])
   React.useEffect(()=>{
-    if(!focus || focus!==selected || loading || inspecting) return
+    if(!focus || focus!==selected || loading || detail.loading || inspecting) return
     const node=root.current?.querySelector('[data-selected="true"], .db-split aside [aria-pressed="true"]')
     node?.scrollIntoView?.({block:'nearest',inline:'nearest'})
-  },[focus,selected,layout,loading])
-  const position = Math.max(
-    0,
-    rows.findIndex((r) => r.securityId === selected),
-  )
-  const current = rows[position]
+  },[focus,selected,layout,loading,detail.loading])
+  React.useLayoutEffect(() => {
+    if(!keyFocus.current||detail.loading)return
+    keyFocus.current=false
+    const list=root.current?.querySelector('.db-split aside')
+    const active=document.activeElement
+    if(!list || (active!==document.body&&!list.contains(active)))return
+    const button=list.querySelector<HTMLButtonElement>('[aria-pressed=true]')
+    button?.focus({preventScroll:true})
+    button?.scrollIntoView({block:'nearest'})
+  },[current,detail.loading])
   function selectStock(s: Stock) {
     if (hub?.route.securityId && s.securityId!==hub.route.securityId) hub.replace({...hub.route,securityId:undefined})
     update({ selected: s.securityId })
@@ -370,7 +400,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     </button>
   )
   const panel =
-    props.active && current && board?.meta && (inspecting || layout === 2) ? (
+    props.active && !detail.loading && !detail.error && current && board?.meta && (inspecting || layout === 2) ? (
       <RuleDetail
         key={current.securityId+date}
         stock={current}
@@ -457,6 +487,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       setBusy(false)
     }
   }
+  if (!props.active) return <div hidden ref={root}/>
+  if (comparing) return (
+    <div className="db-root" ref={root} data-active data-hub data-stats>
+      <PlanComparison hub={hub} start={props.start} snapshot={comparison}/>
+    </div>
+  )
   if (!hub && customs && !choices.visible.length) return (
     <div className="db-root" ref={root}>
       <p>所有榜单均已隐藏。可在投研中枢设置中重新勾选。</p>
@@ -464,25 +500,28 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     </div>
   )
   return (
-    <div className="db-root" ref={root} data-active={props.active}>
+    <div className="db-root" ref={root} data-active={props.active} data-hub={!!hub} data-stats={view===2} aria-busy={loading||detail.loading}>
       {hub && <div className="ih ih-board-head">
-        <div className="ih-head">
-          <div><select aria-label="查看方案" value={key} onChange={e=>setKey(e.target.value)}>
-            {hub.catalog.plans.map(p=><option key={p.id} value={p.id}>{p.name}{p.enabled?'':'（暂停）'}</option>)}
-          </select><small>{planSummary(hub.catalog,hub.plan)}</small></div>
-          <div className="ih-actions">
-            <button onClick={()=>hub.go({section:'plans',detail:key,planId:key})}>在工坊查看</button>
-            <PlanControls plan={hub.plan} hub={hub}/>
+        <div className="ih-board-title">
+          <div>
+            <select aria-label="查看方案" value={key} aria-description={'查看方案 · '+hub.plan.name} onChange={e=>setKey(e.target.value)}>
+              {hub.catalog.plans.map(p=><option key={p.id} value={p.id}>{p.name}{p.enabled?'':'（暂停）'}</option>)}
+            </select>
+            <small aria-description={planSummary(hub.catalog,hub.plan)}>{planSummary(hub.catalog,hub.plan)}</small>
           </div>
+          <BoardSettings hub={hub} key={'settings:'+key}/>
+          {board&&date&&view!==2&&!adjust&&props.active&&<BoardHistory key={'history:'+key} hub={hub} board={board}/>}
+          {view!==2 && !hub.route.evaluationId && !hub.route.version?
+            <Tune key={[key,hub.date,hub.plan.ruleId,hub.plan.ruleVersion,props.active].join('.')} hub={hub}
+              window={{ slice, chartDays: options.chartDays }}
+              onTrial={(params,board)=>setTrial(params?{key,date:hub.date,version:hub.plan.version,params,
+                slice,chartDays:options.chartDays,refresh:hub.refresh,board}:undefined)}/>:
+            board?.meta?.plan && ruleFor(hub.catalog,board.meta.plan) &&
+              <Parameters rule={ruleFor(hub.catalog,board.meta.plan)} params={board.meta.plan.params}/>}
         </div>
-        {view!==2 && !hub.route.evaluationId && !hub.route.version?
-          <Tune key={[key,hub.date,hub.plan.ruleId,hub.plan.ruleVersion,props.active].join('.')} hub={hub}
-            onTrial={params=>setTrial(params?{key,date:hub.date,version:hub.plan.version,params}:undefined)}/>:
-          board?.meta?.plan && ruleFor(hub.catalog,board.meta.plan) &&
-            <Parameters rule={ruleFor(hub.catalog,board.meta.plan)} params={board.meta.plan.params}/>}
-        {(hub.route.evaluationId||hub.route.version)&&<div className="ih-head">
+        {(hub.route.evaluationId||hub.route.version)&&<div className="ih-head ih-origin">
           <small>正在查看{hub.route.evaluationId?'原发布':'指定版本回算'} · 方案 v{board?.meta?.version??'…'}</small>
-          <button onClick={()=>hub.replace({section:'board',planId:key})}>查看当前结果</button>
+          <button onClick={()=>hub.replace({section:'board',planId:key})}>查看当前结果<HubIcon name="next" size={14}/></button>
         </div>}
       </div>}
       {!!choices.tabs.length && <div className="db-tabs" data-count={choices.tabs.length} style={{'--db-count': choices.tabs.length} as React.CSSProperties}>
@@ -518,13 +557,17 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             </option>)}
           </select>
         )}
-        <div className="db-segment">
+        {hub&&board&&view!==2&&board.meta?.plan?
+          <SlicePicker hub={hub} board={board} slice={slice} choose={chooseSlice} wide={canSplit}/>:
+          <div className="db-segment">
           {views.map(({ label, hint }, i) => (
             <button key={i} aria-description={hint} aria-pressed={view===2?i===2:slice===['changed','matched'][i]} onClick={() => i===2||!hub?setView(i):chooseSlice(i?'matched':'changed')}>
               {label}
             </button>
           ))}
-        </div>
+        </div>}
+        {hub&&board?.meta?.plan&&view!==2&&<button type="button" className="db-open-stats" aria-label="统计"
+          aria-description="查看当前方案的区间统计" onClick={()=>setView(2)}><HubIcon name="chart" size={15}/><span>统计</span></button>}
         {view !== 2 && (
           <div className="db-segment db-layout" role="group" aria-label="布局">
             {layouts.map(({ label, icon }, i) => (
@@ -542,8 +585,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ))}
           </div>
         )}
-        <button className="db-more" aria-expanded={more} data-filtered={filtered} onClick={() => setMore(!more)}>
-          {more ? '收起' : '更多'}
+        <button className="db-more" aria-label={more?'收起':'更多'} aria-description={more?'收起筛选':'更多筛选和走势窗口'} aria-expanded={more} data-filtered={filtered} onClick={() => setMore(!more)}>
+          <HubIcon name="filter" size={15}/><span>{more ? '收起' : '更多'}</span>
         </button>
         <div className="db-extras">
           <select aria-label={custom ? '命中类型' : typeHeaders[ruleId]} data-filtered={!!filters.kind}
@@ -599,7 +642,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             aria-description={evaluateLabel + ' · ' + boardName + (date ? ' · ' + date : '')}
             disabled={!date || busy || props.busy || loading || !!adjust || !!hub?.route.evaluationId || !!hub?.route.version || (hub && !hub.plan.enabled)} onClick={() => void evaluate()}>
             <DetailIcon name="update" />
-            {!props.narrow && evaluateLabel}
+            {!props.narrow && <span>{evaluateLabel}</span>}
           </button>
         </div>
       </div>
@@ -646,8 +689,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         </div>
       )}
       {loading && <p role="status">读取榜单…</p>}
-      {hub&&board&&date&&view!==2&&!adjust&&props.active&&<BoardHistory key={key} hub={hub} board={board}/>}
-      {view===2&&date&&hub&&<PlanComparison hub={hub} start={props.start}/>}
+      {view===2&&date&&hub&&<PlanComparison hub={hub} start={props.start} snapshot={comparison}/>}
       {view === 2 && date ? (
         <DailyStatistics key={key} rememberDisplay={props.rememberDisplay}
           replay={options.replay} horizons={options.horizons}
@@ -662,18 +704,20 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           active={props.active}
         />
       ) : (
-        !loading &&
+        props.active && !loading &&
         board && (
           <>
             {hub&&<Slices hub={hub} board={board} conditions={{filters,sort,asc}} current={current} rows={rows} slice={slice} choose={chooseSlice} checked={checked} check={setChecked} adjust={adjust}/>}
             <div className="db-summary">
               <span>
-                {custom && board.custom && board.custom.name + ' · '}
-                {board.meta ? (origins[board.meta.source] ?? '原发布') : '未发布'}{' '}
+                {!hub && custom && board.custom && board.custom.name + ' · '}
+                {adjust ? '临时试调 · 基于方案' : board.meta ? (origins[board.meta.source] ?? '原发布') : '未发布'}{' '}
                 {board.meta && 'v' + board.meta.version}
                 {count && ` · 可评估 ${count.evaluated}/${count.subjects} · 显示 ${rows.length} 只`}
                 {count && ' · 按' + sortMetric.label + order}
               </span>
+              {filtered&&<button className="db-reset" onClick={()=>filter(clearFilters)}>清除筛选</button>}
+              {board.cursor&&<PageControls index={page} total={rows.length} pageSize={pageSize} go={n=>selectStock(rows[n*pageSize]!)}/>}
               {!!board.gaps.length && (
                 <details>
                   <summary>
@@ -691,13 +735,23 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               )}
             </div>
             {board.meta?.coverage.scopeWarning && <p>{board.meta.coverage.scopeWarning}</p>}
-            {!rows.length ? (
-              <p className="db-empty">
-                {hub?.route.slice&&board.meta?'当前名单没有符合该筛选的股票。':empty}{' '}
-                {!view && !!count?.matched && (
-                  <button onClick={() => setView(1)}>查看全部符合 {count.matched} 只</button>
+            {detail.error?<p role="alert">{detail.error} <button onClick={()=>{setInspecting(false);setTrial(t=>t&&{...t,board:undefined});bump()}}>重新读取</button></p>:
+              detail.loading?<p role="status">正在读取第 {page+1} 页走势与依据…</p>:
+              !rows.length ? (
+              <div className="db-empty">
+                <span>{filtered&&board.items.length?'当前筛选没有匹配的股票。':hub?.route.slice&&board.meta?'当前名单没有股票。':empty}</span>
+                {filtered&&!!board.items.length?<button onClick={()=>filter(clearFilters)}>清除筛选</button>:
+                  !view && !!count?.matched && <button onClick={() => chooseSlice('matched')}>查看全部符合 {count.matched} 只</button>}
+                {hub && !filtered && !count?.matched && board.funnel?.some(f=>f.near>0) && (
+                  <div className="db-near">
+                    <small>查看只差一项条件的股票，名单可能重叠</small>
+                    {board.funnel.filter(f=>f.near>0).map(f=>
+                      <button key={f.id} onClick={()=>chooseSlice('near:'+f.id)}>
+                        仅差{f.name} <b>{f.near}</b><HubIcon name="next" size={13}/>
+                      </button>)}
+                  </div>
                 )}
-              </p>
+              </div>
             ) : layout === 0 ? (
               <div className="db-scroll db-quotes" data-rule={ruleId}>
                 <table>
@@ -730,9 +784,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((s) => (
+                    {detail.items.map((s) => (
                       <tr key={s.securityId} data-selected={selected === s.securityId} onClick={() => inspect(s)}>
-                        <td>{hub&&<input type="checkbox" aria-label={'选取'+s.name} checked={checked.includes(s.securityId)}
+                        <td>{hub&&<input type="checkbox" aria-label={'选取'+s.name} checked={marked.has(s.securityId)}
                           onClick={e=>e.stopPropagation()} onChange={()=>toggle(s.securityId)}/>}{name(s)}</td>
                         <td>
                           <Signal rule={ruleId} stock={s} />
@@ -752,7 +806,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                               inspect(s)
                             }}
                           >
-                            {judgmentBasis(ruleId, s)}
+                            {judgmentBasis(ruleId, s, slice)}
                           </button>
                         </td>
                       </tr>
@@ -762,7 +816,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               </div>
             ) : layout === 1 ? (
               <div className="db-wall">
-                {rows.map((s) => (
+                {detail.items.map((s) => (
                   <button key={s.securityId} type="button" aria-haspopup="dialog"
                     data-selected={selected === s.securityId} onClick={() => inspect(s)}>
                     <span className="db-wall-heading">
@@ -778,8 +832,18 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ) : (
               <div className="db-split">
                 <aside aria-label="榜单股票">
-                  {rows.map((s) => (
-                    <button key={s.securityId} aria-pressed={s === current} onClick={() => selectStock(s)}>
+                  {detail.items.map((s,i) => (
+                    <button key={s.securityId} aria-pressed={s === current} tabIndex={s === current?0:-1}
+                      onKeyDown={e=>{
+                        if(e.altKey||e.metaKey||e.ctrlKey||e.shiftKey)return
+                        const next=moveInList(e.key,page*pageSize+i,pageSize,rows.length)
+                        if(next==null)return
+                        e.preventDefault()
+                        if(next!==position){
+                          keyFocus.current=true
+                          selectStock(rows[next]!)
+                        }
+                      }} onClick={() => selectStock(s)}>
                       <span className="db-stock-heading">
                         <strong aria-description={s.name}>{s.name}</strong>
                         <Signal rule={ruleId} stock={s} />

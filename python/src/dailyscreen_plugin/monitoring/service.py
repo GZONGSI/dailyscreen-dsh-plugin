@@ -25,6 +25,8 @@ class MonitoringService:
         self._run_lock = threading.Lock()
         self._clock = clock
         self.statistics_sessions = {}
+        self.result_pages = {}
+        self.tuning_baseline = None
         self._fill_month = fill_month
         self._retry = threading.Event()
         self._retry_at = 0.0
@@ -32,21 +34,24 @@ class MonitoringService:
 
     def signal(self):
         with self._storage.transaction(read_only=True) as conn:
-            current = conn.execute("SELECT evaluation_id FROM daily_current ORDER BY target_date,rule_key")
-            ids = [row[0] for row in current]
-            state = history.load(conn)
-            job = {k: history.progress(state, k) for k in state["rules"]}
-            version = conn.execute("SELECT max(version) FROM daily_versions").fetchone()[0]
-            hub = tuple(conn.execute("SELECT MAX(rowid),(SELECT MAX(rowid) FROM studio_versions) FROM plan_versions").fetchone())
-            rounds = tuple(conn.execute("""SELECT (SELECT MAX(rowid) FROM track_steps),
-                (SELECT COUNT(*) FROM track_steps WHERE status='gap'),
-                (SELECT COUNT(*) FROM track_steps WHERE status='stopped'),
-                (SELECT group_concat(id || subscribed) FROM track_batches)""").fetchone())
-            preferences = list(map(tuple, conn.execute("SELECT id,body FROM hub_preferences ORDER BY id")))
-            revisions = list(map(tuple, conn.execute(
-                "SELECT id,max(version) FROM indicator_versions WHERE json_type(body,'$.definition.measures')='array' GROUP BY id")))
-            return dict(running=self._run_lock.locked(), publishedSignature=daily._digest(
-                [ids, version, revisions, job, state.get('policy'), self.calendar_status, hub, preferences, rounds]))
+            return dict(running=self._run_lock.locked(), publishedSignature=self.published_signature(conn))
+
+    def published_signature(self, conn):
+        current = conn.execute("SELECT evaluation_id FROM daily_current ORDER BY target_date,rule_key")
+        ids = [row[0] for row in current]
+        state = history.load(conn)
+        job = {k: history.progress(state, k) for k in state["rules"]}
+        version = conn.execute("SELECT max(version) FROM daily_versions").fetchone()[0]
+        hub = tuple(conn.execute("SELECT MAX(rowid),(SELECT MAX(rowid) FROM studio_versions) FROM plan_versions").fetchone())
+        rounds = tuple(conn.execute("""SELECT (SELECT MAX(rowid) FROM track_steps),
+            (SELECT COUNT(*) FROM track_steps WHERE status='gap'),
+            (SELECT COUNT(*) FROM track_steps WHERE status='stopped'),
+            (SELECT group_concat(id || subscribed) FROM track_batches)""").fetchone())
+        preferences = list(map(tuple, conn.execute("SELECT id,body FROM hub_preferences ORDER BY id")))
+        revisions = list(map(tuple, conn.execute(
+            "SELECT id,max(version) FROM indicator_versions WHERE json_type(body,'$.definition.measures')='array' GROUP BY id")))
+        return daily._digest(
+            [ids, version, revisions, job, state.get('policy'), self.calendar_status, hub, preferences, rounds])
 
     def start(self):
         if self._thread is None and not self._stop.is_set() and self._auto_check:

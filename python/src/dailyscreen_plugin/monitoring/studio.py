@@ -402,11 +402,18 @@ def profile(core, data):
         known = [v for v in values if v is not None]
         part = dict(unit=node.unit, count=len(known), missing=len(values) - len(known))
         if known and node.unit not in ("是/否", "分类", "日期"):
-            part.update(min=min(known), max=max(known), median=median(known))
+            low, high = min(known), max(known)
+            part.update(min=low, max=high, median=median(known))
+            if data.get("paged"):
+                bins = [0] * (12 if high > low else 1)
+                for value in known:
+                    bucket = int(12 * (value - low) / (high - low)) if high > low else 0
+                    bins[min(bucket, len(bins) - 1)] += 1
+                part["bins"] = bins
         else:
             part.update(categories=Counter(str(v) for v in known))
         distribution[k] = part
-    return dict(
+    result = dict(
         stock=selected,
         distribution=distribution,
         subjects=len(items),
@@ -419,3 +426,13 @@ def profile(core, data):
         minBars=program.min_bars,
         createdAt=stamp,
     )
+    if data.get("paged"):
+        from . import pages
+
+        # 更换核对证券只读这个截面的单股详情，分布与样本使用同一次计算。
+        page = pages.index(core, dict(items=items))
+        if "cursor" in page:
+            result["cursor"] = page["cursor"]
+        else:
+            result["items"] = items
+    return result

@@ -10,6 +10,8 @@ import { ToolbarPopup } from './toolbar-popup.tsx'
 import { CandidateCalendar } from './candidate-calendar.tsx'
 import { beijingDate } from './time.ts'
 import { GearIcon } from './icons.tsx'
+import { HubIcon } from './hub-icons.tsx'
+import { HubNavigation } from './hub-navigation.tsx'
 import {
   monitorChoice,
   monitorPages,
@@ -50,6 +52,7 @@ export interface MonitoringWorkspaceProps {
   active: boolean
   /** Agent 写入、行情发布或协作回执后递增；只回读业务事实，不推进浏览位置。 */
   factsToken?: number
+  onBaseline?: (signature:string) => void
   /** 打开独立「证券详情」（Q47）：参数是证券身份，不切换页签或业务位置。 */
   onOpenSecurityDetail?: (securityId: string) => void
   /** 工作台其它区域的忙碌状态；只用于禁用会写业务事实的入口。 */
@@ -125,9 +128,20 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const [leaving, setLeaving] = React.useState<() => void>()
   const dirty = React.useRef(false)
   const root = React.useRef<HTMLDivElement>(null)
+  const viewport = React.useRef<HTMLDivElement>(null)
+  const [wide, setWide] = React.useState(false)
+  const [folded, setFolded] = React.useState(false)
+  React.useLayoutEffect(()=>{
+    if(!root.current || typeof ResizeObserver==='undefined') return
+    const observer = new ResizeObserver(([entry])=>{
+      if(entry?.contentRect.width) setWide(entry.contentRect.width>=1080)
+    })
+    observer.observe(root.current)
+    return ()=>observer.disconnect()
+  },[])
   const previousScroll = React.useRef(0)
   React.useLayoutEffect(() => {
-    const container = root.current?.closest('.ds-page-content')
+    const container = viewport.current
     const top = previousScroll.current
     if (!container || !root.current || !top || typeof ResizeObserver === 'undefined') return
     previousScroll.current = 0
@@ -138,7 +152,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
         observer.disconnect()
       }
     })
-    observer.observe(root.current)
+    const content = container.firstElementChild
+    if (content) observer.observe(content)
     const cancel = () => observer.disconnect()
     container.addEventListener('pointerdown', cancel)
     container.addEventListener('wheel', cancel)
@@ -150,6 +165,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   }, [route])
   const section = route.section
   const page = parent(section)
+  const rail = wide && !folded && page!=='research'
   const stats = section === 'performance'
   const daily = page === 'daily' || stats || section === 'review' || page === 'creation'
   const activeBoard = section === 'board' || stats
@@ -196,6 +212,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     query<Catalog>('catalog')
       .then((value) => {
         if (ignore || !value.plans) return
+        if(value.publishedSignature)props.onBaseline?.(value.publishedSignature)
         setCatalog(value)
         setCalendar((prev) => ({ ...prev, latest: value.latest, dates: value.dates }))
         setProblem('')
@@ -228,11 +245,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   }
   function go(next: Location, date?: string) {
     guard(() => {
-      const scroll = root.current?.closest('.ds-page-content')?.scrollTop ?? 0
+      const scroll = viewport.current?.scrollTop ?? 0
       setStack((old) => [...old.slice(-19), { route, date: { ...dates.daily, anchor: cutoff }, view, scroll }])
       replace(next, date)
       if (next.section === 'board' && view === 2) setView(1)
-      root.current?.closest('.ds-page-content')?.scrollTo?.(0, 0)
+      viewport.current?.scrollTo?.(0, 0)
     })
   }
   function back() {
@@ -244,13 +261,13 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       setDates((old) => ({ ...old, daily: prev.date }))
       setView(prev.view)
       previousScroll.current = prev.scroll
-      root.current?.closest('.ds-page-content')?.scrollTo?.(0, prev.scroll)
+      viewport.current?.scrollTo?.(0, prev.scroll)
     })
   }
   function navigate(next: Section) {
     guard(() => {
       setStack([])
-      root.current?.closest('.ds-page-content')?.scrollTo?.(0, 0)
+      viewport.current?.scrollTo?.(0, 0)
       replace({ section: next })
     })
   }
@@ -373,6 +390,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     <div ref={root} className="ds-monitor-page" role="region" aria-label="投研中枢" hidden={!props.active}>
       <header className="ds-monitor-head">
         <div className="ds-monitor-topbar" data-compact={narrow || undefined}>
+          {wide&&page!=='research'&&<button className="ih-rail-toggle" type="button"
+            aria-label={rail?'收起侧栏':'展开侧栏'} aria-description={rail?'收起侧栏':'展开侧栏'}
+            aria-expanded={rail} onClick={()=>setFolded(!folded)}><HubIcon name="panel" size={17}/></button>}
           <nav className="ds-monitor-primary" aria-label="投研中枢页面">
             {(Object.entries(monitorPages) as Array<[PageId, string]>).map(([id, label]) => (
               <button
@@ -381,7 +401,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                 aria-current={page === id ? 'page' : undefined}
                 onClick={() => navigate(children[id][0]!)}
               >
-                {label}
+                <HubIcon name={id}/>{label}
               </button>
             ))}
           </nav>
@@ -503,19 +523,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
             <GearIcon size={16} />
           </button>
         </div>
-        <div className="ih ih-nav">
-          {stack.length > 0 && <button onClick={back}>‹ 返回{sections[stack.at(-1)!.route.section]}</button>}
-          {children[page].length > 1 && (
-            <nav aria-label={monitorPages[page]}>
-              {children[page].map((s) => (
-                <button key={s} aria-current={section === s ? 'page' : undefined} onClick={() => navigate(s)}>
-                  {sections[s]}
-                </button>
-              ))}
-            </nav>
-          )}
-          {narrow && daily && <span className="ih-day">{cutoff}</span>}
-        </div>
         {problem && (
           <div role="alert">
             {problem} <button onClick={reload}>重新读取</button>
@@ -531,6 +538,19 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
           </div>
         )}
       </header>
+      <div className="ih-shell" data-rail={rail}>
+        <HubNavigation hub={hub} page={page} section={section} options={options}
+          previous={stack.at(-1)?.route.section} back={back} rail={rail} active={props.active}>
+          {children[page].length>1&&<nav aria-label={monitorPages[page]}>
+            {children[page].map(s=><button key={s} aria-current={section===s?'page':undefined} onClick={()=>navigate(s)}>
+              <HubIcon name={s}/>{sections[s]}
+            </button>)}
+          </nav>}
+          {narrow && daily && <span className="ih-day">{cutoff}</span>}
+        </HubNavigation>
+        <div className="ih-viewport" ref={viewport}>
+        <div className="ih-content">
+      {!hub && !problem && <p role="status">正在读取研究方案…</p>}
       {hub && section === 'today' && (
         <div className="ih">
           <TodayWorkspace hub={hub} />
@@ -557,6 +577,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
           hub={hub}
           options={options}
           active={props.active && activeBoard && !!hub}
+          keepComparison={stack.some(s=>s.route.tab==='compared')}
           day={dates.daily.anchor}
           view={stats ? 2 : view === 2 ? 1 : view}
           setView={switchView}
@@ -581,6 +602,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
           active={props.active && page === 'research'}
           factsToken={props.factsToken ?? 0}
         />
+      </div>
+        </div>
+        </div>
       </div>
     </div>
   )

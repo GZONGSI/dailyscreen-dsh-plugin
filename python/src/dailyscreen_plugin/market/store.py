@@ -250,6 +250,25 @@ def raw_bars(
     ]
 
 
+def closing_series(conn: sqlite3.Connection, security_id: str, start: date, end: date):
+    """监控只用前复权收盘和原成交量，避免为整池构造两套完整 K 线。"""
+    from .adjust import qfq_ratio
+
+    rows = conn.execute(
+        """SELECT trade_date, close, volume_lots FROM market_raw_bars
+           WHERE security_id=? AND trade_date BETWEEN ? AND ? ORDER BY trade_date""",
+        (security_id, start.isoformat(), end.isoformat()),
+    ).fetchall()
+    history = [f for f in factors(conn, security_id) if f.trade_date <= end]
+    prices = {}
+    if rows:
+        ratio_on = qfq_ratio(history, date.fromisoformat(rows[0][0]), end)
+        for label, close, volume in rows:
+            day = date.fromisoformat(label)
+            prices[day] = (round(float(close) * ratio_on(day), 2), float(volume))
+    return prices, history[-1].factor if history else None
+
+
 def bar_dates(
     conn: sqlite3.Connection,
     security_id: str,

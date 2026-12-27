@@ -8,7 +8,7 @@ from datetime import date
 
 from ..market import store as market
 from ..statistics.store import current_groups
-from . import builtin, daily, parameters as p
+from . import builtin, daily, pages, parameters as p
 from .models import invalid, normalize_date
 
 BOARD = "monitoring.daily.board"
@@ -41,7 +41,11 @@ def frame(storage, day, now, version=None, *, selected=None, only=None, evaluati
             config = p.patch(config,{key:adjust},conn=conn)
             config[key]["enabled"] = True
         captured = daily.capture_config(conn, day.isoformat(), now, versions, config)
-    _, params, coverage, results = daily.compute_config(captured)
+    return computed_frames(captured)
+
+
+def computed_frames(captured):
+    versions, params, coverage, results = daily.compute_config(captured)
     return {
         k: dict(version=versions[k], params=params[k], coverage=coverage[k], source="replay",
                 rows={item["securityId"]: item for item in items})
@@ -49,7 +53,9 @@ def frame(storage, day, now, version=None, *, selected=None, only=None, evaluati
     }
 
 
-def published(conn, day, evaluation_id, only):
+def published(conn, day, evaluation_id, only, *, subscriptions=None):
+    if isinstance(only, str):
+        only = (only,)
     result = {}
     for eid, definition in conn.execute(
         """SELECT e.evaluation_id,e.definition FROM daily_evaluations e
@@ -59,12 +65,23 @@ def published(conn, day, evaluation_id, only):
     ):
         meta = json.loads(definition)
         key = meta["ruleKey"]
-        if only and key != only:
+        if only and key not in only:
             continue
+        # 今日关注大多只订阅信号。先排除没发信号的证券，公开状态仍按各自的订阅判定。
+        events = subscriptions.get(key, ["changed"]) if subscriptions is not None else None
+        if events == []:
+            # 仍计作一次发布，未订阅的名单不需要读取整份证券证据。
+            result[key] = dict(**meta, evaluationId=eid, rows={})
+            continue
+        condition = ""
+        if events == ["changed"]:
+            condition = " AND json_extract(outcome,'$.changed')=1"
+        elif events == ["matched"]:
+            condition = " AND json_extract(outcome,'$.matched')=1"
         rows = {
             sid: json.loads(raw)
             for sid, raw in conn.execute(
-                "SELECT security_id,outcome FROM daily_outcomes WHERE evaluation_id=?", (eid,)
+                "SELECT security_id,outcome FROM daily_outcomes WHERE evaluation_id=?" + condition, (eid,)
             )
         }
         result[key] = dict(**meta, evaluationId=eid, rows=rows)
@@ -187,7 +204,39 @@ def selected_slice(key,rows,definition,slice_id):
     return matches,funnel,public
 
 
-def board(conn, core, key, days, frames, payload):
+def published_counts(conn, target, *, exclude=None):
+    """只取其他方案的页签数字，避免解析整日全部发布及逐项证据。"""
+    return {
+        key: dict(subjects=n, matched=matched, changed=changed, evaluated=evaluated)
+        for key, n, matched, changed, evaluated in conn.execute(
+            """SELECT c.rule_key, count(o.security_id),
+                      count(CASE WHEN json_extract(o.outcome, '$.matched')=1 THEN 1 END),
+                      count(CASE WHEN json_extract(o.outcome, '$.changed')=1 THEN 1 END),
+                      count(json_extract(o.outcome, '$.matched'))
+               FROM daily_current c LEFT JOIN daily_outcomes o USING(evaluation_id)
+               WHERE c.target_date=? AND c.rule_key IS NOT ? GROUP BY c.rule_key""",
+            (target, exclude),
+        )
+    }
+
+
+def with_chart(item, rid, params, window, bars, basis):
+    """更正过的行情不覆盖原判定。走势、方向说明与日线摘要必须一致。"""
+    size = window or {
+        "volumeMove": 15,
+        "steadyRise": params.get("days", 20),
+        "drawdownRepair": item["measurements"].get("age", 15) + 5,
+    }.get(rid, params.get("custom", {}).get("display", {}).get("chart", 60))
+    chart = []
+    if item["basis"]["digest"] == basis["digest"]:
+        chart = [[b.date, b.close, b.volume] for b in bars[-size:]]
+    row = dict(item, chart=chart)
+    if rid == "volumeMove" and item["matched"]:
+        row["moveChange"] = volume_signal_label(item, bars[-params["baseDays"] - 3:] if chart else [], params)
+    return row
+
+
+def board(conn, core, key, days, frames, payload, *, inputs=None):
     counts = {}
     for rule, part in frames.items():
         rows = part["rows"].values()
@@ -204,7 +253,6 @@ def board(conn, core, key, days, frames, payload):
     definition = BUILTIN.get(rid) or (part["params"].get("custom",{}).get("definition") if part else None) or {}
     matches,funnel,public = selected_slice(key,rows,definition,payload.get("slice") or "matched")
     names = core.catalog.names_for(list(rows))
-    periods = daily.suspensions(conn)
     groups = current_groups(conn)
     current = defaultdict(list)
     for sid, gid, star in conn.execute("SELECT security_id,group_id,starred FROM observation_memberships"):
@@ -215,29 +263,18 @@ def board(conn, core, key, days, frames, payload):
             groups.setdefault(gid, gid)
         if not matches(sid,item) and sid != payload.get("focus"):
             continue
-        m = item["measurements"]
-        size = {
-            "volumeMove": 15,
-            "steadyRise": part["params"].get("days", 20),
-            "drawdownRepair": m.get("age", 15) + 5,
-        }.get(rid, part["params"].get("custom", {}).get("display", {}).get("chart", 60))
-        size = payload.get("chartDays") or size
-        bars, basis = daily.timeline(conn, sid, days, periods[sid])
-        chart = []
-        if item["basis"]["digest"] == basis["digest"]:
-            chart = [[b.date, b.close, b.volume] for b in bars[-size:]]
-        if rid == "volumeMove" and item["matched"]:
-            item = dict(item, moveBars=bars[-part["params"]["baseDays"] - 3:] if chart else [])
-        items.append(
-            dict(
-                **item,
-                name=names.get(sid, sid),
-                kind=kind(key, item),
-                chart=chart,
-                fitDays=part["params"]["days"] if rid == "steadyRise" else None,
-                currentGroups=current[sid],
-            )
-        )
+        items.append(dict(
+            item, name=names.get(sid, sid), kind=kind(key, item), chart=[],
+            fitDays=part["params"]["days"] if rid == "steadyRise" else None,
+            currentGroups=current[sid],
+        ))
+    paged = payload.get("paged") and len(items) > pages.PAGE_SIZE
+    if items and not paged:
+        periods = daily.suspensions(conn)
+        for i, item in enumerate(items):
+            sid = item["securityId"]
+            bars, basis = inputs[sid][1:] if inputs is not None else daily.timeline(conn, sid, days, periods[sid])
+            items[i] = with_chart(item, rid, part["params"], payload.get("chartDays"), bars, basis)
     gaps = []
     for sid, row in rows.items():
         if row["matched"] is not None:
@@ -251,7 +288,7 @@ def board(conn, core, key, days, frames, payload):
                 status = "calendar"
                 reason = f"连续交易日历仅覆盖 {covered} 日，确认调整周期至少需 {required} 日"
         gaps.append(dict(securityId=sid, status=status, reason=reason))
-    return dict(
+    result = dict(
         counts=counts,
         items=items, funnel=funnel, public=public,
         groups=groups,
@@ -259,9 +296,12 @@ def board(conn, core, key, days, frames, payload):
         meta=dict({k: v for k, v in part.items() if k != "rows"},plan=original_plan(key,part)) if part else None,
         gaps=gaps,
     )
+    if paged:
+        return pages.index(core, result, chart=(days, rid, part["params"], payload.get("chartDays")))
+    return result
 
 
-def read(core, operation, payload):
+def read(core, operation, payload, *, trial=None):
     from . import board_statistics, history
 
     window = payload.get("chartDays", 0)
@@ -304,12 +344,19 @@ def read(core, operation, payload):
         version = payload.get("version")
         if operation == STATISTICS:
             stamp = board_statistics.snapshot_signature(conn, end)
+        elif trial is not None:
+            stamp, inputs, frame_data = trial
+            history.verify_inputs(conn, now, stamp)
+            result = board(conn, core, key, days, {key: frame_data}, payload, inputs=inputs)
+            result["counts"].update(published_counts(conn, target, exclude=key))
         elif version is not None:
             stamp = history.signature(conn, latest)
         else:
             # 读取正式发布时，榜单、前值和走势图共用同一事务。
-            frames = frame(core.storage, end, now, selected=key, evaluation_id=payload.get("evaluationId"))
+            frames = frame(core.storage, end, now, only=key, evaluation_id=payload.get("evaluationId"))
             result = board(conn, core, key, days, frames, payload)
+            if not payload.get("evaluationId"):
+                result["counts"].update(published_counts(conn, target, exclude=key))
         months = market.calendar_months(conn)
         dates = [
             d.isoformat()
@@ -329,15 +376,14 @@ def read(core, operation, payload):
         )
     if operation == STATISTICS:
         return board_statistics.report(core, now, key, days, floor, payload, stamp)
-    if version is not None:
+    if version is not None and trial is None:
         frames = frame(core.storage, end, now, version, selected=key, evaluation_id=payload.get("evaluationId"),
-                       adjust=payload.get("adjust"))
+                       only=key if "adjust" in payload else None, adjust=payload.get("adjust"))
         with core.storage.transaction(read_only=True) as conn:
             history.verify_inputs(conn, now, stamp)
             result = board(conn, core, key, days, frames, payload)
-    for item in result["items"]:
-        if "moveBars" in item:
-            item["moveChange"] = volume_signal_label(item, item.pop("moveBars"), result["meta"]["params"])
+            if "adjust" in payload:
+                result["counts"].update(published_counts(conn, target, exclude=key))
     if result["meta"]:
         result["meta"]["ruleId"] = result["meta"]["params"].get("plan", {}).get("ruleId", key)
     return dict(**calendar, **result)

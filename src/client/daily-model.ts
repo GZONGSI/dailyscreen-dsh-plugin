@@ -68,8 +68,17 @@ export interface Stock extends StudyRow {
   matched: boolean | null
 }
 // 榜单只说明哪些条件成立。是否触发新信号由当日发布结果决定，不按展示精度重算。
-export function judgmentBasis(rule: Rule, stock: Stock) {
+export function judgmentBasis(rule: Rule, stock: Stock, slice?: string) {
   const { measurements: m, reason } = stock
+  if (slice?.startsWith('near:')) {
+    const condition = stock.evidence?.[slice.slice(5)]
+    const c = condition?.comparison
+    if (condition?.value === false && c) {
+      if (!c.distance) return '等于门槛，未通过'
+      const unit = c.unit === '%' ? ' 个百分点' : c.unit === '*' ? '' : c.unit
+      return (c.limits.length > 1 ? '距边界 ' : '距门槛 ') + Number(c.distance.toPrecision(4)) + unit
+    }
+  }
   if (!stock.matched) return reason
   if (rule === 'volumeMove') {
     if (m.direction === 'upThenDown') return '单日跌、两日涨'
@@ -111,6 +120,7 @@ interface Count {
   evaluated: number
 }
 export interface Board {
+  cursor?: string
   funnel?:{id:string;name:string;near:number;passed:number;remaining:number}[]
   public?:{id:string;name:string;kind:string;count:number}[]
   customs?: Record<string, { name: string; enabled: boolean; version: number }>

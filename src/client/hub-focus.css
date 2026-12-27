@@ -1,0 +1,591 @@
+/* 关注、跟踪和试算共用同一套筛选、证券行和价量图。 */
+.dailyscreen-workbench .ds-monitor-page {
+  & .ih-viewport {
+    background: color-mix(in srgb, var(--ds-surface) 30%, var(--ds-base));
+  }
+  & .ih {
+    & .ih-heading {
+      margin: 0;
+      gap: 8px 16px;
+    }
+    & .ih-heading h2 {
+      font-size: var(--ds-size-headline);
+      letter-spacing: 0.01em;
+    }
+    & .ih-heading p {
+      margin-top: 2px;
+    }
+    & .ih-heading button,
+    & button:has(> .ih-icon) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+    }
+    & .ih-heading button {
+      padding-inline: 12px;
+    }
+    & .ih-heading button.ih-primary {
+      min-height: 34px;
+    }
+    & .ih-tag {
+      border-radius: 8px;
+      padding: 2px 4px;
+      line-height: 1.5;
+      color: var(--ds-muted);
+      background: var(--ih-tint);
+    }
+    & .ih-tag:is([data-status='confirmed'], [data-status='advanced']) {
+      color: var(--ds-success);
+      background: color-mix(in srgb, var(--ds-success) 9%, var(--ds-surface));
+    }
+    & .ih-tag:is([data-status='invalidated'], [data-status='gap'], [data-status='expired']) {
+      color: var(--ds-warn-value);
+      background: var(--ih-warning);
+    }
+    & .ih-subscriptions .ds-toolbar-popup:popover-open {
+      width: 420px;
+      grid-template-columns: minmax(0, 1fr);
+      padding: 16px;
+      display: grid;
+      gap: 8px;
+    }
+    & .ih-subscriptions .ds-toolbar-popup .ih-head {
+      margin: 0;
+    }
+    & .ih-subscriptions .ds-toolbar-popup button {
+      width: auto;
+      justify-self: start;
+    }
+    & .ih-source {
+      padding-top: 8px;
+      border-top: var(--ih-divider);
+      display: grid;
+      gap: 4px;
+    }
+    & .ih-source label {
+      color: var(--ds-ink);
+      cursor: pointer;
+    }
+    & .ih-source small {
+      font-size: var(--ds-size-caption);
+    }
+    & .ih-today {
+      display: grid;
+      grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+      gap: 16px;
+      min-height: 0;
+      height: 100%;
+    }
+    & .ih-focus {
+      display: grid;
+      grid-template: minmax(0, 1fr) / minmax(0, 0.88fr) minmax(0, 1.12fr);
+      min-height: 0;
+      gap: 16px;
+    }
+    & .ih-watch {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      align-self: stretch;
+      overflow: hidden;
+      container: watch / inline-size;
+    }
+    & .ih-watch-tools {
+      padding: 12px 16px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+      border-bottom: var(--ih-divider);
+    }
+    & .ih-figures.ih-counts {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin: 0;
+      flex-wrap: wrap;
+    }
+    & .ih-counts button {
+      border: 0;
+      font-size: var(--ds-size-secondary);
+      border-radius: 8px;
+      color: var(--ds-muted);
+      background: transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      line-height: 1.4;
+      gap: 4px;
+      padding: 4px 8px;
+      min-height: 30px;
+      white-space: nowrap;
+    }
+    & .ih-counts button b {
+      display: inline;
+      font-size: inherit;
+      color: inherit;
+    }
+    & .ih-counts button[aria-pressed='true'] {
+      box-shadow: none;
+      background: var(--ds-selected);
+      color: var(--ds-accent);
+      font-weight: 600;
+    }
+    & .ih-filters {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    & .ih-filters select {
+      flex: none;
+    }
+    & .ih-search {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+    }
+    & .ih-search svg {
+      position: absolute;
+      left: 10px;
+      pointer-events: none;
+    }
+    & .ih-search input[type='search'] {
+      width: 100%;
+      padding-left: 24px;
+      color: var(--ds-ink);
+      background: var(--ih-tint);
+      border-radius: 8px;
+    }
+    & .ih-search input:focus {
+      background: var(--ds-surface);
+    }
+    & .ih-samples {
+      overflow-y: auto;
+      min-height: 0;
+      flex: 1;
+      scrollbar-width: thin;
+    }
+    & button.ih-stock-row {
+      display: grid;
+      grid-template-columns: minmax(84px, 1fr) minmax(0, 2fr) minmax(0, 1.1fr) 14px;
+      padding: 8px 16px;
+      border: 0;
+      border-radius: 0;
+      min-height: 60px;
+      text-align: left;
+      margin: 0;
+      background: transparent;
+      border-bottom: var(--ih-divider);
+      font-weight: 400;
+      gap: 8px;
+    }
+    & .ih-samples button.ih-stock-row {
+      margin: 0;
+    }
+    & button.ih-stock-row .ih-icon {
+      color: var(--ds-muted);
+    }
+    & button.ih-stock-row:focus-visible {
+      outline-offset: -2px;
+    }
+    & button.ih-stock-row:hover {
+      background: var(--ih-tint);
+    }
+    & button.ih-stock-row[aria-pressed='true'] {
+      color: var(--ds-accent);
+      background: var(--ds-selected);
+      box-shadow: inset 3px 0 var(--ds-accent);
+    }
+    & button.ih-stock-row[aria-pressed='true'] :is(.ih-stock-name b, .ih-icon) {
+      color: var(--ds-accent);
+    }
+    & button.ih-stock-row[aria-pressed='true'] .ih-tag[data-active='true'] {
+      background: var(--ds-surface);
+    }
+    & .ih-stock-name {
+      display: grid;
+      gap: 2px;
+    }
+    & .ih-stock-name b {
+      font-size: var(--ds-size-body);
+    }
+    & .ih-stock-name small {
+      font-size: var(--ds-size-caption);
+      white-space: nowrap;
+    }
+    & .ih-stock-row .ih-row-tags {
+      display: flex;
+      align-items: center;
+      gap: 4px 8px;
+      flex-wrap: wrap;
+      text-align: left;
+    }
+    & .ih-row-tags .ih-tag {
+      max-width: 100%;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    & .ih-spark {
+      color: var(--ds-accent);
+      width: 100%;
+      max-width: 108px;
+      justify-self: end;
+    }
+    & .ih-pager {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding: 4px 12px;
+      gap: 8px;
+      border-top: var(--ih-divider);
+      font-size: var(--ds-size-secondary);
+    }
+    & .ih-pager small {
+      margin-right: auto;
+    }
+    & .ih-pager button {
+      min-height: 28px;
+      width: 28px;
+      padding: 0;
+      border-radius: 8px;
+    }
+    & .ih-no-results {
+      display: grid;
+      gap: 12px;
+      justify-items: start;
+      padding: 16px;
+    }
+    & .ih-details {
+      padding: 0;
+      max-height: 100%;
+      align-self: start;
+      box-sizing: border-box;
+      min-height: 0;
+      overflow: auto;
+      scrollbar-width: thin;
+    }
+    & .ih-quote {
+      padding: var(--ih-pad);
+      color: var(--ds-accent);
+      min-width: 0;
+    }
+    & .ih-quote header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 8px;
+    }
+    & .ih-quote header > div:first-child {
+      display: grid;
+      justify-items: start;
+      gap: 2px;
+    }
+    & .ih-quote header small {
+      font-size: var(--ds-size-caption);
+    }
+    & button.ih-instrument {
+      border: 0;
+      padding: 0;
+      min-height: 28px;
+      background: transparent;
+      color: var(--ds-ink);
+      text-align: left;
+      gap: 8px;
+      line-height: 1.3;
+    }
+    & button.ih-instrument .ih-icon {
+      color: var(--ds-muted);
+    }
+    & button.ih-instrument:enabled:hover {
+      color: var(--ds-accent);
+      background: transparent;
+    }
+    & .ih-close {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      color: var(--ds-ink);
+    }
+    & :is(.ih-instrument, .ih-close) strong {
+      font-weight: 650;
+      font-size: var(--ds-size-headline);
+    }
+    & .ih-close b {
+      font-size: var(--ds-size-secondary);
+      padding: 2px 8px;
+      background: color-mix(in srgb, currentColor 9%, var(--ds-surface));
+      border-radius: 8px;
+    }
+    & .ih-close b[data-value='1'] {
+      color: var(--ds-rise);
+    }
+    & .ih-close b[data-value='-1'] {
+      color: var(--ds-fall);
+    }
+    & .ih-no-quote {
+      padding: 16px 0;
+      text-align: center;
+    }
+    & .ih-no-quote[data-loading='true'] {
+      min-height: 195px;
+    }
+    & .ih-price-chart {
+      display: block;
+      margin-block: 12px 4px;
+      width: 100%;
+      border-radius: 8px;
+      cursor: crosshair;
+      outline-offset: 2px;
+      touch-action: pan-y;
+    }
+    & .ih-price-chart:focus-visible {
+      outline: 2px solid var(--ds-accent);
+    }
+    & .ih-price-chart line {
+      stroke: color-mix(in srgb, var(--ds-muted) 32%, transparent);
+    }
+    & .ih-price-chart text {
+      fill: var(--ds-muted);
+      font-size: var(--ds-size-caption);
+    }
+    & .ih-legend {
+      display: flex;
+      align-items: center;
+      gap: 4px 12px;
+      flex-wrap: wrap;
+      font-size: var(--ds-size-caption);
+    }
+    & .ih-legend small {
+      margin-left: auto;
+      font-size: inherit;
+    }
+    & .ih-legend span::before {
+      content: '';
+      display: inline-block;
+      border-radius: 50%;
+      height: 6px;
+      width: 6px;
+      background: currentColor;
+      margin: 0 4px 2px 0;
+    }
+    & .ih-quote [data-fixed='true'] {
+      color: var(--ds-warn-value);
+    }
+    & .ih-reasons {
+      display: grid;
+      gap: 8px;
+      grid-template-columns: minmax(0, 1fr);
+      padding: var(--ih-pad);
+      border-top: var(--ih-divider);
+    }
+    & .ih-reason {
+      border: var(--ih-line);
+      border-radius: 8px;
+      display: grid;
+      gap: 8px;
+      padding: 12px 16px 8px;
+      position: relative;
+    }
+    & .ih-reason:is(:hover, :focus-within) {
+      border-color: color-mix(in srgb, var(--ds-accent) 45%, var(--ds-border));
+    }
+    & .ih-reason :is(header, footer) {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 8px;
+    }
+    & .ih-reason header small {
+      margin-left: auto;
+    }
+    & .ih-reason footer small {
+      margin-right: auto;
+    }
+    & .ih-reason .ih-readings {
+      gap: 4px 16px;
+    }
+    & .ih-reason .ih-readings [aria-description] {
+      position: relative;
+      z-index: 1;
+      cursor: help;
+    }
+    & .ih-reason small {
+      font-size: var(--ds-size-caption);
+    }
+    & .ih-reason button {
+      color: var(--ds-accent);
+      padding: 2px 4px;
+      min-height: 26px;
+      font-size: var(--ds-size-secondary);
+      background: transparent;
+      border: 0;
+      gap: 2px;
+    }
+    & .ih-reason button:not(.ih-jump) {
+      position: relative;
+      z-index: 1;
+    }
+    & .ih-jump:after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: 8px;
+    }
+  }
+}
+@container hub (min-width: 780px) {
+  .dailyscreen-workbench .ds-monitor-page .ih-content:has(> .ih > .ih-today) {
+    height: 100%;
+    min-height: 440px;
+    & > .ih {
+      height: 100%;
+    }
+  }
+}
+@container hub (max-width: 779px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
+    & .ih-focus {
+      grid-template: auto auto / minmax(0, 1fr);
+      gap: 8px;
+    }
+    & .ih-watch {
+      max-height: clamp(229px, 38vh, 370px);
+    }
+    & .ih-watch .ih-samples {
+      flex: 0 1 auto;
+      min-height: 94px;
+    }
+    & .ih-today {
+      gap: 8px;
+      height: auto;
+      grid-template-rows: auto auto;
+    }
+    & .ih-details {
+      max-height: none;
+      overflow: visible;
+    }
+    & .ih-heading h2,
+    & :is(.ih-instrument, .ih-close) strong {
+      font-size: var(--ds-size-section);
+    }
+    & .ih-heading p {
+      font-size: var(--ds-size-caption);
+    }
+    & .ih-heading button {
+      padding-inline: 8px;
+    }
+    & .ih-reason {
+      padding: 8px;
+      gap: 4px;
+    }
+    & .ih-reason .ih-readings {
+      gap: 4px 8px;
+    }
+  }
+}
+@container hub (max-width:510px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
+    & .ih-today .ih-heading {
+      position: relative;
+      gap: 4px;
+    }
+    & .ih-today .ih-heading > div:first-child {
+      padding-top: 2px;
+    }
+    & .ih-today .ih-heading p {
+      margin-top: 8px;
+    }
+    & .ih-today .ih-heading > .ih-actions {
+      position: absolute;
+      top: 0;
+      right: 0;
+    }
+    & .ih-heading .ih-actions > button,
+    & .ih-subscriptions > button {
+      min-height: 30px;
+      padding: 4px 8px;
+    }
+    & .ih-close {
+      gap: 4px;
+    }
+    & .ih-close b {
+      padding: 2px 4px;
+    }
+    & .ih-quote header small {
+      font-size: var(--ds-size-caption);
+    }
+    & .ih-price-chart {
+      margin-top: 8px;
+    }
+    & .ih-pager {
+      padding: 4px 8px;
+    }
+  }
+}
+@container watch (max-width:460px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
+    & .ih-watch-tools {
+      padding: 8px 8px 8px;
+      gap: 8px;
+    }
+    & .ih-watch .ih-counts {
+      gap: 2px;
+      justify-content: space-between;
+    }
+    & .ih-watch .ih-counts button {
+      padding-inline: 8px;
+      gap: 2px;
+    }
+    & button.ih-stock-row {
+      grid-template-columns: 78px minmax(0, 1fr) 21% 12px;
+      padding: 8px 8px;
+      gap: 4px;
+      min-height: 54px;
+    }
+    & .ih-stock-row .ih-row-tags {
+      gap: 2px 4px;
+    }
+    & .ih-row-tags .ih-tag {
+      padding: 2px 4px;
+    }
+  }
+}
+@container watch (max-width:375px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
+    & .ih-watch .ih-counts button {
+      padding-inline: 4px;
+      font-size: var(--ds-size-caption);
+    }
+    & button.ih-stock-row {
+      grid-template-columns: 73px minmax(0, 1fr) 20% 10px;
+      padding-inline: 8px;
+      gap: 4px;
+    }
+    & .ih-stock-row .ih-row-tags {
+      gap: 2px;
+    }
+    & .ih-filters select {
+      max-width: 42%;
+    }
+  }
+}
+@container watch (max-width:315px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
+    & .ih-watch .ih-counts {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+    & button.ih-stock-row {
+      grid-template-columns: 74px minmax(0, 1fr) 58px;
+    }
+    & .ih-stock-row .ih-icon {
+      display: none;
+    }
+  }
+}

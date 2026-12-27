@@ -24,7 +24,7 @@ type Impact = {
   changed?: number
   subjects?: number
 }
-type Report = { targetDate: string; items: Impact[]; snapshot: string }
+type Report = { targetDate: string; items: Impact[]; snapshot: string; names?: Record<string, string> }
 
 function Definition({ entry, hub }: { entry: RuleInfo; hub: Hub }) {
   const d = entry.definition!
@@ -174,7 +174,18 @@ export function UpgradePanel({ hub, entry, versions }: { hub: Hub; entry: RuleIn
         </details>
       ))}
       {items.map(
-        ({ before: p, after, links, issues, rebindings, error: problem, diff, matched, changed, subjects }) => (
+        ({
+          before: p,
+          after,
+          links,
+          issues,
+          rebindings,
+          error: problem,
+          diff,
+          matched,
+          changed,
+          subjects,
+        }) => (
           <div className="ih-group" key={p.id}>
             <label>
               <input
@@ -213,7 +224,9 @@ export function UpgradePanel({ hub, entry, versions }: { hub: Hub; entry: RuleIn
                         </option>
                       ))}
                     </select>
-                    {!Object.keys(b.choices).length && <small>新版没有兼容输出，请调整定义或取消勾选。</small>}
+                    {!Object.keys(b.choices).length && (
+                      <small>新版没有兼容输出，请调整定义或取消勾选。</small>
+                    )}
                   </label>
                 ))}
               </div>
@@ -237,7 +250,7 @@ export function UpgradePanel({ hub, entry, versions }: { hub: Hub; entry: RuleIn
                     <p>
                       升级后符合 {matched}/{subjects} · 信号 {changed}
                     </p>
-                    <Differences diff={diff} open={hub.openStock} />
+                    <Differences diff={diff} name={(id) => report?.names?.[id]} open={hub.openStock} />
                   </>
                 )}
               </>

@@ -79,6 +79,11 @@ import { useTooltips } from './tooltips.ts'
 import tooltipsCss from './tooltips.css'
 import dailyCss from './daily.css'
 import hubCss from './hub.css'
+import hubLayout from './hub-layout.css'
+import hubFocus from './hub-focus.css'
+import hubBoard from './hub-board.css'
+import hubStudio from './hub-studio.css'
+import hubTracking from './hub-tracking.css'
 import liteLogo from './lite-logo.svg'
 
 /** 宿主 client 上下文里工作台需要的结构化切片（不 import 宿主包）。 */
@@ -142,7 +147,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${paginationCss}\n${settingsCss}\n${tooltipsCss}`
+const stylesheet = `${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${hubLayout}\n${hubFocus}\n${hubBoard}\n${hubStudio}\n${hubTracking}\n${paginationCss}\n${settingsCss}\n${tooltipsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return
@@ -274,6 +279,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
    * 观察；监控按发布签名单独回读，不再冒充监控发布状态。
    */
   const [monitoringFacts, setMonitoringFacts] = React.useState(0)
+  const monitoringSignature = React.useRef<string | null>(null)
   const [collabOpen, setCollabOpen] = React.useState(false)
   /** 从写入冲突提示打开面板时要定位的冲突；普通打开时为 null。 */
   const [pendingConflictId, setPendingConflictId] = React.useState<string | null>(null)
@@ -528,7 +534,6 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
   // 签名变化说明有新的发布结果，才回读监控事实。工作台隐藏时跳过，不打扰 Host。
   React.useEffect(() => {
     if (tab !== 'monitoring') return
-    let baseline: string | null = null
     let timer: ReturnType<typeof setInterval> | null = null
     let stopped = false
 
@@ -538,9 +543,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
       try {
         const signal = await api.dailyRules<{publishedSignature:string}>('signal')
         if (stopped) return
-        // 首份签名也触发回读，覆盖页面初读与签名读取之间的发布。
-        if (signal.publishedSignature === baseline) return
-        baseline = signal.publishedSignature
+        if (signal.publishedSignature === monitoringSignature.current) return
+        monitoringSignature.current = signal.publishedSignature
         bumpMonitoringFacts()
       } catch {
         // 监控发布回读是可选增强：失败静默，等下一轮或下次可见时再试。
@@ -569,7 +573,8 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     document.addEventListener('visibilitychange', onVisibility)
     if (document.visibilityState === 'visible') {
       startTimer()
-      void pollSignal()
+      // 初次进入在目录的读事务内建立基线。重回页签仍对照离开前的签名。
+      if (monitoringSignature.current !== null) void pollSignal()
     }
     return () => {
       stopped = true
@@ -1420,6 +1425,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
               active={tab === 'monitoring'}
               narrow={narrow}
               factsToken={monitoringFacts}
+              onBaseline={signature => { monitoringSignature.current ??= signature }}
               onOpenSecurityDetail={openSecurityDetail}
               onSecurityChanged={() => {
                 bumpCandidateFacts()

@@ -427,7 +427,10 @@ async function openClassification(evaluate, assert, label) {
 // 三榜共用已提交行情。零命中也应显示读数。
 async function verifyDailyBoards(evaluate, surface, assert, label) {
   const root = `[data-dailyscreen-surface="${surface}"]`
-  const tabs = `${root} .db-root[data-active="true"] .db-tabs`
+  const activeBoard = `${root} .db-root[data-active="true"]`
+  // 宽屏复用左栏的常用方案，收起左栏和会话右栏仍在看板上方显示快捷榜单。
+  const tabs = `${root} .ih-shell:is([data-rail=true]) .ih-board-tabs, ${root} .ih-shell[data-rail=false] .db-root[data-active="true"] .db-tabs`
+  const tabSelector = `:is(${tabs})`
   const ready = await poll(() => evaluate(`(() => {
     const panel = document.querySelector('${root}')
     const nav = [...(panel?.querySelectorAll('.ds-nav button') ?? [])]
@@ -452,12 +455,12 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
     ready.overflow <= 1 && ready.tabOverflow <= 1,
     `${label}：${surface} 三榜读数可见且没有横向溢出（${JSON.stringify(ready)}）`)) return false
   for (const name of ['稳步上升', '回撤修复', '量价异动']) {
-    await evaluate(`[...document.querySelectorAll('${tabs} button')].find(el => el.querySelector('strong')?.textContent === '${name}')?.click()`)
-    assert(await poll(() => evaluate(`document.querySelector('${tabs} [aria-pressed=true] strong')?.textContent === '${name}'`), 5_000),
+    await evaluate(`[...document.querySelectorAll('${tabSelector} button')].find(el => el.querySelector('strong')?.textContent === '${name}')?.click()`)
+    assert(await poll(() => evaluate(`document.querySelector('${tabSelector} [aria-pressed=true] strong')?.textContent === '${name}'`), 5_000),
       `${label}：${surface} 可切换到${name}`)
   }
   const filters = await evaluate(`(async () => {
-    const board = document.querySelector('${tabs}').closest('.db-root')
+    const board = document.querySelector('${activeBoard}')
     const state = board.querySelector('select[aria-label="归类"]')
     const group = board.querySelector('select[aria-label="观察组"]')
     const more = board.querySelector('.db-more')

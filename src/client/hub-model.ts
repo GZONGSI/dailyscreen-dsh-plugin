@@ -91,6 +91,7 @@ export type Plan = {
 }
 export type PlanDraft = Omit<Plan, 'id' | 'version'> & Partial<Pick<Plan, 'id' | 'version'>>
 export type Catalog = {
+  publishedSignature?: string
   plans: Plan[]
   rules: RuleInfo[]
   metrics: Metric[]
@@ -154,6 +155,7 @@ export type Preview = {
   changed: number
   unknown: number
   diff?: Diff
+  names?: Record<string, string>
 }
 
 export const query = <T>(op: string, data: object = {}) => dailyRules<T>('hub', { op, ...data })

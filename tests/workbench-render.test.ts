@@ -51,6 +51,7 @@ interface BuiltModule {
   Tune: (props: Record<string, unknown>) => unknown
   DailyBoards: (props: Record<string, unknown>) => unknown
   Chart: (props: Record<string, unknown>) => unknown
+  plot: typeof import('../src/client/hub-trend.tsx').plot
   WallMetrics: (props: Record<string, unknown>) => unknown
   PolicyEditor: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
@@ -253,6 +254,11 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
     readFileSync(path.join(repoRoot, 'src/client/monitoring.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/daily.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/hub.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/hub-layout.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/hub-focus.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/hub-board.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/hub-studio.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/hub-tracking.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/pagination.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/plugin-settings.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/tooltips.css'), 'utf8')].join('\n')
@@ -292,6 +298,21 @@ function collectElements(node: unknown, found: ElementLike[] = []): ElementLike[
   return found
 }
 
+test('投研中枢走势在无行情日留白，孤立收盘点和横盘也有位置', async () => {
+  const { plot } = await buildWorkbenchModule(reactStub, [
+    "export { plot } from './src/client/hub-trend.tsx'",
+  ])
+  const bars = [10, 12, null, 11, null, 10, 10].map((price, i): [string,number|null,number]=>[String(i), price, 0])
+  const model = plot(bars, 120, 40, 0, 0)!
+  assert.equal(model.x(3), 60)
+  assert.equal(model.y(11), 20)
+  assert.equal(model.line, 'M0,40L20,0M60,20M100,40L120,40M60,20h.01')
+  assert.equal(model.area.split('Z').length - 1, 3)
+  assert.equal(plot([['1', null, null]], 120, 40), undefined)
+  const flat = plot([['1', 7, 0]], 120, 40, 0, 0)!
+  assert.deepEqual([flat.x(0),flat.y(7)],[60,20])
+})
+
 test('三榜迷你折线按走向着色，缺口断线，末点跟随最后一段，辅助线独立', async () => {
   const { Chart } = await buildWorkbenchModule(reactStub, [
     "export { Chart } from './src/client/daily-chart.tsx'",
@@ -302,7 +323,12 @@ test('三榜迷你折线按走向着色，缺口断线，末点跟随最后一�
   } }))
   for (const rule of ['volumeMove', 'steadyRise', 'drawdownRepair']) {
     const nodes = render(rule, [10, 12, 12, null, 13, 14, 13])
-    const paths = nodes.filter(n => n.type === 'path' && !n.props?.strokeDasharray)
+    const paths = nodes.filter(n => n.type === 'path' && n.props?.stroke && !n.props?.strokeDasharray)
+    if (rule === 'volumeMove') {
+      const bars = nodes.filter(n => n.type === 'path' && !n.props?.stroke)
+      assert.ok(bars.length > 1 && bars.length <= 4)
+      assert.equal(bars.map(n => n.props?.d).join('').split('Z').length - 1, 7)
+    }
     assert.deepEqual(paths.map(n => n.props?.stroke), ['var(--ds-up)', 'var(--ds-muted)', 'var(--ds-down)'])
     assert.equal(paths.map(n => n.props?.d).join('').split('L').length - 1, 4)
     assert.equal(nodes.find(n => n.type === 'circle')?.props?.fill, 'var(--ds-down)')
@@ -366,6 +392,15 @@ test('判定依据区分单日、两日、反向、数据不全与持续达标�
   assert.equal(judgmentBasis('drawdownRepair', { ...stock, changed: false }), '未进入更高阶段')
   assert.equal(judgmentBasis('custom', { ...stock, reason: '入组后新进入' }), '入组后达标')
   assert.equal(judgmentBasis('volumeMove', { ...stock, matched: null, reason: '日线缺失' }), '日线缺失')
+  const gap = (distance:number,unit='倍') => judgmentBasis('pullback', {
+    ...stock,matched:false,reason:'未符合',evidence:{
+      shrink:{value:false,unit:'是/否',comparison:{actual:.7+distance,op:'lt',limits:[.7],unit,distance}},
+    }
+  },'near:shrink')
+  assert.equal(gap(.0438761),'距门槛 0.04388倍')
+  assert.equal(gap(.25,'%'),'距门槛 0.25 个百分点')
+  assert.equal(gap(0),'等于门槛，未通过')
+  assert.equal(gap(.00001234), '距门槛 0.00001234倍')
 })
 
 test('自定义榜沿用发布的列顺序和未单列的默认排序，读数独立于另一榜的同名版本', () => {
@@ -549,7 +584,7 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
   try {
     const render = () => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, view: 1, onCalendar() {} }, { runEffects: false }))
     const root = render().find(n => n.props?.className === 'db-root')!.props!.ref as { current: unknown }
-    root.current = { getClientRects: () => [{}], contains: () => true }
+    root.current = { getClientRects: () => [{}], contains: () => true, querySelector: () => null }
     hooks.runEffects()
     await new Promise(resolve => setImmediate(resolve))
     const button = (label: string) => render().find(n => n.props?.['aria-label'] === label)!.props!

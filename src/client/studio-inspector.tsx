@@ -1,9 +1,33 @@
 import * as React from 'react'
+import { HubIcon } from './hub-icons.tsx'
+import { HubSearch, SampleList } from './hub-list.tsx'
+import { Sparkline, useTrends } from './hub-trend.tsx'
+import { useResultPage } from './hub-page.ts'
 import { messageOf } from './error.ts'
 import { query, type Hub, type Params } from './hub-model.ts'
 import { Differences, ParameterFields } from './hub-fields.tsx'
 import { describeExpr } from './studio-expression.tsx'
 import { showValue, type Metric, type StudyRow, type Trial, type Study, type Value } from './studio-model.ts'
+
+// 单列时两栏可能隔着数屏。只移动本工作区，把焦点交给目标栏。
+export function InspectorJump({ children }: { children: React.ReactNode }) {
+  return (
+    <button
+      className="ih-panel-link"
+      onClick={(e) => {
+        const card = e.currentTarget.closest('.ih-card')
+        const next = card?.nextElementSibling ?? card?.previousElementSibling
+        if (next instanceof HTMLElement) {
+          next.focus({ preventScroll: true })
+          next.scrollIntoView({ block: 'start', inline: 'nearest' })
+        }
+      }}
+    >
+      {children}
+      <HubIcon name="arrow" size={14} />
+    </button>
+  )
+}
 
 export function Evidence({
   value,
@@ -150,12 +174,14 @@ export function TrialView({
   select: (s: string) => void
   sid?: string
 }) {
-  const [filter, setFilter] = React.useState('all')
-  const [search, setSearch] = React.useState('')
-  const [page, setPage] = React.useState(0)
   const rule = d.kind === 'rule'
+  const [filter, setFilter] = React.useState(() =>
+    rule && t.matched && (!sid || t.items.some((r) => r.securityId === sid && r.matched)) ? 'matched' : 'all',
+  )
+  const [search, setSearch] = React.useState('')
+  const needle = search.trim().toLowerCase()
   const filtered = t.items.filter((r) => {
-    if (search && !(r.name + r.securityId).toLowerCase().includes(search.toLowerCase())) return false
+    if (needle && !(r.name + r.securityId).toLowerCase().includes(needle)) return false
     if (filter === 'matched') return r.matched
     if (filter === 'changed') return r.changed
     if (filter === 'unknown') return r.matched == null
@@ -163,22 +189,36 @@ export function TrialView({
     return r.public?.[filter]
   })
   const position = filtered.findIndex((r) => r.securityId === sid)
-  React.useEffect(() => {
-    if (position >= 0) setPage(Math.floor(position / 8))
-  }, [position, sid])
-  const index = Math.min(page, Math.max(0, Math.ceil(filtered.length / 8) - 1))
+  const index = position >= 0 ? Math.floor(position / 8) : 0
   const visible = filtered.slice(index * 8, index * 8 + 8)
-  const selected = visible.find((r) => r.securityId === sid) ?? visible.find((r) => r.matched) ?? visible[0]
+  const details = useResultPage(t.cursor, visible)
+  const { items: trends } = useTrends(
+    hub,
+    visible.map((r) => r.securityId),
+    t.targetDate,
+  )
+  const selected =
+    details.items.find((r) => r.securityId === sid) ??
+    details.items.find((r) => r.matched) ??
+    details.items[0]
   const modes = [
     ['all', '范围', t.subjects],
     ['matched', '符合', t.matched],
     ['changed', '信号', t.changed],
     ['unknown', '未知', t.unknown],
   ] as const
+  const field = d.readings.find((r) => r.id === d.display?.sort) ?? d.readings[0]
+  function changeMode(id: string) {
+    setFilter(id)
+    select('')
+  }
   return (
-    <aside className="ih-stack">
+    <aside className="ih-stack ih-trial" aria-label={t.plan ? '原发布结果' : '试算结果'}>
       <header className="ih-head">
-        <h3>{t.plan ? '原发布结果' : '试算结果'}</h3>
+        <h3>
+          <HubIcon name="chart" />
+          {t.plan ? '原发布结果' : '试算结果'}
+        </h3>
         <small>
           {t.targetDate || '暂无已收盘行情'} · 至少 {t.minBars} 根
         </small>
@@ -187,33 +227,21 @@ export function TrialView({
         <>
           <div className="ih-figures">
             {modes.map(([id, label, n]) => (
-              <button
-                key={id}
-                aria-pressed={filter === id}
-                onClick={() => {
-                  setFilter(id)
-                  setPage(0)
-                  select('')
-                }}
-              >
+              <button key={id} aria-pressed={filter === id} onClick={() => changeMode(id)}>
                 {label}
                 <b>{n}</b>
               </button>
             ))}
           </div>
           {d.public.length > 0 && (
-            <div className="ih-actions">
+            <div className="ih-actions ih-outcomes">
               {d.public.map((o) => (
                 <button
                   key={o.id}
                   aria-pressed={filter === o.id}
-                  onClick={() => {
-                    setFilter(o.id)
-                    setPage(0)
-                    select('')
-                  }}
+                  onClick={() => changeMode(filter === o.id ? 'all' : o.id)}
                 >
-                  {o.name} {t.items.filter((r) => r.public?.[o.id]).length}
+                  {o.name} <b>{t.items.filter((r) => r.public?.[o.id]).length}</b>
                 </button>
               ))}
             </div>
@@ -223,6 +251,7 @@ export function TrialView({
       {t.diff && (
         <Differences
           diff={t.diff}
+          name={(id) => t.items.find((row) => row.securityId === id)?.name}
           open={(id) => {
             setFilter('all')
             setSearch('')
@@ -230,73 +259,109 @@ export function TrialView({
           }}
         />
       )}
-      <div>
-        <div className="ih-head">
-          <input
-            type="search"
-            aria-label="查找试算证券"
-            placeholder="按证券名称或代码查找"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value)
-              setPage(0)
-              select('')
-            }}
-          />
-          <small>{filtered.length} 只</small>
-        </div>
-        {visible.map((r) => (
-          <button
-            className="ih-sample"
-            key={r.securityId}
-            aria-pressed={selected?.securityId === r.securityId}
-            onClick={() => select(r.securityId)}
-          >
-            <span>
-              {r.name} <small>{r.securityId}</small>
-            </span>
-            <span>
-              {rule
-                ? r.matched
-                  ? '符合'
-                  : r.matched == null
-                    ? '未知'
-                    : '未符合'
-                : showValue(r.readings?.[d.readings[0]?.id ?? ''])}
-            </span>
-          </button>
-        ))}
-        {!filtered.length && <p>此范围没有匹配的证券。</p>}
-        {filtered.length > 8 && (
-          <div className="ih-actions">
-            <button disabled={!index} onClick={() => setPage(index - 1)}>
-              上一页
-            </button>
-            <small>
-              {index + 1} / {Math.ceil(filtered.length / 8)}
-            </small>
-            <button disabled={index * 8 + 8 >= filtered.length} onClick={() => setPage(index + 1)}>
-              下一页
-            </button>
+      <div className="ih-list ih-watch">
+        <div className="ih-watch-tools">
+          <div className="ih-filters">
+            <HubSearch
+              label="查找试算证券"
+              placeholder="搜索名称或代码"
+              value={search}
+              onChange={(value) => {
+                setSearch(value)
+                select('')
+              }}
+            />
+            <small>{filtered.length} 只</small>
           </div>
-        )}
+        </div>
+        <SampleList
+          selected={selected?.securityId}
+          label="试算证券"
+          index={index}
+          total={filtered.length}
+          pageSize={8}
+          pick={(i) => select(filtered[i]!.securityId)}
+        >
+          {details.items.map((r) => {
+            const trend = trends?.[r.securityId]
+            const value = field && r.readings?.[field.id]
+            return (
+              <button
+                className="ih-sample ih-stock-row"
+                key={r.securityId}
+                aria-pressed={selected === r}
+                tabIndex={selected === r ? 0 : -1}
+                onClick={() => select(r.securityId)}
+              >
+                <span className="ih-stock-name">
+                  <b>{r.name}</b>
+                  <small>{r.securityId}</small>
+                </span>
+                <span className="ih-row-tags">
+                  {rule && (
+                    <small className="ih-tag" data-active={!!r.matched}>
+                      {r.matched ? '符合' : r.matched == null ? '未知' : '未符合'}
+                    </small>
+                  )}
+                </span>
+                <Sparkline trend={trend && trend.digest === r.basis?.digest ? trend : undefined} />
+                <span className="ih-main-reading">
+                  {value && (
+                    <>
+                      <b>{showValue(value)}</b>
+                      <small>{field?.name}</small>
+                    </>
+                  )}
+                </span>
+              </button>
+            )
+          })}
+          {!filtered.length && (
+            <div className="ih-no-results">
+              <p>此范围没有匹配的证券。</p>
+              {(filter !== 'all' || search) && (
+                <button
+                  onClick={() => {
+                    changeMode('all')
+                    setSearch('')
+                  }}
+                >
+                  查看全部
+                </button>
+              )}
+            </div>
+          )}
+        </SampleList>
       </div>
-      {selected && (
-        <>
-          <header className="ih-head">
-            <h3>
-              {selected.name} · {t.plan ? '发布依据' : '试算依据'}
-            </h3>
-            <button onClick={() => hub.openStock(selected.securityId)}>证券详情</button>
-          </header>
-          <ReadingDetails hub={hub} study={d} row={selected} day={t.targetDate} />
-        </>
+      {details.error ? (
+        <p role="alert">
+          {details.error} <button onClick={hub.reload}>重新读取</button>
+        </p>
+      ) : details.loading ? (
+        <p role="status">正在读取判定依据…</p>
+      ) : (
+        selected && (
+          <section className="ih-trial-proof" key={selected.securityId}>
+            <header className="ih-head">
+              <h3>
+                {selected.name} · {t.plan ? '发布依据' : '试算依据'}
+              </h3>
+              <button onClick={() => hub.openStock(selected.securityId)}>
+                证券详情
+                <HubIcon name="open" size={14} />
+              </button>
+            </header>
+            <ReadingDetails hub={hub} study={d} row={selected} day={t.targetDate} />
+          </section>
+        )
       )}
     </aside>
   )
 }
 
 type Profile = {
+  cursor?: string
+  items?: StudyRow[]
   stock: StudyRow | null
   targetDate: string
   minBars: number
@@ -315,9 +380,48 @@ type Profile = {
       count: number
       missing: number
       categories?: Record<string, number>
+      bins?: number[]
     }
   >
 }
+function Distribution({ data, current }: { data: Profile['distribution'][string]; current?: Value }) {
+  const { bins, min, max } = data
+  if (!bins?.length || min == null || max == null) return null
+  const step = (max - min) / bins.length
+  const at =
+    typeof current?.value === 'number'
+      ? step
+        ? Math.min(bins.length - 1, Math.floor((current.value - min) / step))
+        : 0
+      : -1
+  const highest = Math.max(...bins, 1)
+  const edge = (v: number) => Number(v.toPrecision(5)) + data.unit
+  return (
+    <div
+      className="ih-histogram"
+      role="img"
+      aria-label={'有效读数分布，' + data.count + ' 只，最高分组 ' + highest + ' 只'}
+    >
+      {bins.map((count, i) => (
+        <div
+          key={i}
+          data-active={i === at}
+          aria-description={
+            (step ? edge(min + i * step) + ' 至 ' + edge(min + (i + 1) * step) : edge(min)) +
+            ' · ' +
+            count +
+            ' 只' +
+            (i === at ? ' · 选中证券所在区间' : '')
+          }
+        >
+          <span>{count || ''}</span>
+          <i style={{ height: (100 * count) / highest + '%' }} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function MetricDetail({
   hub,
   metric: m,
@@ -329,6 +433,9 @@ export function MetricDetail({
 }) {
   const [params, setParams] = React.useState(m.params)
   const [sid, setSid] = React.useState(hub.route.securityId)
+  const focusStock = React.useRef(!!sid)
+  const selected = React.useRef(sid)
+  selected.current = sid
   const [profile, setProfile] = React.useState<Profile>()
   const [error, setError] = React.useState('')
   React.useEffect(() => {
@@ -337,25 +444,50 @@ export function MetricDetail({
     setError('')
     const timer = setTimeout(
       () =>
-        query<Profile>('metric', { id: m.id, version: m.version, params, securityId: sid, targetDate: hub.date })
+        query<Profile>('metric', {
+          id: m.id,
+          version: m.version,
+          params,
+          paged: true,
+          securityId: selected.current,
+          targetDate: hub.date,
+        })
           .then((data) => {
             if (!ignore) setProfile(data)
           })
           .catch((e) => {
             if (!ignore) setError(messageOf(e))
           }),
-      180,
+      params === m.params ? 0 : 160,
     )
     return () => {
       ignore = true
       clearTimeout(timer)
     }
-  }, [m.id, m.version, params, hub.date, sid, hub.refresh])
+  }, [m.id, m.version, params, hub.date, hub.refresh])
+  const id = sid ?? profile?.stock?.securityId
+  const fetchId =
+    profile?.cursor && id && id !== profile.stock?.securityId && id in profile.securities ? id : undefined
+  const extra = useResultPage<StudyRow>(
+    profile?.cursor,
+    fetchId ? [{ securityId: fetchId, reason: '', matched: null, changed: null }] : [],
+  )
+  const row = fetchId
+    ? extra.items[0]
+    : profile?.stock?.securityId === id
+      ? profile?.stock
+      : profile?.items?.find((r) => r.securityId === id)
   const d = m.definition
   return (
-    <div className="ih-split">
-      <section className="ih-card">
-        <h3>指标档案 · v{m.version}</h3>
+    <div className="ih-split ih-metric-view" data-focused={focusStock.current}>
+      <section className="ih-card" tabIndex={-1} aria-label="定义与参数">
+        <header className="ih-head">
+          <h3>
+            <HubIcon name="metrics" />
+            指标档案 · v{m.version}
+          </h3>
+          <InspectorJump>查看分布</InspectorJump>
+        </header>
         <p>{d.meaning}</p>
         <div>
           {d.readings.map((r) => (
@@ -414,18 +546,37 @@ export function MetricDetail({
           </>
         )}
       </section>
-      <aside className="ih-card">
-        <h3>{hub.date} · 候选分布</h3>
+      <aside className="ih-card" tabIndex={-1} aria-label="候选分布">
+        <header className="ih-head">
+          <h3>
+            <HubIcon name="chart" />
+            候选分布
+          </h3>
+          <small>{hub.date}</small>
+          <InspectorJump>定义与参数</InspectorJump>
+        </header>
         {!profile && <p role={error ? 'alert' : 'status'}>{error || '正在计算读数…'}</p>}
         {profile && (
           <>
             <small>
               范围 {profile.subjects} 只 · 最少 {profile.minBars} 根 · 仅统计有效读数
             </small>
+            <label className="ih-metric-stock">
+              核对证券{' '}
+              <select aria-label="核对证券" value={id ?? ''} onChange={(e) => setSid(e.target.value)}>
+                <option value="">仅看分布</option>
+                {id && !(id in profile.securities) && <option value={id}>{id} · 不在范围内</option>}
+                {Object.entries(profile.securities).map(([k, v]) => (
+                  <option value={k} key={k}>
+                    {v} · {k}
+                  </option>
+                ))}
+              </select>
+            </label>
             {d.readings.map((r) => {
               const dist = profile.distribution[r.id]!
               return (
-                <div key={r.id} className="ih-stack">
+                <div key={r.id} className="ih-distribution">
                   <div className="ih-head">
                     <b>
                       {r.name} · {dist.unit}
@@ -434,6 +585,13 @@ export function MetricDetail({
                       有效 {dist.count} · 缺失 {dist.missing}
                     </small>
                   </div>
+                  {row?.readings?.[r.id] && (
+                    <div className="ih-bin-label">
+                      {profile.securities[row.securityId] ?? row.securityId}{' '}
+                      <b>{showValue(row.readings[r.id]!)}</b>
+                    </div>
+                  )}
+                  <Distribution data={dist} current={row?.readings?.[r.id]} />
                   {dist.median != null ? (
                     <div className="ih-readings">
                       <span>
@@ -456,19 +614,14 @@ export function MetricDetail({
                 </div>
               )
             })}
-            <label>
-              核对证券{' '}
-              <select value={sid ?? profile.stock?.securityId ?? ''} onChange={(e) => setSid(e.target.value)}>
-                <option value="">选择证券</option>
-                {Object.entries(profile.securities).map(([k, v]) => (
-                  <option value={k} key={k}>
-                    {v} · {k}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {profile.stock ? (
-              <ReadingDetails hub={hub} study={d} row={profile.stock} day={profile.targetDate} />
+            {extra.error ? (
+              <p role="alert">
+                {extra.error} <button onClick={hub.reload}>重新读取</button>
+              </p>
+            ) : extra.loading ? (
+              <p role="status">正在读取当日依据…</p>
+            ) : !id ? null : row ? (
+              <ReadingDetails hub={hub} study={d} row={row} day={profile.targetDate} />
             ) : (
               <p>当日候选范围内没有该证券。</p>
             )}

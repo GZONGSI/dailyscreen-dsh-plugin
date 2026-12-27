@@ -4,6 +4,7 @@ import json
 from copy import deepcopy
 from uuid import uuid4
 from datetime import date
+from typing import NamedTuple
 
 from ..classification.models import CANDIDATE_STATES
 from ..domain import DomainError
@@ -105,12 +106,27 @@ def catalog(conn, now):
 
 
 def query(core, data):
+    if data.get("op") == "page":
+        from . import pages
+
+        return dict(items=pages.read(core, data))
     if data.get("op") == "previewRun":
         return preview_run(core, data)
-    if data.get("op") == "previewUpgrade":
-        from . import upgrades
+    if data.get("op") in ("previewPlan", "previewUpgrade"):
+        if data["op"] == "previewPlan":
+            result = preview_plan(core, data)
+            previews = [result]
+        else:
+            from . import upgrades
 
-        return upgrades.prepare(core, core._clock(), data)[0]
+            result = upgrades.prepare(core, core._clock(), data)[0]
+            previews = result["items"]
+        # 只给可展开的差异名单补简称。多份方案共用一份，不带入写入快照。
+        ids = [sid for row in previews for kind, members in row.get("diff", {}).items()
+               if kind != "other" for sid in members]
+        if ids:
+            result["names"] = core.catalog.names_for(ids)
+        return result
     if data.get("op") == "compare":
         from . import review
 
@@ -118,10 +134,22 @@ def query(core, data):
     if data.get("op") == "metric":
         return studio.profile(core, data)
     if data.get("op") in ("previewDefinition", "inspectRule"):
+        if data.get("paged"):
+            from . import pages
+
+            if data["op"] == "inspectRule":
+                return pages.inspect(core, data)
+            return pages.index(core, studio.preview(core, data))
         return studio.preview(core, data)
-    if data.get("op") == "previewPlan":
-        return preview_plan(core, data)
     with core.storage.transaction(read_only=True) as conn:
+        if data.get("op") in ("trends", "shortcuts"):
+            from . import review
+
+            day = date.fromisoformat(normalize_date(data.get("targetDate"), "判定日"))
+            _, dates = daily.calendar(conn, day, core._clock())
+            if data["op"] == "shortcuts":
+                return review.shortcuts(conn, day.isoformat())
+            return review.trends(conn, dates, data.get("securityIds"))
         if data.get("op") == "today":
             from . import review
 
@@ -133,7 +161,8 @@ def query(core, data):
         if data.get("op") == "tracking":
             return tracking.report(core, conn, core._clock(), data)
         if data.get("op") == "catalog":
-            return catalog(conn, core._clock())
+            # 目录和轮询基线必须属于同一份快照，否则初次进入会漏读或重复读。
+            return dict(catalog(conn, core._clock()), publishedSignature=core.monitoring.published_signature(conn))
     raise invalid("未知投研查询")
 
 
@@ -283,8 +312,17 @@ def snapshot(conn, now, data):
     )
 
 
+class TuningBaseline(NamedTuple):
+    key: tuple
+    pools: dict
+    matches: list
+
+
 def preview_plan(core, data):
+    from . import pages, plan_runtime
+
     now = core._clock()
+    nested = core.storage.connection.in_transaction
     with core.storage.transaction(read_only=True) as conn:
         plan = checked_plan(core, conn, data.get("plan"))
         before = plans(conn).get(plan["id"])
@@ -299,15 +337,30 @@ def preview_plan(core, data):
         if not target:
             return result
         day = date.fromisoformat(normalize_date(target, "判定日"))
-        pools = {}
-        from . import plan_runtime
+        board = data.get("board")
+        baseline = key = None
+        if board is not None:
+            if not isinstance(board, dict) or not before or set(board) - {"slice", "chartDays", "paged"}:
+                raise invalid("请核对试调的方案和名单")
+            stamp = history.signature(conn, p.latest(conn, now))
+            # 看板连续调参只保留上一份同日、同范围的日线和原判定。新值每次都重算。
+            if not nested and before["scope"] == plan["scope"]:
+                key = (pages.revision(conn), stamp, target, before["id"])
+                cached = core.monitoring.tuning_baseline
+                if cached and cached.key == key:
+                    baseline = cached
+        pools = baseline.pools.copy() if baseline else {}
+        capture = plan_runtime.capture(conn, day, now, plan, pools)
+        original = plan_runtime.capture(conn, day, now, before, pools) if before and not baseline else None
 
-        captures = [plan_runtime.capture(conn, day, now, item, pools) for item in (plan, before) if item]
-    outcomes = [plan_runtime.evaluate(inputs, ctx) for _, _, inputs, ctx in captures]
-    for rows in outcomes:
+    def evaluate(frozen):
+        _, _, inputs, ctx = frozen
+        rows = plan_runtime.evaluate(inputs, ctx)
         if error := next((r for r in rows if r["status"] == "error"), None):
             raise invalid(error["reason"])
-    items = outcomes[0]
+        return rows
+
+    items = evaluate(capture)
     result.update(
         subjects=len(items),
         matched=sum(r["matched"] is True for r in items),
@@ -315,7 +368,34 @@ def preview_plan(core, data):
         unknown=sum(r["matched"] is None for r in items),
     )
     if before:
-        result["diff"] = compare(outcomes[1], items)
+        previous = baseline.matches if baseline else evaluate(original)
+        result["diff"] = compare(previous, items)
+    if board is not None:
+        # 看板试调和差异共用一次冻结。保留被试调方案的版本，试算不生成发布。
+        from . import boards
+
+        _, coverage, inputs, context = capture
+        if key and not baseline:
+            # 大范围长历史试算用完即释放，避免让常驻 Core 持有数年全市场日线。
+            if len(inputs) * coverage["tradeDays"] <= 100_000:
+                matches = [dict(securityId=r["securityId"], matched=r["matched"]) for r in previous]
+                core.monitoring.tuning_baseline = TuningBaseline(key, pools, matches)
+            else:
+                core.monitoring.tuning_baseline = None
+        # 对外结果不能与留存的行情输入共用可编辑的字典。
+        for item in items:
+            item["scope"] = deepcopy(item["scope"])
+            item["basis"] = item["basis"].copy()
+        base = dict(plan, version=before["version"])
+        params = dict(plan["params"], plan=base)
+        if context.get("custom"):
+            params["custom"] = context["custom"]
+        frame = dict(
+            version=base["version"], params=params, coverage=coverage.copy(), source="replay",
+            rows={item["securityId"]: item for item in items},
+        )
+        request = dict(board, targetDate=target, ruleKey=plan["id"])
+        result["board"] = boards.read(core, boards.BOARD, request, trial=(stamp, inputs, frame))
     return result
 
 

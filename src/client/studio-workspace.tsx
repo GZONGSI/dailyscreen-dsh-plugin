@@ -1,10 +1,12 @@
 import * as React from 'react'
+import { HubIcon } from './hub-icons.tsx'
+import { HubSearch } from './hub-list.tsx'
 import { UpgradePanel } from './studio-upgrade.tsx'
 import { messageOf } from './error.ts'
 import { commit, query, scopeName, type Hub, type Params, type Scope, type RuleInfo } from './hub-model.ts'
 import { Parameters, ScopeFields } from './hub-fields.tsx'
 import { Conditions, Outputs, ParameterEditor, Readings } from './studio-fields.tsx'
-import { MetricDetail, TrialView } from './studio-inspector.tsx'
+import { InspectorJump, MetricDetail, TrialView } from './studio-inspector.tsx'
 import {
   blank,
   deriveStudy,
@@ -37,7 +39,7 @@ function StudyFields({
   const props = { d, catalog: hub.catalog, change, trial, addMetric }
   return (
     <>
-      <nav aria-label="定义组成">
+      <nav aria-label="定义组成" className="ih-sections">
         {(Object.keys(panels) as Panel[])
           .filter((k) => d.kind === 'rule' || k === 'readings' || k === 'parameters')
           .map((k) => (
@@ -64,7 +66,8 @@ export function forTemplate(d: Study): Source {
 }
 export function forDerivation(r: RuleInfo, params?: Params): Source {
   const definition = deriveStudy(r.definition!)
-  for (const [k, v] of Object.entries(params ?? {})) if (definition.params[k]) definition.params[k]!.default = v
+  for (const [k, v] of Object.entries(params ?? {}))
+    if (definition.params[k]) definition.params[k]!.default = v
   return { definition, version: 0, base: { id: r.id, version: r.version } }
 }
 
@@ -115,7 +118,11 @@ export function StudioEditor({ hub, source, scope: origin, inside, saved, cancel
     setError('')
     try {
       if (action === 'trial' || local) {
-        const t = await query<Trial>('previewDefinition', { ...input, ...(local ? { inline: true } : {}) })
+        const t = await query<Trial>('previewDefinition', {
+          ...input,
+          paged: true,
+          ...(local ? { inline: true } : {}),
+        })
         setTrial(t)
         setTemporary(local)
       } else {
@@ -167,8 +174,8 @@ export function StudioEditor({ hub, source, scope: origin, inside, saved, cancel
           }}
         />
       )}
-      <div hidden={!!child}>
-        <header className="ih-head">
+      <div hidden={!!child} className="ih-editor">
+        <header className="ih-head ih-heading">
           <div>
             <h2>
               {source.version ? '编辑' : source.base ? '派生' : '新建'}
@@ -212,7 +219,9 @@ export function StudioEditor({ hub, source, scope: origin, inside, saved, cancel
           <div className="ih-summary">
             <div className="ih-head">
               <strong>
-                {temporary ? '临时使用，不进入指标库' : '保存前核对 · ' + draft.name + ' v' + (source.version + 1)}
+                {temporary
+                  ? '临时使用，不进入指标库'
+                  : '保存前核对 · ' + draft.name + ' v' + (source.version + 1)}
               </strong>
               <div className="ih-actions">
                 <button onClick={() => setTrial(undefined)}>继续编辑</button>
@@ -246,8 +255,8 @@ export function StudioEditor({ hub, source, scope: origin, inside, saved, cancel
             )}
           </div>
         )}
-        <div className="ih-split">
-          <fieldset className="ih-card" disabled={busy}>
+        <div className="ih-split ih-rule-desk">
+          <fieldset className="ih-card ih-definition" disabled={busy}>
             <div className="ih-fields">
               <label>
                 {title}名称
@@ -347,18 +356,21 @@ export function StudioEditor({ hub, source, scope: origin, inside, saved, cancel
 
 function RuleDetail({ hub, rule: r }: { hub: Hub; rule: RuleInfo }) {
   const [trial, setTrial] = React.useState<Trial>()
-  const [sid, setSid] = React.useState(hub.route.securityId)
+  const { evaluationId, basis, securityId: sid } = hub.route
+  const focusStock = React.useRef(!!sid)
+  const setSid = (id: string) => hub.replace({ ...hub.route, securityId: id })
   const [error, setError] = React.useState('')
-  const { evaluationId, basis } = hub.route
   const source = trial?.plan ?? basis
   const d = r.definition?.kind === 'rule' ? normalized(r.definition) : undefined
-  if (d && source) for (const [k, v] of Object.entries(source.params)) if (d.params[k]) d.params[k]!.default = v
+  if (d && source)
+    for (const [k, v] of Object.entries(source.params)) if (d.params[k]) d.params[k]!.default = v
   React.useEffect(() => {
     if (!d) return
     let ignore = false
     setTrial(undefined)
     setError('')
     query<Trial>('inspectRule', {
+      paged: true,
       id: r.id,
       version: r.version,
       targetDate: hub.date,
@@ -375,9 +387,14 @@ function RuleDetail({ hub, rule: r }: { hub: Hub; rule: RuleInfo }) {
     }
   }, [r.id, r.version, hub.date, hub.refresh, evaluationId, basis])
   return (
-    <div className="ih-split">
-      <section className="ih-card">
-        <p>{r.formula}</p>
+    <div className="ih-split ih-rule-desk" data-focused={focusStock.current}>
+      <section className="ih-card ih-definition" tabIndex={-1} aria-label="规则组成">
+        <div className="ih-head">
+          <p className="ih-formula">
+            <HubIcon name="rules" /> {r.formula}
+          </p>
+          {d && <InspectorJump>查看结果</InspectorJump>}
+        </div>
         {source && (
           <p className="ih-summary">
             {trial?.plan ? '原发布' : '按所选参数试算'} · {source.name}
@@ -386,8 +403,14 @@ function RuleDetail({ hub, rule: r }: { hub: Hub; rule: RuleInfo }) {
           </p>
         )}
         {d ? <StudyFields d={d} hub={hub} trial={trial} /> : <Parameters rule={r} params={r.params} />}
-        <h3>引用方案</h3>
+        <h3 className="ih-subhead">
+          <HubIcon name="plans" />
+          引用方案
+        </h3>
         <div className="ih-actions">
+          {!hub.catalog.plans.some((p) => p.ruleId === r.id && p.ruleVersion === r.version) && (
+            <small>这一版本尚未被方案引用。</small>
+          )}
           {hub.catalog.plans
             .filter((p) => p.ruleId === r.id && p.ruleVersion === r.version)
             .map((p) => (
@@ -397,7 +420,8 @@ function RuleDetail({ hub, rule: r }: { hub: Hub; rule: RuleInfo }) {
             ))}
         </div>
       </section>
-      <div className="ih-card">
+      <div className="ih-card" tabIndex={-1} aria-label="规则结果">
+        {d && <InspectorJump>规则组成</InspectorJump>}
         {trial && d ? (
           <TrialView hub={hub} d={d} trial={trial} sid={sid} select={setSid} />
         ) : (
@@ -415,7 +439,8 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
   const isRule = route.section === 'rules'
   const section = isRule ? 'rules' : 'metrics'
   const title = isRule ? '规则' : '指标'
-  const [search, setSearch] = React.useState('')
+  const search = route.search ?? ''
+  const setSearch = (value: string) => hub.replace({ ...route, search: value })
   const entries: RuleInfo[] = isRule ? catalog.rules : catalog.metrics
   const versions = entries.filter((r) => r.id === route.detail).sort((a, b) => b.version - a.version)
   const current = route.version ? versions.find((r) => r.version === route.version) : versions[0]
@@ -460,8 +485,8 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
   if (route.detail) {
     if (!current) return <p role="status">正在读取{title}…</p>
     return (
-      <div>
-        <header className="ih-head">
+      <div className="ih-library">
+        <header className="ih-head ih-heading">
           <div>
             <h2>
               {current.name}{' '}
@@ -490,15 +515,22 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
             </select>
             {isRule && (
               <button className="ih-primary" onClick={() => use(current, current.params)}>
+                <HubIcon name="plus" />
                 使用规则
               </button>
             )}
             {current.kind === 'studio' && current.version === versions[0]?.version && (
               <button onClick={() => edit({ definition: current.definition!, version: current.version })}>
+                <HubIcon name="edit" />
                 编辑{title}
               </button>
             )}
-            {current.definition?.kind && <button onClick={() => edit(forDerivation(current))}>派生{title}</button>}
+            {current.definition?.kind && (
+              <button onClick={() => edit(forDerivation(current))}>
+                <HubIcon name="copy" />
+                派生{title}
+              </button>
+            )}
           </div>
         </header>
         {current.kind === 'studio' && current.version > 1 && current === versions[0] && (
@@ -517,7 +549,10 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
       </div>
     )
   }
-  const heads = entries.filter((r) => !entries.some((b) => b.id === r.id && b.version > r.version))
+  const latest = new Map<string, RuleInfo>()
+  for (const entry of entries)
+    if (entry.version > (latest.get(entry.id)?.version ?? 0)) latest.set(entry.id, entry)
+  const heads = [...latest.values()]
   const visible = heads.filter((r) =>
     [r.name, r.formula, r.definition?.meaning, ...(r.definition?.keywords ?? [])]
       .join(' ')
@@ -525,89 +560,113 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
       .includes(search.trim().toLowerCase()),
   )
   return (
-    <div className="ih-stack">
-      <header className="ih-head">
+    <div className="ih-library">
+      <header className="ih-head ih-heading">
         <div>
           <h2>
             {title}库 <small className="ih-tag">{heads.length} 项</small>
           </h2>
           <p>
             {isRule
-              ? '查看、组合和试算判断。方案决定何时运行、针对哪些股票。'
-              : '按要研究的问题查找读数，核对计算窗口与候选分布。'}
+              ? '查看筛选条件和试算结果，或从现有规则派生。'
+              : '按研究问题查找读数，核对计算窗口和候选分布。'}
           </p>
         </div>
-        <div className="ih-actions">
-          <input
-            type="search"
-            aria-label={'查找' + title}
+        <button
+          className="ih-primary"
+          onClick={() => edit({ definition: blank(isRule ? 'rule' : 'metric'), version: 0 })}
+        >
+          <HubIcon name="plus" />
+          {isRule ? '新建规则' : '创造指标'}
+        </button>
+      </header>
+      <div className="ih-list">
+        <div className="ih-library-tools">
+          {isRule ? (
+            <div className="ih-actions">
+              <small>从示例开始</small>
+              {catalog.templates.map((d) => (
+                <button key={d.id} onClick={() => edit(forTemplate(d))}>
+                  {d.name}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="ih-actions ih-questions">
+              {[
+                '',
+                '为何进入研究范围',
+                '选中后走得怎样',
+                '趋势稳不稳',
+                '调整有多深',
+                '量能如何变化',
+                '今天首次发生了什么',
+              ].map((q) => (
+                <button key={q} aria-pressed={search === q} onClick={() => setSearch(search === q ? '' : q)}>
+                  {q || '全部'}
+                </button>
+              ))}
+            </div>
+          )}
+          <HubSearch
+            label={'查找' + title}
             placeholder={'查找' + title + '或问题'}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={setSearch}
           />
-          <button
-            className="ih-primary"
-            onClick={() => edit({ definition: blank(isRule ? 'rule' : 'metric'), version: 0 })}
-          >
-            {isRule ? '新建规则' : '创造指标'}
-          </button>
         </div>
-      </header>
-      {isRule ? (
-        <div className="ih-actions">
-          <small>用示例开始</small>
-          {catalog.templates.map((d) => (
-            <button key={d.id} onClick={() => edit(forTemplate(d))}>
-              {d.name}
-            </button>
-          ))}
-        </div>
-      ) : (
-        <div className="ih-actions">
-          {[
-            '',
-            '为何进入研究范围',
-            '选中后走得怎样',
-            '趋势稳不稳',
-            '调整有多深',
-            '量能如何变化',
-            '今天首次发生了什么',
-          ].map((q) => (
-            <button key={q} aria-pressed={search === q} onClick={() => setSearch(q)}>
-              {q || '全部'}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="ih-list">
-        {visible.map((r) => (
-          <article className="ih-line" key={r.id}>
-            <div className="ih-grow">
-              <h3>
-                {r.name}{' '}
-                <small className="ih-tag">
-                  {r.kind === 'builtin' ? '内置' : r.kind === 'legacy' ? '原有' : '自定义'} · v{r.version}
-                </small>
-              </h3>
-              <p>{r.definition?.meaning || r.formula}</p>
-              {!isRule && (
-                <small>
-                  至少 {r.minBars} 根 · {r.definition?.readings.map((i) => i.name).join('、')}
-                </small>
-              )}
-            </div>
-            <div className="ih-actions">
-              <button
-                onClick={() => hub.go({ section, detail: r.id, version: r.version, securityId: route.securityId })}
-              >
-                {isRule ? '规则详情' : '指标档案'}
-              </button>
-              {isRule && <button onClick={() => use(r, r.params)}>使用规则</button>}
-              {r.definition?.kind && <button onClick={() => edit(forDerivation(r))}>派生</button>}
-            </div>
-          </article>
-        ))}
-        {!visible.length && <p>没有找到匹配的{title}。</p>}
+        {visible.map((r) => {
+          const detail = () =>
+            hub.go({ section, detail: r.id, version: r.version, securityId: route.securityId })
+          const refs = isRule
+            ? catalog.plans.filter((p) => p.ruleId === r.id && p.ruleVersion === r.version)
+            : []
+          return (
+            <article className="ih-line ih-entry" key={r.id}>
+              <span className="ih-entry-icon">
+                <HubIcon size={21} name={isRule ? 'rules' : 'metrics'} />
+              </span>
+              <div className="ih-entry-body">
+                <h3>
+                  <button onClick={detail}>{r.name}</button>
+                  <small className="ih-tag" data-active={r.kind === 'studio'}>
+                    {r.kind === 'builtin' ? '内置' : r.kind === 'legacy' ? '原有' : '自定义'} · v{r.version}
+                  </small>
+                  {!!refs.length && (
+                    <small aria-description={refs.map((p) => p.name).join('、')}>
+                      {refs.length} 个方案引用
+                    </small>
+                  )}
+                </h3>
+                <p>{r.definition?.meaning || r.formula}</p>
+                {!isRule && (
+                  <small>
+                    至少 {r.minBars} 根 · {r.definition?.readings.map((i) => i.name).join('、')}
+                  </small>
+                )}
+              </div>
+              <div className="ih-actions ih-entry-actions">
+                <button className="ih-text-button" onClick={detail}>
+                  {isRule ? '规则详情' : '指标档案'}
+                  <HubIcon name="next" size={14} />
+                </button>
+                {isRule && <button onClick={() => use(r, r.params)}>使用规则</button>}
+                {r.definition?.kind && (
+                  <button onClick={() => edit(forDerivation(r))}>
+                    <HubIcon name="copy" size={14} />
+                    派生
+                  </button>
+                )}
+              </div>
+            </article>
+          )
+        })}
+        {!visible.length && (
+          <div className="ih-no-results">
+            <p>没有找到匹配的{title}。</p>
+            <button onClick={() => setSearch('')}>清除筛选</button>
+          </div>
+        )}
       </div>
     </div>
   )

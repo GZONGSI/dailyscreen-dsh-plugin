@@ -8,7 +8,10 @@ import { tradeDays } from './market-fixture.mjs'
 export function seedHubSample(python, dataDir) {
   if (
     !existsSync(
-      new URL('../../.scratch/2026-12-26-secondary-screening/prototypes/investment-hub.html', import.meta.url),
+      new URL(
+        '../../.scratch/2026-12-26-secondary-screening/prototypes/investment-hub.html',
+        import.meta.url,
+      ),
     )
   ) {
     console.log('没有本地 267 股原件，跳过 A9 逐股回放')
@@ -73,8 +76,45 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       'return [...page.querySelectorAll(".ih-figures b")].filter(b=>b.offsetWidth).map(b=>b.textContent).join(",")==="36,30,8,2"',
       '12/23 方案信号 30、跟踪变化 8，合计 36 只，其中两只多重依据',
     )
+    await check(
+      `const chart=find('.ih-quote[data-security="300695.SZ"] .ih-price-chart')
+      return chart?.getAttribute('aria-valuenow')==='24' && chart.querySelectorAll('rect').length>0
+        && chart.querySelector('[data-marker="2026-12-17"][data-fixed=true]')!==null
+        && chart.querySelector('[data-marker="2026-12-18"]')!==null && text.includes('67.87')`,
+      '收盘和成交量图同时标出固定参照与滚动回踩起点',
+    )
     await fits()
     await capture('关注-' + surface)
+    const press = (selector, key) =>
+      check(
+        `const el=find('${selector}');if(!el?.getClientRects().length)return false
+        el.focus({preventScroll:true})
+        el.dispatchEvent(new KeyboardEvent('keydown',{key:'${key}',bubbles:true,cancelable:true}));return true`,
+        '键盘浏览 ' + key,
+      )
+    await press('.ih-price-chart', 'ArrowLeft')
+    await check(
+      'return find(".ih-price-chart")?.getAttribute("aria-valuetext")?.startsWith("2026-12-22")',
+      '查看前一日收盘，保留判定日',
+    )
+    await press('.ih-price-chart', 'End')
+    await check('return find(".ih-price-chart")?.getAttribute("aria-valuenow")==="24"', '回到判定日')
+    await press('.ih-samples [aria-pressed=true]', 'ArrowDown')
+    await check('return find(".ih-quote")?.dataset.security==="301446.SZ"', '向下切到福事特')
+    await press('.ih-samples [aria-pressed=true]', 'Home')
+    await check('return find(".ih-quote")?.dataset.security==="300695.SZ"', '返回首只股票')
+    await press('.ih-samples [aria-pressed=true]', 'PageDown')
+    await check(
+      'return text.includes("2 / 3")&&document.activeElement===find(".ih-samples [aria-pressed=true]")&&find(".ih-quote")?.dataset.security==="002086.SZ"',
+      '按页移动，焦点和证券依据一起进入下一页',
+    )
+    await press('.ih-samples [aria-pressed=true]', 'ArrowUp')
+    await check(
+      'return text.includes("1 / 3")&&document.activeElement===find(".ih-samples [aria-pressed=true]")&&find(".ih-quote")?.dataset.security==="002045.SZ"',
+      '用上箭头回到上一页末行',
+    )
+    await press('.ih-samples [aria-pressed=true]', 'Home')
+    await has('300695.SZ')
     const search = '[aria-label="查找当日证券"]'
     await fill(search, '兆丰')
     await fill('[aria-label="关注排序"]', 'name')
@@ -152,10 +192,33 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     }
     const applied = await pickMonitoringDates(evaluate, '2026-12-22', undefined, surface)
     assert(applied?.[0] === '2026-12-22', label + ' · ' + surface + ' · 选取前一交易日')
+    await check(
+      `const next=buttons.find(el=>el.closest('.db-near')&&el.textContent.trim()==='仅差缩量 12')
+      if(!next)return false;next.click();return true`,
+      '从零命中直接进入仅差缩量的 12 只证券',
+    )
+    await check(
+      `return find('.db-slices')?.value==='near:shrink'&&text.includes('显示 12 只')`,
+      '查看临界名单，保留原判定',
+    )
+    await click('行情表')
+    await check(
+      `return [...page.querySelectorAll('.db-quotes tbody tr')].filter(el=>el.innerText.includes('距门槛')).length===12`,
+      '行情表逐股显示距离缩量门槛的差值',
+    )
+    await fits()
+    await click('走势墙')
     await click('‹ 返回今日关注')
     await restore()
     await click('查看本轮依据')
     await has('逐日依据')
+    await check(
+      `const row=find('.ih-samples [aria-pressed=true]')
+      const bounds=row?.parentElement.getBoundingClientRect(),box=row?.getBoundingClientRect()
+      return row?.innerText.includes('兆丰股份')&&box.top>=bounds.top-1&&box.bottom<=bounds.bottom+1
+        &&find('.ih-samples').querySelectorAll('button').length===12`,
+      '同批成员可对照，选中的兆丰股份在名单可见范围内',
+    )
     await check(
       'return text.includes("2026-12-22")&&text.includes("失效")&&text.includes("固定参照")',
       '固定批次发起日、失效与价格参照',
@@ -191,7 +254,32 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('试算变化')
     await has('符合 11', '试算符合数从 8 到 11')
     await check('return text.includes("新增 3")', '同日仅新增 3 只')
+    await check(
+      `const fields=find('.ih-tune-form .ih-fields')
+      const edits=fields?.querySelectorAll('input[data-changed=true]')
+      return edits?.length===1 && edits[0].getAttribute('aria-label')==='缩量上限'
+        && edits[0].getAttribute('aria-description')==='原值 0.7倍'
+        && (fields.clientWidth<850||new Set([...fields.querySelectorAll('input')].map(el=>el.offsetTop)).size===1)`,
+      '仅标明改过的缩量上限和原值，宽屏同排查看七项参数',
+    )
+    if (surface === 'main') {
+      await check(
+        `const head=find('.ih-shortcuts h3')
+        if(!head||!head.innerText.includes('发布信号/符合'))return false
+        const range=document.createRange();range.selectNodeContents(head)
+        return range.getBoundingClientRect().height<=parseFloat(getComputedStyle(head).lineHeight)+2`,
+        '常用方案和信号、符合数量的表头保持一行',
+      )
+    }
+    await fits()
     await capture('试调-' + surface)
+    await click('新增 3')
+    await check(
+      `const rows=[...page.querySelectorAll('.ih-diff-members .ih-actions button')]
+      return rows.length===3&&rows.some(b=>b.innerText.includes('光洋股份')&&b.innerText.includes('002708.SZ'))`,
+      '试调差异同列证券简称和代码',
+    )
+    await click('新增 3')
     await click('恢复原值')
     await check(
       'return text.includes("0.7倍")&&[...page.querySelectorAll("option")].some(el=>el.textContent.includes("全部符合 · 8"))',
@@ -211,7 +299,72 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       'return text.includes("12 轮") && text.includes("确认率") && text.includes("已按条件结束 8 轮")',
       '跟踪以 12 个逐股轮次为分母分列结局',
     )
+    await check(
+      'return find(".ih-batch .ih-bar")?.getAttribute("aria-label")==="等待中 4 轮，已失效 8 轮"',
+      '按发起批次对照等待与失效',
+    )
     await capture('批次复盘-' + surface)
+    await click('查看本轮')
+    await has('逐日依据')
+    await fill('[aria-label="证券、目标或发起日"]', '兆丰')
+    await check(
+      'return text.includes("逐股进度 1 轮") && text.includes("已按条件结束 1 轮") && find(".ih-quote")?.dataset.security==="300695.SZ"',
+      '搜索限定复盘分母和价格依据',
+    )
+    await click('‹ 返回跟踪复盘')
+    await click('已失效 8 轮')
+    await has('逐股进度 8 轮')
+    await has('已按条件结束 8 轮')
+    await click('‹ 返回跟踪复盘')
+    await has('查看本轮')
+    await click('方案表现')
+    await click('按每日名额比较方案')
+    await check(
+      `const plans=[...page.querySelectorAll('.ih-comparison-plans input')];
+      const keys=['volumeMove','steadyRise','drawdownRepair'];
+      for (const c of plans) if(c.checked!==keys.includes(c.value))c.click();
+      return plans.filter(c=>c.checked).length===3`,
+      '以三份原始方案作相同名额对照',
+    )
+    await fill('[aria-label="每日名单"]', 'matched')
+    await fill('[aria-label="后续交易日数"]', '1')
+    await click('比较所选方案')
+    await has('原发布 · 合计阅读')
+    await check(
+      'return text.includes("合计阅读 58 个证券日")&&[...page.querySelectorAll(".ih-comparison-row")].filter(e=>e.innerText.includes("已选 20")).length===3',
+      '两个原发布日各取前十只，扣除两次重复后合计 58 个证券日',
+    )
+    if (surface === 'main') {
+      await fill('[aria-label="比较依据"]', 'replay')
+      // 极低门槛只为覆盖超出单帧的明细规模，所有具备后续行情的证券日都会进入对照。
+      await fill('[aria-label="期末涨幅至少（%）"]', '-99')
+      await click('比较所选方案')
+      await click('取消比较')
+      await click('比较所选方案')
+      await has('统一回算 · 合计阅读 221 个证券日')
+      await has('重复占用 10 个名额')
+      await has('漏选 1413')
+      await check(
+        'return !!find(".ih-board-tabs")&&!find(".ih-board-tabs [aria-pressed=true]")',
+        '跨方案比较时侧栏不误选原先的单方案',
+      )
+      await capture('方案比较-' + surface)
+      await click('漏选 1413')
+      await has('000039.SZ')
+      await click('下一页')
+      await check(
+        'const b=find(".ih-comparison-sample");if(!b?.innerText.includes("002043.SZ"))return false; b.click();return true',
+        '从超过单帧的漏选结果打开第二页的具体证券',
+      )
+      await has('正在查看指定版本回算 · 方案 v1')
+      await has('002043.SZ')
+      await click('‹ 返回方案表现')
+      await check(
+        'return find(".ih-comparison-sample")?.innerText.includes("002043.SZ")&&text.includes("2 / 71")',
+        '回到原比较的第二页',
+      )
+    }
+    await click('返回单方案统计')
   }
   await click('策略工坊')
   await has('研究方案库')
@@ -221,6 +374,16 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
   await has('创造指标')
   await fits()
   await capture('指标库-' + surface)
+  await click('趋势稳不稳')
+  await check(
+    `const topics=find('.ih-questions'),input=find('[aria-label="查找指标"]')
+    return input?.value==='趋势稳不稳'&&text.includes('趋势拟合')
+      && (topics.parentElement.clientWidth<940
+        ||new Set([...topics.querySelectorAll('button')].map(el=>el.offsetTop)).size===1)`,
+    '按问题筛选指标，宽屏单行显示各个问题',
+  )
+  await click('趋势稳不稳')
+  await check('return find(\'[aria-label="查找指标"]\')?.value===""', '再点已选问题恢复全部指标')
   if (process.env.DAILYSCREEN_REPLAY_HUB === '1') {
     await fill('[aria-label="查找指标"]', '趋势拟合')
     await click('指标档案')
@@ -233,6 +396,12 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await fits()
     await click('恢复默认')
     await has('最少 20 根')
+    await fill('[aria-label="核对证券"]', '300695.SZ')
+    await check(
+      `return find('.ih-bin-label')?.textContent.includes('兆丰股份')
+        && !!find('.ih-histogram [data-active=true]')`,
+      '核对证券与分布区间同步切换',
+    )
     if (surface === 'main') await verifyStudio({ check, fill, click, has, fits, capture })
   }
   await click('选股监控')
@@ -245,7 +414,9 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
 async function verifyExternal({ evaluate, click, check, has, capture }) {
   const workbench = '[data-dailyscreen-surface="main"].dailyscreen-workbench'
   const at = (f) =>
-    evaluate('(()=>{const w=document.querySelector(' + JSON.stringify(workbench) + ');return (' + f + ')(w)})()')
+    evaluate(
+      '(()=>{const w=document.querySelector(' + JSON.stringify(workbench) + ');return (' + f + ')(w)})()',
+    )
   const act = async (f, title) => {
     if (!(await poll(() => at(f), 10000, 120))) {
       await capture('失败-跟踪来源')
@@ -262,7 +433,8 @@ async function verifyExternal({ evaluate, click, check, has, capture }) {
   const external = () =>
     act((w) => {
       const el = [...w.querySelectorAll('button')].find(
-        (b) => b.offsetWidth && !b.disabled && b.innerText.trim() === '发起跟踪' && !b.closest('.ds-monitor-page'),
+        (b) =>
+          b.offsetWidth && !b.disabled && b.innerText.trim() === '发起跟踪' && !b.closest('.ds-monitor-page'),
       )
       el?.click()
       return !!el
@@ -390,7 +562,9 @@ async function verifyStudio({ check, fill, click, has, fits, capture }) {
     )
   const count = (n) =>
     check(
-      'return [...page.querySelectorAll(".ih-figures b")].filter(b=>b.offsetWidth)[1]?.innerText==="' + n + '"',
+      'return [...page.querySelectorAll(".ih-figures b")].filter(b=>b.offsetWidth)[1]?.innerText==="' +
+        n +
+        '"',
       '同日试算符合 ' + n + ' 只',
     )
   const trial = async (n) => {
@@ -414,6 +588,20 @@ async function verifyStudio({ check, fill, click, has, fits, capture }) {
   await check('return text.includes("新增 4")&&text.includes("移出 38")', '新增 4 只、移出 38 只')
   await fits()
   await capture('派生稳步上升')
+  await click('移出 38')
+  await check(
+    `const panel=find('.ih-diff-members')
+    if(!panel?.innerText.includes('1 / 5')||panel.querySelectorAll('.ih-actions b').length!==8)return false
+    panel.querySelector('[aria-label=下一页]').click();return true`,
+    '长差异名单按页展示证券名和代码',
+  )
+  await check('return find(".ih-diff-members")?.innerText.includes("2 / 5")', '单独翻阅移出名单')
+  await click('新增 4')
+  await check(
+    'return find(".ih-diff-members")?.querySelectorAll(".ih-actions button").length===4',
+    '换到新增名单时从第一只开始',
+  )
+  await click('新增 4')
   await click('参数联动')
   const period = async (n) => {
     await check(

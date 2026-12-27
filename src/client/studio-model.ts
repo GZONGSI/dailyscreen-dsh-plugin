@@ -41,6 +41,7 @@ export type Value = {
   comparison?: { op: string; actual: number; limits: number[]; unit: string; distance: number }
 }
 export type StudyRow = {
+  basis?: { digest: string }
   securityId: string
   name?: string
   reason: string
@@ -54,6 +55,7 @@ export type StudyRow = {
   signal?: Value
 }
 export type Trial = {
+  cursor?: string
   plan?: Plan
   targetDate: string
   subjects: number

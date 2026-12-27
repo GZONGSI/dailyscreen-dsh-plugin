@@ -12,7 +12,6 @@ from .. import policies
 from ..classification.models import PENDING_STATE
 from ..domain import DomainError
 from ..market import store as market
-from ..market.adjust import build_qfq
 from ..market.calendar import latest_closed_trade_date
 from ..market.models import MarketDataError, SUSPENSION_CONTINUOUS
 from ..statistics.store import legacy_observation_gap
@@ -137,18 +136,15 @@ def timeline(conn, sid, days, suspensions):
             firstDate=head["firstDate"],
             calendarTruncated=head["firstDate"] < days[0].isoformat(),
         )
-        raw = market.raw_bars(conn, sid, start=days[0], end=days[-1])
-        factors = [f for f in market.factors(conn, sid) if f.trade_date <= days[-1]]
         try:
-            prices = {b.trade_date: b for b in build_qfq(raw, factors, anchor_date=days[-1])}
-            basis["anchorFactor"] = factors[-1].factor if factors else None
+            prices, basis["anchorFactor"] = market.closing_series(conn, sid, days[0], days[-1])
         except MarketDataError as exc:
             basis["adjustError"] = str(exc)
     rows = []
     for day in days:
         label = day.isoformat()
         if bar := prices.get(day):
-            rows.append(builtin.Day(label, bar.close, bar.volume_lots))
+            rows.append(builtin.Day(label, *bar))
         else:
             gap = "missing"
             if any(s.covers(day) for s in suspensions):

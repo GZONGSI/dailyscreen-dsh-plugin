@@ -254,10 +254,6 @@
   & [hidden] {
     display: none !important;
   }
-  & .ih-grow {
-    flex: 1 1 260px;
-    min-width: 0;
-  }
   & .ih-split {
     display: grid;
     grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
@@ -387,9 +383,6 @@
 }
 
 .dailyscreen-workbench .ds-monitor-page .ih {
-  & .ih-split.ih-timeline {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-  }
   & .ih-scroll {
     max-height: 320px;
     overflow: auto;
@@ -435,11 +428,6 @@
   }
   & .ih-sample span + span {
     text-align: right;
-  }
-}
-@container (max-width:870px) {
-  .dailyscreen-workbench .ds-monitor-page .ih .ih-split.ih-timeline {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 

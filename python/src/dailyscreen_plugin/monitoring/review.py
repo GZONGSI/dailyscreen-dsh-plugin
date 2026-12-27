@@ -5,26 +5,62 @@ from datetime import date
 import json
 
 from . import boards, daily, parameters as p, tracking, tracking_rules as tr
-from .models import normalize_date
+from .models import invalid, normalize_date
+
+
+def shortcuts(conn, day):
+    """常用方案看当日信号，最近批次看发起人数。都不跟随个人提醒开关。"""
+    counts = boards.published_counts(conn, day)
+    signals = {k: v["changed"] for k, v in counts.items()}
+    matched = {k: v["matched"] for k, v in counts.items()}
+    batches = [
+        dict(id=bid, start=start, name=goal, count=count, planId=plan)
+        for bid, start, goal, count, plan in conn.execute(
+            """SELECT id, start, json_extract(body, '$.goal'), json_array_length(body, '$.securityIds'), plan_id
+               FROM track_batches WHERE start<=? ORDER BY start DESC, created_at DESC, id LIMIT 6""", (day,)
+        )
+    ]
+    return dict(signals=signals, matched=matched, batches=batches)
+
+
+def trends(conn, days, ids):
+    """只为屏内证券读取到判定日为止的价量。前端用同一日线摘要核对发布与跟踪依据。"""
+    if not isinstance(ids, list) or len(ids) > 24 or not all(isinstance(s, str) and s for s in ids):
+        raise invalid("一次最多查看 24 只证券的走势")
+    periods = daily.suspensions(conn)
+    result = {}
+    for sid in dict.fromkeys(ids):
+        rows, basis = daily.timeline(conn, sid, days, periods[sid])
+        result[sid] = dict(
+            digest=basis["digest"],
+            bars=[[b.date, b.close, b.volume] for b in rows[-24:]],
+        )
+    return result
 
 
 def today(core, conn, now, data):
     day = data.get("targetDate") or p.latest(conn, now)
+    brief = data.get("brief") is True
     reasons = defaultdict(list)
     plans = tracks = 0
     frames = {}
     if day:
         current = date.fromisoformat(normalize_date(day, "判定日"))
         daily.calendar(conn, current, now)
-        frames = boards.published(conn, current, None, None)
+        saved = {
+            key: json.loads(body).get("events", [])
+            for key, body in conn.execute("SELECT id,body FROM hub_preferences")
+        }
+        frames = boards.published(conn, current, None, None, subscriptions=saved)
         rules = tr.Rules(conn)
         for key, frame in sorted(frames.items()):
-            row = conn.execute("SELECT body FROM hub_preferences WHERE id=?", (key,)).fetchone()
-            subscriptions = json.loads(row[0])["events"] if row else ["changed"]
+            subscriptions = saved.get(key, ["changed"])
             if not subscriptions:
                 continue
             plan = boards.original_plan(key, frame)
-            outputs = tr.outputs(rules.program(plan))
+            program = rules.program(plan)
+            outputs = tr.outputs(program)
+            columns = program.d.get("display", {}).get("columns", []) if program else []
             for sid, item in frame["rows"].items():
                 for event in subscriptions:
                     value = (
@@ -47,12 +83,16 @@ def today(core, conn, now, data):
                             ruleId=plan["ruleId"],
                             ruleVersion=plan["ruleVersion"],
                             evaluationId=frame["evaluationId"],
+                            digest=item.get("basis", {}).get("digest"),
                             name=plan["name"],
                             event=event,
                             label=label,
                             reason=note,
                             matched=item["matched"],
-                            readings=item.get("readings", {}),
+                            readings=(
+                                {k: v for k, v in item.get("readings", {}).items() if k in columns}
+                                if brief and program else item.get("readings", {})
+                            ),
                             classification=boards.kind(key, item),
                         )
                     )
@@ -65,7 +105,7 @@ def today(core, conn, now, data):
             (day,),
         ):
             if bid not in batches:
-                batches[bid] = tracking.get(conn, bid)
+                batches[bid] = tracking.get(conn, bid, include_origin=False)
             batch = batches[bid]
             step = json.loads(raw)
             if step["status"] in batch["events"]:
@@ -78,7 +118,10 @@ def today(core, conn, now, data):
                         event=step["status"],
                         planId=batch.get("planId"),
                         reason=step["reason"],
-                        step=step,
+                        step=(
+                            {k: step[k] for k in ("status", "stage", "stageName", "lock", "basis", "confirm", "invalidate") if k in step}
+                            if brief else step
+                        ),
                     )
                 )
                 tracks += 1
@@ -121,11 +164,30 @@ def ranking(frame):
 def compare(core, data):
     """相同名额、相同可判断范围。未满期和缺口不进入有后续证据的分母。"""
     from . import board_statistics as stats
-    from .models import invalid
+    if "cursor" in data:
+        return stats.advance(core, dict(data, ruleKey=None))
+    now = core._clock()
+    with core.storage.transaction(read_only=True) as conn:
+        end = date.fromisoformat(normalize_date(data.get("targetDate") or p.latest(conn, now), "截止日"))
+        stamp = stats.snapshot_signature(conn, end)
+    steps = compare_days(core, data, now, end)
+    return stats.paginate(core, None, data, stamp, steps, comparison_summary)
+
+
+def comparison_summary(session, result):
+    samples = session["samples"] = []
+    for plan in result["plans"]:
+        for name in ("selected", "missed"):
+            rows = plan[name]
+            plan[name] = dict(offset=len(samples), length=len(rows))
+            samples.extend(rows)
+
+
+def compare_days(core, data, now, end):
+    from . import board_statistics as stats
     from .composition import number
     from .hub import plans
 
-    now = core._clock()
     mode = data.get("mode", "actual")
     keys = data.get("planIds")
     capacity = data.get("capacity", 10)
@@ -153,13 +215,16 @@ def compare(core, data):
         catalog = plans(conn)
         if set(keys) - catalog.keys():
             raise invalid("选择的方案已变化")
-        end = date.fromisoformat(normalize_date(data.get("targetDate") or p.latest(conn, now), "截止日"))
         _, days = daily.calendar(conn, end, now)
         start = normalize_date(data.get("start") or days[max(0, len(days) - 20)].isoformat(), "统计起日")
         if start > days[-1].isoformat() or start < days[0].isoformat():
             raise invalid("请核对统计区间和交易日历")
-        stamp = stats.snapshot_signature(conn, end)
         periods = daily.suspensions(conn)
+        if mode == "replay":
+            # 固定现行版本，每日同一个候选范围只读取一份行情。
+            versions, config = p.get(conn)
+            versions = {k: versions[k] for k in keys}
+            config = {k: dict(config[k], enabled=True) for k in keys}
     reports = {
         k: dict(
             id=k,
@@ -190,15 +255,18 @@ def compare(core, data):
                 series[sid] = daily.timeline(conn, sid, days, periods[sid])[0]
         return stats.path_result(series[sid][i : i + horizon + 1])
 
-    for i, day in enumerate(days):
+    first = next(i for i, d in enumerate(days) if d.isoformat() >= start)
+    for i in range(first, len(days)):
+        day = days[i]
         label = day.isoformat()
-        if label < start:
-            continue
-        if mode == "actual":
-            with core.storage.transaction(read_only=True) as conn:
-                frames = boards.published(conn, day, None, None)
-        else:
-            frames = {k: boards.frame(core.storage, day, now, catalog[k]["version"], only=k)[k] for k in keys}
+        yield dict(stage="逐日比较", done=i - first, total=len(days) - first)
+        with core.storage.transaction(read_only=True) as conn:
+            if mode == "actual":
+                frames = boards.published(conn, day, None, keys)
+            else:
+                captured = daily.capture_config(conn, label, now, versions, config)
+        if mode == "replay":
+            frames = boards.computed_frames(captured)
         if not all(k in frames for k in keys):
             missing.append(dict(date=label, plans=[k for k in keys if k not in frames]))
             continue
@@ -267,7 +335,6 @@ def compare(core, data):
                 repeated += len(ids) - 1
                 for key in ids:
                     reports[key]["overlap"] += 1
-    stats.check_snapshot(core, stamp)
     names = core.catalog.names_for(
         sorted(unique | {x["securityId"] for r in reports.values() for x in r["missed"]})
     )

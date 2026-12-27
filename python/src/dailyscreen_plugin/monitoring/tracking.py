@@ -324,8 +324,10 @@ def advance(conn, target, only=None):
     return changed
 
 
-def get(conn, bid):
-    row = conn.execute("SELECT body,subscribed FROM track_batches WHERE id=?", (bid,)).fetchone()
+def get(conn, bid, *, include_origin=True):
+    # 原始成员证据只在查看完整记录、复制方案和继续推进时使用。
+    body = "body" if include_origin else "json_remove(body, '$.origin')"
+    row = conn.execute(f"SELECT {body},subscribed FROM track_batches WHERE id=?", (bid,)).fetchone()
     if not row:
         raise invalid("跟踪批次不存在")
     pref = conn.execute("SELECT body FROM hub_preferences WHERE id=?", (bid,)).fetchone()
@@ -469,6 +471,12 @@ def start(core, conn, now, data):
 
 
 def steps(conn, day, bid=None, sid=None):
+    if bid and sid:
+        return conn.execute(
+            """SELECT batch_id,security_id,body FROM track_steps
+               WHERE batch_id=? AND security_id=? AND day<=? ORDER BY day""",
+            (bid, sid, day),
+        )
     return conn.execute(
         """SELECT batch_id,security_id,body FROM track_steps
         WHERE day<=? AND (? IS NULL OR batch_id=?) AND (? IS NULL OR security_id=?)
@@ -481,8 +489,24 @@ def report(core, conn, now, data):
     day = normalize_date(data.get("targetDate") or p.latest(conn, now), "判定日")
     if day > (p.latest(conn, now) or ""):
         raise invalid("请选择已收盘日期")
+    brief = data.get("brief") is True
+    batch_id, security_id = data.get("batchId"), data.get("securityId")
+    timeline_only = bool(data.get("timelineOnly") and batch_id and security_id and not data.get("planId"))
+    if brief:
+        # 进度列表只看每轮截至判定日的最后一步，时间线按选中的批次与证券读取。
+        source = conn.execute(
+            """SELECT batch_id, security_id, body FROM track_steps
+               WHERE (batch_id, security_id, day) IN (
+                 SELECT batch_id, security_id, MAX(day) FROM track_steps
+                 WHERE day<=? AND (? IS NULL OR batch_id=?) AND (? IS NULL OR security_id=?)
+                 GROUP BY batch_id, security_id
+               )""",
+            (day, batch_id, batch_id, security_id, security_id),
+        )
+    else:
+        source = steps(conn, day, batch_id, security_id)
     logs = defaultdict(list)
-    for bid, sid, raw in steps(conn, day, data.get("batchId"), data.get("securityId")):
+    for bid, sid, raw in source:
         logs[bid, sid].append(json.loads(raw))
     labels = core.catalog.names_for(list({k[1] for k in logs}))
     months = market.calendar_months(conn)
@@ -490,20 +514,31 @@ def report(core, conn, now, data):
     rows = []
     for (bid, sid), timeline in logs.items():
         if bid not in batches:
-            batches[bid] = get(conn, bid)
+            batches[bid] = {} if timeline_only else get(conn, bid, include_origin=not brief)
         batch = batches[bid]
         current = as_of(timeline[-1], months, day)
         if data.get("planId") and data["planId"] != batch.get("planId"):
             continue
         if data.get("status") and current["status"] != data["status"]:
             continue
+        if brief:
+            current = {k: current[k] for k in (
+                "date", "status", "stage", "stageName", "age", "entered", "remaining", "reason"
+            )}
+            timeline = []
         rows.append(
             dict(batchId=bid, securityId=sid, name=labels.get(sid, sid), current=current, timeline=timeline)
         )
     rows.sort(key=lambda r: (r["current"]["date"], r["batchId"], r["securityId"]), reverse=True)
+    if brief and batch_id and (focus := data.get("focus")):
+        # 从今日关注带着证券进入本批次时，一并读回该轮时间线，避免等列表后再取。
+        row = next((r for r in rows if r["securityId"] == focus), None)
+        if row:
+            timeline = [json.loads(raw) for _, _, raw in steps(conn, day, batch_id, focus)]
+            row.update(timeline=timeline, current=as_of(timeline[-1], months, day))
     return dict(
         targetDate=day,
-        batches={r["batchId"]: batches[r["batchId"]] for r in rows},
+        batches={} if timeline_only else {r["batchId"]: batches[r["batchId"]] for r in rows},
         rows=rows,
         counts=Counter(r["current"]["status"] for r in rows),
     )

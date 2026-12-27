@@ -43,6 +43,15 @@ def ensure_covered(factors: list[Factor], first_bar: date) -> None:
         raise MarketDataError("复权因子没有覆盖已存原始历史")
 
 
+def qfq_ratio(factors: list[Factor], first: date, anchor_date: date):
+    """全量 K 线与监控收盘序列共用同一个锚点和因子检查。"""
+    _validate_factors(factors)
+    ensure_covered(factors, first)
+    days = [item.trade_date for item in factors]
+    anchor = _factor_on(factors, days, anchor_date)
+    return lambda day: anchor / _factor_on(factors, days, day)
+
+
 def build_qfq(
     bars: list[Bar], factors: list[Factor], *, anchor_date=None
 ) -> list[Bar]:
@@ -53,13 +62,10 @@ def build_qfq(
     """
     if not bars:
         return []
-    _validate_factors(factors)
-    ensure_covered(factors, bars[0].trade_date)
-    days = [item.trade_date for item in factors]
-    anchor = _factor_on(factors, days, anchor_date or bars[-1].trade_date)
+    ratio_on = qfq_ratio(factors, bars[0].trade_date, anchor_date or bars[-1].trade_date)
     adjusted: list[Bar] = []
     for bar in bars:
-        ratio = anchor / _factor_on(factors, days, bar.trade_date)
+        ratio = ratio_on(bar.trade_date)
         adjusted.append(
             Bar(
                 security_id=bar.security_id,

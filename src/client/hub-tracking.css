@@ -1,0 +1,600 @@
+/* 复盘从每批结局进入逐股进度和当时依据。 */
+.dailyscreen-workbench .ds-monitor-page .ih {
+  & .ih-tracking,
+  & .ih-start {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+  }
+  & .ih-tracking > .ih-focus {
+    flex: 1 1 auto;
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  }
+  & .ih-tracking .ih-watch-tools .ih-head {
+    margin: 0;
+  }
+  & .ih-tracking .ih-watch-tools h3 small {
+    font-weight: 400;
+  }
+  & .ih-tracking .ih-stock-row {
+    grid-template-columns: minmax(78px, 0.8fr) minmax(0, 1.25fr) auto 14px;
+    gap: 8px;
+  }
+  & .ih-round-row .ih-track-goal {
+    text-align: left;
+    display: grid;
+    gap: 2px;
+  }
+  & .ih-round-row .ih-track-goal b {
+    font-weight: 500;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  & .ih-round-row :is(.ih-track-goal, .ih-stage-status) small {
+    font-size: var(--ds-size-caption);
+  }
+  & .ih-round-row .ih-stage-status {
+    display: grid;
+    justify-items: end;
+    gap: 2px;
+  }
+  & .ih-status {
+    align-self: start;
+  }
+  & .ih-figures.ih-status {
+    gap: 4px 8px;
+  }
+  & .ih-status button {
+    padding-inline: 8px;
+  }
+  & .ih-status button[aria-pressed='true'] {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
+  }
+  & .ih-tracking [data-status='confirmed'] {
+    --state: var(--ds-success);
+  }
+  & .ih-tracking [data-status='waiting'] {
+    --state: var(--ds-accent);
+  }
+  & .ih-tracking [data-status='advanced'] {
+    --state: var(--ds-subject-value);
+  }
+  & .ih-tracking [data-status='invalidated'] {
+    --state: var(--ds-warn-value);
+  }
+  & .ih-tracking [data-status='expired'] {
+    --state: var(--ds-muted);
+  }
+  & .ih-tracking [data-status='gap'] {
+    --state: var(--ds-error);
+  }
+  & .ih-tracking [data-status='stopped'] {
+    --state: var(--ds-rule-value);
+  }
+  & .ih-status button[data-status]::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--state);
+    margin-right: 2px;
+  }
+  & .ih-status button[data-empty='true']::before {
+    background: var(--ds-control-border);
+    opacity: 0.5;
+  }
+  & .ih-review {
+    padding: 12px 16px;
+    display: grid;
+    grid-template-columns: minmax(300px, 0.9fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 8px 24px;
+  }
+  & .ih-batches {
+    flex: none;
+  }
+  & .ih-batches > .ih-watch-tools {
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 36%);
+    align-items: center;
+    padding: 16px;
+  }
+  & .ih-batches .ih-chips {
+    grid-column: 1/-1;
+  }
+  & .ih-batch {
+    padding: 16px;
+    display: grid;
+    gap: 8px;
+  }
+  & .ih-batch + .ih-batch {
+    border-top: var(--ih-divider);
+  }
+  & .ih-batch .ih-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    margin: 0;
+  }
+  & .ih-batch .ih-head h3 {
+    overflow-wrap: anywhere;
+  }
+  & .ih-batch .ih-head small {
+    font-weight: 400;
+  }
+  & .ih-batch .ih-head button {
+    border: 0;
+    color: var(--ds-accent);
+    background: transparent;
+    min-height: 28px;
+    font-size: var(--ds-size-secondary);
+  }
+  & .ih-batch .ih-head button:hover {
+    background: var(--ds-selected);
+  }
+  & .ih-batch .ih-status button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: var(--ds-size-secondary);
+    min-height: 28px;
+  }
+  & .ih-batch .ih-bar {
+    gap: 2px;
+    margin: 4px 0;
+    background: transparent;
+  }
+  & .ih-review p strong {
+    font-size: var(--ds-size-section);
+    color: var(--ds-ink);
+  }
+  & .ih-bar {
+    display: flex;
+    overflow: hidden;
+    height: 8px;
+    border-radius: 8px;
+    background: var(--ds-hover);
+    margin-bottom: 4px;
+    opacity: 0.85;
+  }
+  & .ih-bar i {
+    background: var(--state);
+    flex: 0 0 0;
+  }
+  & :is(.ih-track-filters, .ih-track-settings) .ds-toolbar-popup:popover-open {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 16px;
+    width: 300px;
+  }
+  & .ih-track-settings .ih-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  & .ih-track-settings label {
+    cursor: pointer;
+    color: var(--ds-ink);
+  }
+  & .ih-track-filters label {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 68px minmax(0, 1fr);
+  }
+  & .ih-track-filters label select {
+    color: var(--ds-ink);
+  }
+  & .ih-chips button {
+    background: var(--ds-selected);
+    color: var(--ds-accent);
+    border: none;
+    font-size: var(--ds-size-caption);
+    min-height: 26px;
+  }
+  & .ih-round-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    border-top: var(--ih-divider);
+    padding: var(--ih-pad);
+  }
+  & .ih-round-body .ih-head {
+    margin: 0;
+  }
+  & .ih-round-body header h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--ds-size-section);
+  }
+  & .ih-round-body .ih-head small {
+    font-size: var(--ds-size-caption);
+  }
+  & .ih-phase {
+    background: var(--ih-tint);
+    border-radius: 8px;
+    padding: 8px 12px;
+    display: grid;
+    gap: 4px;
+  }
+  & .ih-phase b {
+    font-size: var(--ds-size-secondary);
+  }
+  & .ih-phase details summary {
+    font-size: var(--ds-size-secondary);
+    color: var(--ds-accent);
+    cursor: pointer;
+  }
+  & .ih-phase details p {
+    margin-block: 4px;
+  }
+  & :is(.ih-round-actions, .ih-round-links) {
+    gap: 4px;
+  }
+  & :is(.ih-round-actions, .ih-round-links) button {
+    min-height: 28px;
+    padding: 4px 8px;
+    font-size: var(--ds-size-caption);
+  }
+  & .ih-round-links button {
+    color: var(--ds-accent);
+    background: transparent;
+    border: none;
+  }
+  & .ih-round .ih-subhead {
+    padding-top: 8px;
+  }
+  & .ih-history-steps {
+    padding-left: 4px;
+  }
+  & .ih-event {
+    padding-bottom: 12px;
+    padding-left: 16px;
+    margin-left: 0;
+    border-left: 1px solid var(--ds-border);
+  }
+  & .ih-event[data-status]::before {
+    top: 8px;
+    background: var(--state);
+    outline: 3px solid var(--ds-surface);
+  }
+  & .ih-event > summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    cursor: pointer;
+  }
+  & .ih-event > summary::after {
+    content: '›';
+    margin-left: auto;
+    transform: rotate(90deg);
+    color: var(--ds-muted);
+    font-weight: 600;
+  }
+  & .ih-event[open] > summary::after {
+    transform: rotate(-90deg);
+  }
+  & .ih-event > summary:hover {
+    color: var(--ds-accent);
+  }
+  & .ih-event time {
+    font-weight: 600;
+  }
+  & .ih-event small {
+    font-size: var(--ds-size-caption);
+  }
+  & .ih-record {
+    padding-top: 4px;
+  }
+  & .ih-record > p {
+    font-size: var(--ds-size-caption);
+  }
+  & .ih-record .ih-priority {
+    margin: 4px 0;
+    font-size: var(--ds-size-secondary);
+    color: var(--ds-warn-value);
+  }
+  & .ih-test {
+    display: flex;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px 8px;
+    padding-block: 8px;
+  }
+  & .ih-test + .ih-test {
+    border-top: var(--ih-divider);
+  }
+  & .ih-test > div {
+    flex: 1 1 120px;
+  }
+  & .ih-test small {
+    display: block;
+  }
+  & .ih-test .ih-tag {
+    min-width: 74px;
+    justify-content: center;
+  }
+  & .ih-start .ih-start-grid {
+    grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+    align-items: start;
+  }
+  & .ih-start .ih-start-meta .ih-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  & .ih-start-grid .ih-card > h3 > .ih-icon {
+    margin-right: 4px;
+    color: var(--ds-accent);
+  }
+  & .ih-start .ih-start-meta textarea {
+    resize: vertical;
+    min-height: 66px;
+    line-height: 1.65;
+  }
+  & .ih-start-review {
+    padding: 16px;
+    scroll-margin-bottom: 64px;
+  }
+  & .ih-members {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: 2px 12px;
+  }
+  & .ih-members .ih-head {
+    margin: 0;
+    background: var(--ds-surface);
+    padding: 8px 8px;
+    font-size: var(--ds-size-secondary);
+  }
+  & .ih-members .ih-head small {
+    font-size: var(--ds-size-caption);
+  }
+  & .ih-submit {
+    position: sticky;
+    bottom: 0;
+    background: var(--ds-surface);
+    border-radius: 8px;
+    border: var(--ih-line);
+    padding: 8px 16px;
+    gap: 4px;
+    z-index: 3;
+    box-shadow: 0 -4px 12px color-mix(in srgb, var(--ds-ink) 4%, transparent);
+  }
+  & .ih-submit > small {
+    margin-right: auto;
+  }
+  & .ih-submit button.ih-primary {
+    order: 1;
+  }
+  & .ih-stages .ih-group {
+    gap: 12px;
+    padding: 16px;
+  }
+  & .ih-stages .ih-group > .ih-head {
+    margin: 0;
+  }
+  & .ih-stages .ih-group > .ih-head h3 {
+    color: var(--ds-accent);
+  }
+  & .ih-stages .ih-group > .ih-head button {
+    padding: 2px 4px;
+    min-height: 28px;
+    font-size: var(--ds-size-caption);
+  }
+  & .ih-stages .ih-group > .ih-head button:hover {
+    color: var(--ds-error);
+  }
+  & .ih-stage-intro {
+    padding: 8px 12px;
+    background: var(--ih-tint);
+    border-radius: 8px;
+    font-size: var(--ds-size-caption);
+  }
+  & .ih-stages .ih-fields {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 134px), 1fr));
+    gap: 8px 8px;
+  }
+  & .ih-stages .ih-block > summary {
+    font-size: var(--ds-size-secondary);
+    color: var(--ds-accent);
+    padding: 0;
+  }
+  & .ih-stages .ih-block[open] > summary {
+    padding-bottom: 8px;
+  }
+  & .ih-stages .ih-stage-condition {
+    padding: 12px 0 0;
+    gap: 8px;
+  }
+  & .ih-stage-condition > b {
+    font-size: var(--ds-size-secondary);
+    color: var(--ds-accent);
+  }
+  & .ih-stage-condition[data-stop='true'] > b {
+    color: var(--ds-warn-value);
+  }
+  & .ih-stage-condition > .ih-actions {
+    gap: 8px;
+  }
+  & .ih-stage-condition > .ih-actions > select {
+    flex: 1 1 100px;
+    width: 0;
+  }
+  & .ih-stage-condition > .ih-actions > select:first-child {
+    flex: 1.4 1 135px;
+  }
+  & .ih-stage-condition > .ih-actions > select[aria-label$='比较'] {
+    flex: 0.8 1 80px;
+  }
+  & .ih-lock {
+    display: grid;
+    gap: 8px;
+  }
+  & .ih-lock > label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  & .ih-lock > label select {
+    flex: 1 1 120px;
+    color: var(--ds-ink);
+  }
+  & .ih-threshold {
+    flex: 1 1 100%;
+    gap: 8px;
+  }
+  & .ih-threshold label {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  & .ih-threshold input {
+    max-width: 86px;
+    color: var(--ds-ink);
+  }
+  & .ih-threshold input:disabled {
+    background: var(--ih-tint);
+    color: var(--ds-muted);
+  }
+  & .ih-threshold select {
+    min-width: 118px;
+    flex: 1 1 136px;
+  }
+}
+@container hub (min-width:780px) {
+  .dailyscreen-workbench .ds-monitor-page .ih-content:has(> .ih > .ih-tracking) {
+    height: 100%;
+    min-height: 580px;
+    & > .ih,
+    & .ih-tracking {
+      height: 100%;
+    }
+  }
+}
+@container hub (max-width:930px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
+    & .ih-start .ih-start-grid {
+      grid-template-columns: 1fr;
+    }
+    & .ih-figures.ih-status {
+      gap: 4px;
+    }
+    & .ih-status button {
+      padding-inline: 8px;
+    }
+  }
+}
+@container hub (max-width:779px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
+    & .ih-tracking {
+      gap: 8px;
+    }
+    & .ih-tracking .ih-focus {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    & .ih-status.ih-figures {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      width: 100%;
+      gap: 2px;
+    }
+    & .ih-status button {
+      padding: 4px 2px;
+      gap: 2px;
+      font-size: var(--ds-size-caption);
+      min-height: 28px;
+    }
+    & .ih-status button[data-status]::before {
+      display: none;
+    }
+    & .ih-batch,
+    & .ih-batches > .ih-watch-tools {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 12px;
+    }
+    & .ih-batch .ih-status button[data-status]::before {
+      display: inline-flex;
+    }
+    & .ih-review {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 8px 12px;
+    }
+    & .ih-review :is(p, small) {
+      font-size: var(--ds-size-caption);
+    }
+    & .ih-stages .ih-group {
+      padding: 8px;
+    }
+    & .ih-stages .ih-fields {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr));
+    }
+    & .ih-stage-condition > .ih-actions > select {
+      width: auto;
+    }
+  }
+}
+@container hub (max-width:545px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
+    & .ih-tracking > .ih-heading > div:first-child {
+      display: contents;
+    }
+    & .ih-tracking > .ih-heading p {
+      order: 1;
+      width: 100%;
+    }
+    & .ih-tracking > .ih-heading {
+      gap: 2px 4px;
+    }
+    & .ih-tracking > .ih-heading button {
+      font-size: var(--ds-size-caption);
+      padding: 4px 8px;
+      min-height: 30px;
+    }
+    & .ih-tracking > .ih-heading button[aria-label] :is(.ih-icon, span span) {
+      display: none;
+    }
+    & .ih-round-body header h3 {
+      font-size: var(--ds-size-body);
+    }
+    & .ih-tracking button.ih-round-row {
+      grid-template-columns: minmax(76px, 0.82fr) minmax(0, 1.3fr) auto 12px;
+      gap: 4px;
+    }
+    & .ih-tracking button.ih-round-row .ih-track-goal {
+      text-align: left;
+    }
+    & .ih-stage-condition > .ih-actions > select {
+      min-width: 85px;
+    }
+    & .ih-start .ih-submit small {
+      font-size: var(--ds-size-caption);
+    }
+    & .ih-submit {
+      padding: 8px;
+    }
+    & .ih-start .ih-start-meta .ih-fields {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 142px), 1fr));
+    }
+  }
+}
+@container hub (max-width:360px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
+    & .ih-status.ih-figures {
+      display: flex;
+      flex-wrap: wrap;
+    }
+    & .ih-status button {
+      flex: 1 1 70px;
+    }
+    & .ih-tracking button.ih-round-row {
+      grid-template-columns: 76px minmax(0, 1fr) auto;
+    }
+    & .ih-tracking button.ih-round-row .ih-icon {
+      display: none;
+    }
+  }
+}

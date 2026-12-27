@@ -37,6 +37,83 @@ class HubBase(MonitoringTestBase):
 
 
 class PlanTests(HubBase):
+    def test_visible_trend_matches_full_quotes_at_each_historical_adjustment_anchor(self):
+        from dailyscreen_plugin.market import store
+        from dailyscreen_plugin.market.adjust import build_qfq
+        from dailyscreen_plugin.market.models import Factor
+
+        sid = "600519.SH"
+        with self.core.storage.transaction() as conn:
+            bars = store.raw_bars(conn, sid)
+            factors = [Factor(bars[i].trade_date, value) for i, value in ((0, 2.3), (-12, 1.6), (-1, 1.0))]
+            store.publish(
+                conn, security_id=sid, bars=bars, factors=factors, source="fixture.market",
+                fetched_at=self.clock().isoformat(), target=bars[-1].trade_date,
+            )
+        for end in (bars[-13], bars[-2], bars[-1]):
+            target = end.trade_date
+            expected = build_qfq([b for b in bars if b.trade_date <= target], factors, anchor_date=target)
+            trend = self.read("trends", targetDate=target.isoformat(), securityIds=[sid])[sid]
+            self.assertEqual(
+                trend["bars"],
+                [[b.trade_date.isoformat(), b.close, b.volume_lots] for b in expected[-24:]],
+            )
+
+    def test_retuning_reuses_only_unchanged_read_inputs_and_not_the_published_result(self):
+        from unittest.mock import patch
+
+        original = next(plan for plan in self.read()["plans"] if plan["id"] == "steadyRise")
+
+        def tune(slope):
+            plan = dict(original, params=dict(original["params"], slopePct=slope))
+            return self.read("previewPlan", plan=plan, targetDate=TARGET, board=dict(slice="scope", paged=True))
+
+        with patch.object(daily, "snapshot", wraps=daily.snapshot) as capture:
+            initial = tune(0.2)
+            again = tune(0.4)
+            self.assertEqual(capture.call_count, 1)
+            self.assertEqual(again["board"]["meta"]["plan"]["params"]["slopePct"], 0.4)
+            self.assertNotEqual(initial["snapshot"], again["snapshot"])
+            worker = self.core.storage.connect_worker()
+            try:
+                worker.execute(
+                    "UPDATE market_raw_bars SET volume_lots=volume_lots+1 WHERE security_id='000001.SZ' AND trade_date=?",
+                    (TARGET,),
+                )
+                worker.commit()
+            finally:
+                worker.close()
+            repaired = tune(0.4)
+            self.assertEqual(capture.call_count, 2)
+
+            def digest(trial):
+                return next(i for i in trial["board"]["items"] if i["securityId"] == "000001.SZ")["basis"]["digest"]
+
+            self.assertNotEqual(digest(again), digest(repaired))
+            with self.core.storage.transaction() as conn:
+                conn.execute(
+                    "UPDATE market_raw_bars SET volume_lots=volume_lots+1 WHERE security_id='000001.SZ' AND trade_date=?",
+                    (TARGET,),
+                )
+            self.assertNotEqual(digest(tune(0.4)), digest(repaired))
+            self.assertEqual(capture.call_count, 3)
+        self.assertEqual(next(p for p in self.read()["plans"] if p["id"] == "steadyRise"), original)
+
+    def test_trend_for_the_visible_list_does_not_join_different_publication_bases(self):
+        ids = ["000001.SZ", "600519.SH"]
+        before = self.read("trends", targetDate=TARGET, securityIds=ids)
+        with self.core.storage.transaction() as conn:
+            conn.execute(
+                "UPDATE market_raw_bars SET volume_lots=volume_lots+1 WHERE security_id=? AND trade_date=?",
+                (ids[0], TARGET),
+            )
+        after = self.read("trends", targetDate=TARGET, securityIds=ids)
+        self.assertNotEqual(after[ids[0]]["digest"], before[ids[0]]["digest"])
+        self.assertEqual(after[ids[1]], before[ids[1]])
+        self.assertEqual(after[ids[0]]["bars"][-1][2], before[ids[0]]["bars"][-1][2] + 1)
+        with self.assertRaises(DomainError):
+            self.read("trends", targetDate=TARGET, securityIds="000001.SZ")
+
     def test_plan_history_keeps_migrated_rule_and_original_when_bars_are_repaired(self):
         from dailyscreen_plugin.monitoring import boards
 

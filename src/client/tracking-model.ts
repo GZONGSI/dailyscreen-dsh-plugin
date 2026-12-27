@@ -65,13 +65,14 @@ export type Test = {
 }
 export type Step = {
   date: string
+  basis?: { digest: string }
   status: Status
   stageName: string
   stage: number
   entered: string
   age: number
   remaining: number
-  lock?: Value & { date: string }
+  lock?: Value & { date: string; digest?: string }
   close?: number
   reason: string
   calendarGap?: string

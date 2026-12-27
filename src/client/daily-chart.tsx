@@ -27,7 +27,13 @@ function colorPolyline(points: ({ x: number; y: number } | null)[]) {
   return { paths, endColor }
 }
 
-export function Chart({ stock, rule, choose, selected }: { stock: Stock; rule: Rule;choose?:(day:string)=>void;selected?:string }) {
+type ChartProps={stock:Stock;rule:Rule;choose?:(day:string)=>void;selected?:string}
+
+export function Chart({stock,rule,choose,selected}:ChartProps) {
+  return React.useMemo(()=>plotChart({stock,rule,choose,selected}),[stock,rule,choose,selected])
+}
+
+function plotChart({ stock, rule, choose, selected }:ChartProps) {
   const bars = stock.chart
   const m = stock.measurements
   const move = rule === 'volumeMove'
@@ -44,7 +50,18 @@ export function Chart({ stock, rule, choose, selected }: { stock: Stock; rule: R
     span = Math.max(high - low, high * 0.035)
   const x = (i: number) => 4 + (i * (w - 8)) / Math.max(bars.length - 1, 1)
   const y = (v: number) => h * (move ? 0.34 : 0.5) - ((v - (low + high) / 2) / span) * h * (move ? 0.55 : 0.79)
-  const volume = Math.max(1, ...bars.map((b) => b[2] ?? 0))
+  const volumePaths=['','','','']
+  if(move){
+    // 量柱只有涨跌色与最近两日的透明度不同。同色柱合并，长窗口也只生成四个图形。
+    const volume = Math.max(1, ...bars.map((b) => b[2] ?? 0))
+    const width=w/bars.length*.56
+    bars.forEach(([,v,vol],i)=>{
+      if(vol==null)return
+      const up=(v??0)>=(bars[i-1]?.[1]??v??0)
+      const group=(up?0:1)+(i>=bars.length-2?2:0)
+      volumePaths[group]+=`M${x(i)-width/2},${h}V${h-h*.29*vol/volume}h${width}V${h}Z`
+    })
+  }
   const points = bars.map(([date, v], i) => v == null ? null : { date, x: x(i), y: y(v) })
   const { paths, endColor } = colorPolyline(points)
   return (
@@ -73,19 +90,8 @@ export function Chart({ stock, rule, choose, selected }: { stock: Stock; rule: R
               fill="currentColor"
               opacity=".07"
             />
-            {bars.map(([d, v, vol], i) =>
-              vol == null ? null : (
-                <rect
-                  key={d}
-                  x={x(i) - (w / bars.length) * 0.28}
-                  width={(w / bars.length) * 0.56}
-                  y={h - (h * 0.29 * vol) / volume}
-                  height={(h * 0.29 * vol) / volume}
-                  fill={(v ?? 0) >= (bars[i - 1]?.[1] ?? v ?? 0) ? 'var(--ds-up)' : 'var(--ds-down)'}
-                  opacity={i >= bars.length - 2 ? 0.9 : 0.42}
-                />
-              ),
-            )}
+            {volumePaths.map((d,i)=>d&&<path key={i} d={d}
+              fill={i%2===0?'var(--ds-up)':'var(--ds-down)'} opacity={i>=2?.9:.42}/>)}
           </>
         )}
         {fit.length > 0 && (

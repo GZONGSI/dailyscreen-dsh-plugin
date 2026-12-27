@@ -31,7 +31,11 @@ function Mode({
   title: string
 }) {
   return update ? (
-    <select value={value ?? 'all'} aria-label={title} onChange={(e) => update(e.target.value as 'all' | 'any')}>
+    <select
+      value={value ?? 'all'}
+      aria-label={title}
+      onChange={(e) => update(e.target.value as 'all' | 'any')}
+    >
       <option value="all">全部满足</option>
       <option value="any">任一满足</option>
     </select>
@@ -48,13 +52,14 @@ function Item({
   locate,
   remove,
   children,
-  caption,
+  passed,
+  trial,
 }: Editor & {
   item: Reading
   locate: (s: Study) => Reading
   remove?: () => void
   children?: React.ReactNode
-  caption?: string
+  passed?: number
 }) {
   const text = describeExpr(item.expr, d, catalog)
   if (!change)
@@ -65,7 +70,16 @@ function Item({
           <small>{text}</small>
         </div>
         <div>
-          {caption && <small>{caption}</small>}
+          {passed != null && trial && (
+            <div className="ih-pass">
+              <small>
+                <b>{passed}</b> 只达标
+              </small>
+              <div className="ih-progress">
+                <i style={{ width: (100 * passed) / Math.max(1, trial.subjects) + '%' }} />
+              </div>
+            </div>
+          )}
           {children}
         </div>
       </div>
@@ -178,7 +192,8 @@ export function Readings(props: Editor) {
                       if (id === 'signal') s.signal = ['enter', expr]
                       else if (id === 'label') s.labels.push({ id: freshId(), name: r.name, expr })
                       else {
-                        if (!s.groups.length) s.groups.push({ id: freshId(), name: '入选条件', conditions: [] })
+                        if (!s.groups.length)
+                          s.groups.push({ id: freshId(), name: '入选条件', conditions: [] })
                         const group = s.groups.find((g) => g.id === id) ?? s.groups[0]!
                         group.conditions.push({ id: freshId(), name: r.name, expr })
                       }
@@ -235,7 +250,9 @@ export function Readings(props: Editor) {
         <>
           <div className="ih-actions">
             <button
-              onClick={() => change((s) => s.readings.push({ id: freshId(), name: '新读数', expr: ['close'] }))}
+              onClick={() =>
+                change((s) => s.readings.push({ id: freshId(), name: '新读数', expr: ['close'] }))
+              }
             >
               添加读数
             </button>
@@ -261,7 +278,9 @@ export function Readings(props: Editor) {
                       <button
                         key={r.id}
                         onClick={() =>
-                          change((s) => s.readings.push({ name: r.name, id: freshId(), expr: metricRef(m, r.id) }))
+                          change((s) =>
+                            s.readings.push({ name: r.name, id: freshId(), expr: metricRef(m, r.id) }),
+                          )
                         }
                       >
                         添加{r.name} · {m.units[r.id]}
@@ -367,7 +386,7 @@ export function Conditions(props: Editor) {
               key={c.id}
               item={c}
               locate={(s) => s.groups[i]!.conditions[j]!}
-              caption={trial ? trial.items.filter((r) => r.tests?.[c.id]).length + ' 只达标' : undefined}
+              passed={trial?.items.filter((r) => r.tests?.[c.id]).length}
               remove={change ? () => change((s) => s.groups[i]!.conditions.splice(j, 1)) : undefined}
             >
               {change && (
@@ -402,8 +421,12 @@ export function Conditions(props: Editor) {
           添加条件组
         </button>
       )}
-      <h3>分类标签</h3>
-      <p>按顺序采用第一个成立的标签，仅作说明。</p>
+      {(change || d.labels.length > 0) && (
+        <>
+          <h3>分类标签</h3>
+          <p>按顺序采用第一个成立的标签，仅作说明。</p>
+        </>
+      )}
       {d.labels.map((l, i) => (
         <Item
           {...props}
@@ -520,7 +543,9 @@ export function Outputs(props: Editor) {
         <div className="ih-actions">
           <button
             onClick={() =>
-              change((s) => s.public.push({ id: freshId(), name: '新状态', expr: ['matched'], kind: 'state' }))
+              change((s) =>
+                s.public.push({ id: freshId(), name: '新状态', expr: ['matched'], kind: 'state' }),
+              )
             }
           >
             公开状态
