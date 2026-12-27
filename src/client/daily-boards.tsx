@@ -25,13 +25,12 @@ import {
 import { boardChoices, monitorChoice, type MonitorPreferences } from './monitor-preferences.ts'
 import { preferenceKey, remember, saveSurfacePreference, type PreferenceSurface } from './preferences.ts'
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
-import { planSummary, query, ruleFor, type Hub, type Params } from './hub-model.ts'
+import { scopeName, query, type Hub, type Params } from './hub-model.ts'
 import { pageSize, useResultPage } from './hub-page.ts'
 import { PageControls } from './hub-list.tsx'
 import { HubIcon } from './hub-icons.tsx'
 import { OriginLink, planButton } from './hub-navigation.tsx'
-import { Parameters } from './hub-fields.tsx'
-import { boardTrack, BoardSettings, BoardHistory, SlicePicker, Slices, Tune } from './board-tools.tsx'
+import { boardTrack, BoardSettings, BoardChanges, SlicePicker, Slices, Tune } from './board-tools.tsx'
 
 const splitMinWidth = 760
 const layouts = [
@@ -186,7 +185,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   React.useEffect(()=>{
     setChecked([])
     setInspecting(false)
-  },[key,day,slice,adjust,props.active,hub?.route.evaluationId])
+  },[key,day,slice,adjust,props.active,hub?.route.evaluationId,hub?.route.version])
   React.useEffect(()=>{
     if(!props.active||view===2||hub?.date!==trial?.date||key!==trial?.key||hub?.plan.version!==trial?.version)setTrial(undefined)
   },[key,props.active,view,hub?.date,hub?.plan.version])
@@ -200,8 +199,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     saveSurfacePreference('daily-widths-'+key,JSON.stringify(next),surface)
   }
   function chooseSlice(value:string) {
-    if(hub)hub.replace({...hub.route,securityId:undefined,slice:value==='matched'||value==='changed'?undefined:value})
-    setView(value==='changed'?0:1)
+    if (value === slice) return
+    // 名单切换时直接显示加载状态，避免先按新条件绘制旧名单。
+    setLoading(true)
+    hub?.replace({...hub.route,securityId:undefined,slice:value==='matched'||value==='changed'?undefined:value})
+    const next = value === 'changed' ? 0 : 1
+    if (next !== view) setView(next)
   }
   function toggle(id:string) {setChecked(old=>old.includes(id)?old.filter(s=>s!==id):[...old,id])}
   const { sort, asc } = indicators[pref.sort] ? pref : defaultSort
@@ -219,18 +222,20 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const [canSplit, setCanSplit] = React.useState(false)
   // 缩窄时保留每榜的布局偏好。若已打开详情浮层，等关闭后再恢复分栏。
   const layout = pref.layout === 2 && (!canSplit || inspecting) ? 0 : pref.layout
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const element = root.current
-    if (!element) return
-    const observer = new window.ResizeObserver(([entry]) => {
-      const width = entry?.contentRect.width ?? 0
+    if (!props.active || !element) return
+    function resizeBoard(width: number) {
       if (!width) return
       setCanSplit(width >= splitMinWidth)
       setCompactSearch(width < 540)
-    })
+    }
+    // 首次绘制前确定常用名单的入口，避免宽屏短暂显示窄屏菜单。
+    resizeBoard(element.clientWidth)
+    const observer = new window.ResizeObserver(([entry]) => resizeBoard(entry?.contentRect.width ?? 0))
     observer.observe(element)
     return () => observer.disconnect()
-  }, [])
+  }, [props.active])
   const update = (changes: Partial<typeof pref>) => {
     if (changes.sort) saveSurfacePreference('daily-sort-'+prefKey, JSON.stringify({sort:changes.sort,asc:changes.asc}),surface)
     setPrefs((all) => ({ ...all, [prefKey]: { ...all[prefKey], ...changes } }))
@@ -294,6 +299,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const count = board?.counts[key]
   const evaluateLabel = busy ? '评估中…' : count ? '重新评估' : '评估'
   const dayLabel = date && board?.latest && date < board.latest ? '当日' : '今日'
+  const historical = !!hub && dayLabel === '当日' && view !== 2
+  const pinned = hub?.route.evaluationId || hub?.route.version
+  const rescreen = hub?.route.tab === 'rescreen' && !!hub.route.version
+  const shownPlan = board?.meta?.plan ?? hub?.plan
   const signalLabel = dayLabel + '信号'
   const views = [
     { label: signalLabel, hint: custom ? '完整条件从不符合变为符合才提示，前值未知不新增。' : signalHints[ruleId] },
@@ -378,7 +387,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           <div className="db-line db-navigation">
             <button disabled={!position} onClick={() => selectStock(rows[position - 1]!)}>上一只</button>
             {position + 1} / {rows.length}
-            {hub&&board.meta?.plan&&<button onClick={()=>{
+            {hub&&!hub.route.version&&board.meta?.plan&&<button onClick={()=>{
               setInspecting(false)
               hub.go({section:'tracking',track:boardTrack(board,slice,[current.securityId],adjust)})
             }}>发起跟踪</button>}
@@ -439,7 +448,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     }
   }
   const [pending,setPending]=React.useState<{ruleKey:string;targetDate:string;snapshot:string;subjects:number;matched:number;changed:number;unknown:number}>()
-  React.useEffect(()=>setPending(undefined),[key,date,adjust,props.active,view,hub?.plan.version])
+  React.useEffect(()=>setPending(undefined),[key,date,adjust,props.active,view,hub?.plan.version,pinned,historical])
   async function evaluate(confirm=false) {
     setBusy(true)
     setError('')
@@ -477,23 +486,42 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       {hub && <div className="ih ih-board-head">
         <div className="ih-board-title">
           <div>
-            <h3>{hub.plan.name}{hub.plan.enabled ? '' : '（暂停）'}</h3>
-            <small aria-description={planSummary(hub.catalog,hub.plan)}>{planSummary(hub.catalog,hub.plan)}</small>
+            <h3>{shownPlan?.name}{hub.plan.enabled ? '' : '（暂停）'}</h3>
+            <small>
+              {adjust ? '临时试调 · ' : rescreen ? '重新筛选预览 · ' : historical && count ? '当日名单 · ' : ''}
+              {shownPlan && (shownPlan.scope.kind === 'fixed' ? '固定名单' : scopeName(shownPlan.scope,hub.catalog.groups))}
+              {view !== 2 && count && <>
+                {' '}{count.subjects} 只
+                {count.evaluated < count.subjects && <> · 可评估 {count.evaluated} 只
+                  <button className="ih-gap-link" onClick={() => chooseSlice('unknown')}>缺口 {count.subjects - count.evaluated} 只</button>
+                </>}
+              </>}
+            </small>
           </div>
           <OriginLink hub={hub}/>
-          <BoardSettings hub={hub} key={'settings:'+key}/>
-          {board&&date&&view!==2&&!adjust&&props.active&&<BoardHistory key={'history:'+key} hub={hub} board={board}/>}
-          {view!==2 && !hub.route.evaluationId && !hub.route.version?
-            <Tune key={[key,hub.date,hub.plan.ruleId,hub.plan.ruleVersion,props.active].join('.')} hub={hub}
-              window={{ slice, chartDays: options.chartDays }}
-              onTrial={(params,board)=>setTrial(params?{key,date:hub.date,version:hub.plan.version,params,
-                slice,chartDays:options.chartDays,refresh:hub.refresh,board}:undefined)}/>:
-            board?.meta?.plan && ruleFor(hub.catalog,board.meta.plan) &&
-              <Parameters rule={ruleFor(hub.catalog,board.meta.plan)} params={board.meta.plan.params}/>}
+          <div className="ih-actions">
+            {view!==2 && !pinned && !adjust && board?.changes && date===hub.date &&
+              <BoardChanges key={board.meta?.evaluationId} hub={hub} changes={board.changes}/>}
+            {historical && !pinned && <button disabled={loading || busy || date!==hub.date}
+              aria-description="用当前条件查看这一天的名单，不改动原结果"
+              onClick={() => {
+                update({filters:clearFilters})
+                hub.replace({section:'board',planId:key,version:hub.plan.version,slice:'matched',tab:'rescreen'})
+              }}>
+              <HubIcon name="filter"/>按当前条件重新筛选
+            </button>}
+            {view!==2 && !pinned && !historical &&
+              <Tune key={[key,hub.date,hub.plan.ruleId,hub.plan.ruleVersion,props.active].join('.')} hub={hub}
+                window={{ slice, chartDays: options.chartDays }}
+                onTrial={(params,board)=>setTrial(params?{key,date:hub.date,version:hub.plan.version,params,
+                  slice,chartDays:options.chartDays,refresh:hub.refresh,board}:undefined)}/>}
+            <BoardSettings hub={hub} key={'settings:'+key}/>
+          </div>
         </div>
-        {(hub.route.evaluationId||hub.route.version)&&<div className="ih-head ih-origin">
-          <small>正在查看{hub.route.evaluationId?'原发布':'指定版本回算'} · 方案 v{board?.meta?.version??'…'}</small>
-          <button onClick={()=>hub.replace({section:'board',planId:key})}>查看当前结果<HubIcon name="next" size={14}/></button>
+        {pinned&&<div className="ih-head ih-origin">
+          <small>{rescreen ? '仅预览，不改变当日名单' :
+            '正在查看'+(hub.route.evaluationId?'原发布':'指定版本回算')+' · 方案 v'+(board?.meta?.version??'…')}</small>
+          <button onClick={()=>hub.replace({section:'board',planId:key})}>{rescreen ? '返回当日名单' : '查看当前结果'}<HubIcon name="next" size={14}/></button>
         </div>}
       </div>}
       {!!choices.tabs.length && <div className="db-tabs" data-count={choices.tabs.length} style={{'--db-count': choices.tabs.length} as React.CSSProperties}>
@@ -519,7 +547,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             data-active={inMore} value={inMore ? key : ''}
             aria-description={inMore ? boardName : '更多榜单'}
             onChange={e=>{ setLoading(true); setKey(e.target.value) }}>
-            <option value="" disabled>更多榜单（{choices.more.length}）</option>
+            <option value="" disabled hidden>更多榜单（{choices.more.length}）</option>
             {choices.more.map(id=><option key={id} value={id}>
               {customs?.[id] ? customs[id]!.name + (customs[id]!.enabled ? '' : '（停用）') + ' · v'+customs[id]!.version : rules[id]}
             </option>)}
@@ -559,7 +587,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             <HubIcon name="filter" size={15}/><span>筛选</span>
           </button>
           {filtersOpen && (
-            <ToolbarPopup label="看板筛选" onClose={() => setFiltersOpen(false)}>
+            <ToolbarPopup label="看板筛选" sideMenuWidth={184} onClose={() => setFiltersOpen(false)}>
               <div className="db-sort-heading">
                 <strong>筛选</strong>
                 <button type="button" disabled={!filtered} onClick={() => filter(clearFilters)}>清除筛选</button>
@@ -614,15 +642,15 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             </ToolbarPopup>
           )}
         </div>
-        {!compactSearch && search}
         {view !== 2 && <BoardSort key={key} model={model} sort={sort} asc={asc} onChange={update} />}
         <div className="db-actions">
-          <button type="button" className="db-evaluate" aria-label={evaluateLabel}
+          {!compactSearch && search}
+          {!historical && !pinned && <button type="button" className="db-evaluate" aria-label={evaluateLabel}
             aria-description={evaluateLabel + ' · ' + boardName + (date ? ' · ' + date : '')}
             disabled={!date || busy || props.busy || loading || !!adjust || !!hub?.route.evaluationId || !!hub?.route.version || (hub && !hub.plan.enabled)} onClick={() => void evaluate()}>
             <DetailIcon name="update" />
             {!props.narrow && <span>{evaluateLabel}</span>}
-          </button>
+          </button>}
         </div>
       </div>
       {error && (
@@ -638,14 +666,14 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           </button>
         </p>
       )}
-      {pending&&pending.ruleKey===key&&pending.targetDate===date&&<div className="ih ih-summary" role="alertdialog" aria-label="核对正式评估">
+      {!historical&&!pinned&&pending&&pending.ruleKey===key&&pending.targetDate===date&&<div className="ih ih-summary" role="alertdialog" aria-label="核对正式评估">
         <b>{boardName} · {date} · 完整范围 {pending.subjects} 只</b>
         <p>符合 {pending.matched} · 信号 {pending.changed} · 未知 {pending.unknown}。按当日方案发布，可能发起或推进跟踪。相同依据复用原发布，临时筛选不参与。</p>
         <div className="ih-actions"><button onClick={()=>setPending(undefined)} disabled={busy}>取消</button>
           <button className="ih-primary" disabled={busy} onClick={()=>void evaluate(true)}>确认正式评估</button>
         </div>
       </div>}
-      {board?.job.state !== 'idle' && board && (
+      {!hub && board?.job.state !== 'idle' && board && (
         <small>
           补算 {board.job.done}/{board.job.total} ·{' '}
           {board.job.error ?? (board.job.state === 'paused' ? '暂停' : board.job.state === 'waiting' ? '等待自动评估或扩大补算范围' : '处理中')}
@@ -656,7 +684,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           <span>
             最新行情的交易日历已覆盖 {calendar.covered} 日，最低需 {calendar.minimum} 日。
             {calendar.covered >= calendar.minimum && '已达最低要求，额外前史用于确认原前高。'}
-            {board?.job.state === 'paused' ? '补算已暂停，请在发布历史与回算中继续。'
+            {board?.job.state === 'paused' ? '补算已暂停，可在工坊的方案详情中继续。'
               : calendar.error ? `${calendar.month} 补齐失败，稍后自动重试。`
               : `正在补齐 ${calendar.month}，目标 ${calendar.target} 日。`}
           </span>
@@ -690,9 +718,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             <div className="db-summary">
               <span>
                 {!hub && custom && board.custom && board.custom.name + ' · '}
-                {adjust ? '临时试调 · 基于方案' : board.meta ? (origins[board.meta.source] ?? '原发布') : '未发布'}{' '}
-                {board.meta && 'v' + board.meta.version}
-                {count && ` · 可评估 ${count.evaluated}/${count.subjects} · 显示 ${rows.length} 只`}
+                {!hub && <>{board.meta ? (origins[board.meta.source] ?? '原发布') + ' v' + board.meta.version : '未发布'}
+                  {count && ` · 可评估 ${count.evaluated}/${count.subjects} · `}</>}
+                {count && `显示 ${rows.length} 只`}
                 {count && ' · 按' + sortMetric.label + order}
               </span>
               {filtered&&<button className="db-reset" onClick={()=>filter(clearFilters)}>清除筛选</button>}

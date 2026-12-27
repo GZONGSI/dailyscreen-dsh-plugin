@@ -120,6 +120,13 @@ interface Count {
   evaluated: number
 }
 export interface Board {
+  changes?: {
+    previousAt: string
+    currentAt: string
+    added: string[]
+    removed: string[]
+    names: Record<string, string>
+  } | null
   cursor?: string
   funnel?:{id:string;name:string;near:number;passed:number;remaining:number}[]
   public?:{id:string;name:string;kind:string;count:number}[]

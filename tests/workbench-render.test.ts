@@ -49,7 +49,9 @@ interface BuiltModule {
   GroupStarSection: (props: Record<string, unknown>) => unknown
   GroupPickerDialog: (props: Record<string, unknown>) => unknown
   Tune: (props: Record<string, unknown>) => unknown
+  BoardChanges: (props: Record<string, unknown>) => unknown
   DailyBoards: (props: Record<string, unknown>) => unknown
+  SlicePicker: (props: Record<string, unknown>) => unknown
   Chart: (props: Record<string, unknown>) => unknown
   plot: typeof import('../src/client/hub-trend.tsx').plot
   Sparkline: (props: Record<string, unknown>) => unknown
@@ -266,6 +268,7 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
     readFileSync(path.join(repoRoot, 'src/client/hub-tracking.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/pagination.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/plugin-settings.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/select.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/tooltips.css'), 'utf8')].join('\n')
   const style = { textContent: '.ds-candidate-toolbar { display: block }' }
   const head = [style]
@@ -503,6 +506,36 @@ function withNavigation(workspace: BuiltModule['MonitoringWorkspace']) {
 const monitorProps = { surface: 'main', onSettings() {} }
 const boardProps = { ...monitorProps, options: monitorDefaults }
 
+test('更多名单只列额外名单，窄屏保留信号和符合入口，提示文字不占菜单项', async () => {
+  const { SlicePicker } = await buildWorkbenchModule(reactStub, [
+    "export { SlicePicker } from './src/client/board-tools.tsx'",
+  ])
+  const plan = { id: 'demo' }
+  const board = {
+    meta: { plan },
+    counts: { demo: { changed: 0, matched: 8, subjects: 267, evaluated: 260 } },
+    funnel: [{ id: 'shrink', name: '缩量', near: 12 }],
+    public: [{ id: 'waiting', name: '等待缩量', count: 9 }],
+  }
+  const extra = ['near:shrink', 'public:waiting', 'unknown', 'scope']
+  const render = (wide: boolean, slice: string) => {
+    const nodes = collectElements(SlicePicker({ hub: { plan }, board, wide, slice, choose() {} }))
+    const select = nodes.find(n => n.type === 'select')!
+    const options = nodes.filter(n => n.type === 'option' && !n.props?.hidden)
+    assert.ok(options.every(n => !n.props?.disabled))
+    assert.deepEqual(options.map(n => n.props?.value), wide ? extra : ['matched', 'changed', ...extra])
+    assert.equal(nodes.filter(n => n.type === 'button').length, wide ? 2 : 0)
+    return select
+  }
+  for (const slice of ['changed', 'matched']) {
+    const picker = render(true, slice)
+    assert.equal(picker.props?.value, '')
+    assert.ok(collectElements(picker).some(n => n.props?.hidden && elementText(n) === '更多名单'))
+    assert.equal(render(false, slice).props?.value, slice)
+  }
+  assert.equal(render(true, 'near:shrink').props?.value, 'near:shrink')
+})
+
 test('方案看板和方案表现的方案名只作标题，保留暂停状态、方案摘要和快捷切换', async () => {
   const hooks = createHookRuntime()
   hooks.react.useReducer = () => [0, () => undefined]
@@ -521,7 +554,8 @@ test('方案看板和方案表现的方案名只作标题，保留暂停状态�
     const nodes = render(view)
     const title = nodes.find(n => n.props?.className === 'ih-board-title')
     assert.equal(elementText(collectElements(title).find(n => n.type === 'h3')), '量价异动（暂停）')
-    assert.match(elementText(title), /方案 v3/)
+    assert.match(elementText(title), /有效候选与观察组/)
+    assert.doesNotMatch(elementText(title), /方案 v3|发布历史与回算/)
     assert.ok(!collectElements(title).some(n => n.type === 'select'))
     const tabs = collectElements(nodes.find(n => n.props?.className === 'db-tabs')).filter(n => n.type === 'button')
     assert.equal(tabs.filter(n => n.props?.['aria-pressed']).length, 1)
@@ -627,7 +661,8 @@ test('评估入口区分首次与零命中重评，窄栏操作保留图标和�
       await new Promise(resolve => setImmediate(resolve))
       for (const narrow of [false, true]) {
         const actions = draw(narrow).find(n => n.props?.className === 'db-actions')!
-        const button = actions.children.at(-1) as ElementLike
+        const [search, button] = actions.children as [ElementLike, ElementLike]
+        assert.equal(search.props?.['aria-label'], '名称或代码')
         assert.equal(button.props?.['aria-label'], label)
         assert.equal(button.props?.['aria-description'], label + ' · 量价异动 · ' + date)
         assert.equal(elementText(button), narrow ? '' : label)
@@ -639,6 +674,7 @@ test('评估入口区分首次与零命中重评，窄栏操作保留图标和�
 
 test('榜单布局不注册数字快捷键，不足 760px 时退回行情表，拉宽只恢复未被改选的分栏', async () => {
   const hooks = createHookRuntime()
+  hooks.react.useLayoutEffect = hooks.react.useEffect
   hooks.react.useReducer = () => [0, () => undefined]
   const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
     "export { DailyBoards } from './src/client/daily-boards.tsx'",
@@ -668,12 +704,12 @@ test('榜单布局不注册数字快捷键，不足 760px 时退回行情表，�
   try {
     const render = () => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, view: 1, onCalendar() {} }, { runEffects: false }))
     const root = render().find(n => n.props?.className === 'db-root')!.props!.ref as { current: unknown }
-    root.current = { getClientRects: () => [{}], contains: () => true, querySelector: () => null }
+    root.current = { clientWidth: 760, getClientRects: () => [{}], contains: () => true, querySelector: () => null }
     hooks.runEffects()
     await new Promise(resolve => setImmediate(resolve))
     const button = (label: string) => render().find(n => n.props?.['aria-label'] === label)!.props!
     const split = () => button('左右分栏')
-    resize!(760)
+    assert.equal(split().disabled, false, '首次测量不等待 ResizeObserver 回调')
     for (const label of ['行情表', '走势墙', '左右分栏']) {
       assert.equal(button(label)['aria-description'], label)
       assert.equal(button(label).title, undefined, '避免同时弹出桌面端原生提示')
@@ -852,6 +888,31 @@ test('三榜按判定日筛选，归类和观察组互斥时以最后选择为�
   } finally { stub.restore(); restore() }
 })
 
+test('名单总数不变时仍列出新增与移出，点击移出股票可查看详情', async () => {
+  const hooks = createHookRuntime(true)
+  const { BoardChanges } = await buildWorkbenchModule(hooks.react, [
+    "export { BoardChanges } from './src/client/board-tools.tsx'",
+  ])
+  let selected = ''
+  const hub = { date: '2026-12-23', openStock: (id: string) => { selected = id } }
+  const changes = {
+    previousAt: '2026-12-23 15:10', currentAt: '2026-12-23 15:15',
+    added: ['000001.SZ'], removed: ['600519.SH'],
+    names: { '000001.SZ': '平安银行', '600519.SH': '贵州茅台' },
+  }
+  const render = () => collectElements(hooks.render(BoardChanges, { hub, changes }))
+  const click = (text: string) => {
+    const button = render().find(n => n.type === 'button' && elementText(n).includes(text))!
+    ;(button.props!.onClick as () => void)()
+  }
+  click('名单变化')
+  const text = elementText(render()[0])
+  assert.match(text, /新增 1 只.*平安银行.*移出 1 只.*贵州茅台/)
+  click('贵州茅台')
+  assert.equal(selected, '600519.SH')
+  assert.equal(render().find(n => n.type === 'button')?.props?.['aria-expanded'], false)
+})
+
 test('试调期间其它入口发布新版本，保留编辑值、更新未编辑值并撤销确认', async () => {
   const hooks = createHookRuntime(true)
   const { Tune } = await buildWorkbenchModule(hooks.react, [
@@ -869,7 +930,7 @@ test('试调期间其它入口发布新版本，保留编辑值、更新未编�
       ;(button(name)!.props!.onClick as () => void)()
       await new Promise(resolve=>setImmediate(resolve))
     }
-    await click('试调参数')
+    await click('条件与试调')
     const fields=()=>render().find(n=>n.props?.openOnly)!.props!
     ;(fields().change as (v:unknown)=>void)({...plan.params,residualPct:1.5})
     await click('试算变化')

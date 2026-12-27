@@ -217,7 +217,9 @@ export function UpgradePanel({ hub, entry, versions }: { hub: Hub; entry: RuleIn
                       value={bindings[p.id]?.[b.path] ?? ''}
                       onChange={(e) => bind(p.id, b.path, e.target.value)}
                     >
-                      <option value="">请选择改绑项</option>
+                      <option value="" hidden={!bindings[p.id]?.[b.path]}>
+                        {bindings[p.id]?.[b.path] ? '取消选择' : '请选择改绑项'}
+                      </option>
                       {Object.entries(b.choices).map(([k, label]) => (
                         <option key={k} value={k}>
                           {label}

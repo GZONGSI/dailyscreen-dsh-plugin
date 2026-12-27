@@ -305,6 +305,13 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     }
     const applied = await pickMonitoringDates(evaluate, '2026-12-22', undefined, surface)
     assert(applied?.[0] === '2026-12-22', label + ' · ' + surface + ' · 选取前一交易日')
+    await click('按当前条件重新筛选')
+    await check(
+      `return text.includes('仅预览，不改变当日名单') && !find('.db-evaluate') &&
+        !find('.db-root[aria-busy=true]') && !buttons.some(b=>b.innerText.includes('发起跟踪'))`,
+      '历史日期只读重筛，不发布或发起跟踪',
+    )
+    await click('返回当日名单')
     await check(
       `const next=buttons.find(el=>el.closest('.db-near')&&el.textContent.trim()==='仅差缩量 12')
       if(!next)return false;next.click();return true`,
@@ -375,7 +382,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         '侧栏三级选中色不同，方案只显示名称，提示不含信号或符合计数',
       )
     }
-    await click('试调参数')
+    await click('条件与试调')
     await fill('[aria-label="缩量上限"]', '0.8')
     await click('试算变化')
     await has('符合 11', '试算符合数从 8 到 11')
@@ -406,14 +413,18 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('新增 3')
     await click('恢复原值')
     await check(
-      'return text.includes("0.7倍")&&[...page.querySelectorAll("option")].some(el=>el.textContent.includes("全部符合 · 8"))',
+      'return !find(".ih-tune-form") && (find(".db-common")?.innerText.includes("8") || [...page.querySelectorAll("option")].some(el=>el.textContent.includes("全部符合 · 8")))',
       '恢复原值和 8 只原名单',
     )
-    await click('发布历史与回算')
+    await click('更多操作')
+    await click('在工坊管理方案')
+    await click('发布记录与补算')
     await has('查看首次发布')
-    await click('回算 v1')
+    await click('只读回算')
     await has('正在查看指定版本回算 · 方案 v1')
-    await click('发布历史与回算')
+    await click('更多操作')
+    await click('在工坊管理方案')
+    await click('发布记录与补算')
     await click('查看首次发布')
     await has('正在查看原发布 · 方案 v1')
     await click('查看当前结果')
@@ -513,6 +524,14 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
   }
   await click('策略工坊')
   await click('研究方案库')
+  if (process.env.DAILYSCREEN_REPLAY_HUB === '1') {
+    await check(
+      `const list = [...page.querySelectorAll('.ih-library-links button')].find(b=>b.textContent.trim()==='查看全部方案')
+       if (!list?.offsetWidth || !text.includes('方案详情 · 只读')) return false
+       list.click(); return true`,
+      '工坊恢复上次查阅发布记录的方案，从详情返回全部方案',
+    )
+  }
   await has('新建研究方案')
   await capture('研究方案库-' + surface)
   const follow = (selector, title) => check(

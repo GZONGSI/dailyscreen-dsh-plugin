@@ -2,6 +2,7 @@ import { InvestmentEffect } from './investment-effect.tsx'
 import { importWindow } from './daily-model.ts'
 import { typography } from './theme.ts'
 import paginationCss from './pagination.css'
+import selectCss from './select.css'
 import { useListPage } from './pagination.tsx'
 import * as React from 'react'
 import { useTooltips } from './tooltips.ts'
@@ -205,7 +206,7 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
   const mode = state ? labels[state.mode] : '核对模式'
   const status = pending ? '待确认' : active ? plan?.done + '/' + plan?.total : mode
   return <>
-    <style>{paletteCss + businessCss + paginationCss + tooltipsCss}</style>
+    <style>{paletteCss + businessCss + paginationCss + selectCss + tooltipsCss}</style>
     <button ref={trigger} type="button" style={typography} className="ds-mode-trigger" aria-label="DailyScreen 研究范围"
       aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId}
       aria-description={'DailyScreen · ' + mode + (active ? ' · ' + status : '')}

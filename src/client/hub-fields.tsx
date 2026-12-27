@@ -19,6 +19,7 @@ export function ScopeFields({
   change: (next: Scope) => void
 }) {
   const [ids, setIds] = React.useState(() => scope.securityIds?.join(' ') ?? '')
+  const groups = Object.entries(catalog.groups)
   return (
     <div className="ih-fields">
       <label>
@@ -32,7 +33,7 @@ export function ScopeFields({
               kind === 'pool'
                 ? { kind }
                 : kind === 'group'
-                  ? { kind, groupId: Object.keys(catalog.groups)[0] }
+                  ? { kind, groupId: groups[0]?.[0] }
                   : kind === 'state'
                     ? { kind, state: 'observed' }
                     : {
@@ -67,11 +68,11 @@ export function ScopeFields({
       {scope.kind === 'group' && (
         <label>
           观察组
-          <select value={scope.groupId ?? ''} onChange={(e) => change({ ...scope, groupId: e.target.value })}>
-            <option disabled value="">
-              请选择观察组
+          <select disabled={!groups.length} value={scope.groupId ?? ''} onChange={(e) => change({ ...scope, groupId: e.target.value })}>
+            <option disabled value="" hidden>
+              {groups.length ? '请选择观察组' : '暂无观察组'}
             </option>
-            {Object.entries(catalog.groups).map(([id, name]) => (
+            {groups.map(([id, name]) => (
               <option key={id} value={id}>
                 {name}
               </option>

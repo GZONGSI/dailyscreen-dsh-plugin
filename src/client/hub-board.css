@@ -1,14 +1,24 @@
 /* 方案看板的入口、结果范围和选择操作在同一视野内。 */
 .dailyscreen-workbench .ds-monitor-page {
+  & .ih-plan-history {
+    display: grid;
+    gap: 12px;
+    border-top: var(--ih-line);
+    padding-top: 12px;
+    & > button { justify-self: start; }
+    & .ih-head small { display: block; }
+  }
   & .ih-shell:not([data-mode='drawer']) .db-tabs {
     display: none;
   }
-  & :is(.ih-objects, .db-tabs) button.ih-plan-choice {
+  & .db-tabs button.ih-plan-choice {
     display: flex;
+    flex-direction: column;
+    justify-content: center;
     align-items: center;
     gap: 4px;
     min-height: 36px;
-    padding: 4px 8px;
+    padding: 8px 4px;
     border: 0;
     border-radius: 8px;
     box-shadow: inset 0 0 0 1px var(--ds-border);
@@ -18,7 +28,7 @@
     line-height: 1.4;
     & .ih-plan-name {
       display: flex;
-      gap: 8px;
+      gap: 4px;
       align-items: center;
       min-width: 0;
       max-width: 100%;
@@ -43,12 +53,6 @@
       &:hover { background: var(--ds-gold-bg); }
     }
     &:focus-visible { outline: 2px solid var(--ds-blue); outline-offset: -2px; }
-  }
-  & .db-tabs button.ih-plan-choice {
-    flex-direction: column;
-    justify-content: center;
-    padding: 8px 4px;
-    & .ih-plan-name { gap: 4px; }
     & .db-counts { justify-content: center; }
   }
   & .db-root[data-hub='true'] {
@@ -80,20 +84,30 @@
       font-size: var(--ds-size-secondary);
       margin: 0;
     }
-    & .ih-board-title > .ih-readings {
-      flex-basis: 100%;
-      gap: 4px 16px;
-      padding-block: 2px;
+    & .ih-board-title > .ih-actions {
+      margin-left: auto;
+      gap: 8px;
     }
-    & .ih-board-title > .ih-readings b {
-      margin-left: 1px;
+    & .ih-board-title .ih-gap-link {
+      border: none;
+      background: transparent;
+      color: var(--ds-star);
+      min-height: 22px;
+      padding: 0 4px;
+      font-size: inherit;
     }
-    & .ih-board-title .ih-tune {
-      order: 0;
+    & .ih-tune {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
     }
     & .ih-tune-form {
-      flex-basis: 100%;
-      border: 1px solid color-mix(in srgb, var(--ds-accent) 20%, transparent);
+      display: grid;
+      gap: 12px;
+      min-width: 0;
+    }
+    & .ih-tune-form fieldset {
+      min-width: 0;
     }
     & .ih-tune-form .ih-head {
       margin: 0;
@@ -143,8 +157,8 @@
       padding: 16px;
       gap: 12px;
     }
-    & .ih-history .ds-toolbar-popup:popover-open {
-      width: 490px;
+    & .ih-tune .ds-toolbar-popup:popover-open {
+      width: 540px;
     }
     & .ih-board-settings .ds-toolbar-popup:popover-open {
       width: 345px;
@@ -152,18 +166,18 @@
     & :is(.ih-board-head, .ih-slices) .ds-toolbar-popup .ih-head {
       margin: 0;
     }
-    & .ih-history-list {
+    & .ih-members {
       display: grid;
-      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr));
+      gap: 4px;
+      margin-top: 8px;
     }
-    & .ih-history-list .ih-head > span {
-      flex: 1 1 240px;
-      font-size: var(--ds-size-secondary);
+    & .ih-members button {
+      justify-content: space-between;
+      background: var(--ds-hover);
     }
-    & .ih-history-list .ih-head + .ih-head,
-    & .ih-history-list h3 {
-      border-top: var(--ih-divider);
-      padding-top: 12px;
+    & .ih-members button:hover {
+      background: var(--ds-selected);
     }
     & .db-tabs {
       margin-bottom: 8px;
@@ -181,6 +195,7 @@
     & .db-bar .db-slices {
       width: clamp(124px, 15cqi, 168px);
       flex-shrink: 0;
+      white-space: nowrap;
       text-overflow: ellipsis;
       font-weight: 600;
       color: var(--ds-accent);
@@ -195,14 +210,9 @@
       background: var(--ds-gold-bg);
       border-color: var(--ds-gold);
     }
-    & .db-bar .db-slices option {
-      background: var(--ds-surface);
-      color: var(--ds-ink);
-    }
-    & .db-bar .db-slices:has(option:disabled:checked) {
+    & .db-bar .db-slices:has(option[hidden]:checked) {
       font-weight: 400;
       color: var(--ds-ink);
-      width: 92px;
     }
     & .db-common button {
       font-weight: 500;
@@ -410,15 +420,12 @@
 }
 @container daily (max-width: 800px) {
   .dailyscreen-workbench .ds-monitor-page .db-root[data-hub='true'] {
+    & .db-bar .db-slices { padding-inline: 4px; }
     & .db-counts > span + span {
       display: none;
     }
     & .ih-funnel > button span {
       display: none;
-    }
-    & .ih-board-title .ih-readings {
-      gap: 4px 12px;
-      font-size: var(--ds-size-caption);
     }
     & .ih-board-title > div:first-child > h3 {
       font-size: var(--ds-size-section);
@@ -434,23 +441,7 @@
       gap: 4px;
     }
     & .ih-board-title > div:first-child {
-      flex: 1 1 110px;
-    }
-    & .ih-board-title > div:first-child > small {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      width: 100%;
-    }
-    & :is(.ih-history, .ih-board-settings) > button span {
-      display: none;
-    }
-    & .ih-board-title .ih-readings {
-      width: 100%;
-      flex-wrap: wrap;
-      gap: 2px 8px;
-      line-height: 1.45;
-      padding-block: 2px 4px;
+      flex-basis: 180px;
     }
     & .ih-board-head {
       margin-bottom: 4px;
@@ -461,7 +452,6 @@
     }
     & .db-bar .db-slices {
       font-size: var(--ds-size-caption);
-      padding: 4px;
     }
     & :is(.ih-slices, .db-summary) {
       padding: 4px 8px;
@@ -505,11 +495,11 @@
       width: 116px;
       font-size: var(--ds-size-caption);
     }
-    & :is(.ih-history, .ih-board-settings) > button {
+    & .ih-board-settings > button {
       padding: 4px;
     }
     & .ih-board-title > div:first-child {
-      flex: 1 1 91px;
+      flex: 1 1 100%;
     }
   }
 }

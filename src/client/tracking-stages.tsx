@@ -35,13 +35,14 @@ export function RulePick({
     <label>
       判断方法
       <select
+        disabled={!inherit && !catalog.rules.length}
         value={value ? catalog.rules.indexOf(value) : -1}
         onChange={(e) => (+e.target.value === -1 ? inherit?.() : change(catalog.rules[+e.target.value]!))}
       >
         {inherit && <option value="-1">沿用发起规则和参数</option>}
         {!value && !inherit && (
-          <option value="-1" disabled>
-            请选择规则
+          <option value="-1" disabled hidden>
+            {catalog.rules.length ? '请选择规则' : '暂无规则'}
           </option>
         )}
         {catalog.rules.map((r, i) => (

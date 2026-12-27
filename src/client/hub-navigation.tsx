@@ -21,7 +21,7 @@ type Props = {
 
 const branches: Section[] = ['board', 'performance']
 
-// 侧栏只列方案，窄屏快捷栏在同一按钮内补充统计。
+// 侧栏沿用树形文字目录，窄屏快捷栏补充规则图标和统计。
 export function planButton({ plan, selected, onSelect, counts, hint }: {
   plan: Pick<Plan, 'id' | 'ruleId' | 'name' | 'enabled'>
   selected: boolean
@@ -39,17 +39,19 @@ export function planButton({ plan, selected, onSelect, counts, hint }: {
     <button
       type="button"
       key={id}
-      className={counts ? 'ih-plan-choice' : 'ih-plan-choice ih-object'}
+      className={counts ? 'ih-plan-choice' : 'ih-object'}
       aria-pressed={selected}
       aria-label={counts ? undefined : label}
       aria-description={hint ?? label}
       onClick={() => { if (!selected) onSelect() }}
     >
-      <span className="ih-plan-name">
-        <HubIcon name={icon} />
-        <strong>{name}</strong>
-        {!enabled && <span className="ds-monitor-sr-only">（暂停）</span>}
-      </span>
+      {counts ? (
+        <span className="ih-plan-name">
+          <HubIcon name={icon} />
+          <strong>{name}</strong>
+        </span>
+      ) : <strong>{name}</strong>}
+      {!enabled && <span className="ds-monitor-sr-only">（暂停）</span>}
       {counts}
     </button>
   )

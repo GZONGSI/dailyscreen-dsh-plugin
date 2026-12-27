@@ -103,10 +103,12 @@
     padding-bottom: 8px;
     border-bottom: var(--line);
   }
-  & .db-filter {
+  & .db-actions {
     margin-left: auto;
+    min-width: 0;
   }
   & .db-filter .ds-sort-options:popover-open {
+    anchor-name: --ds-board-filters;
     grid-template-columns: minmax(0, 1fr);
     padding: 8px;
     gap: 8px;
@@ -125,53 +127,22 @@
     color: var(--ds-ink);
   }
   & .db-filter select {
-    appearance: none;
-    padding: 4px 24px 4px 12px;
     border-radius: 12px;
-    text-overflow: ellipsis;
-    background: var(--ds-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%23787e85' fill='none' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 8px center;
+    padding-inline: 12px 8px;
   }
-  & .db-filter select:hover {
-    background-color: var(--ds-hover);
+  /* 菜单以整个筛选面板为锚点，空间不足时也不会压在其他筛选项上。 */
+  & .db-filter select::picker(select) {
+    position-anchor: --ds-board-filters;
+    position-area: right span-bottom;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline, bottom, top;
+    align-self: start;
+    max-block-size: min(320px, 48dvh, calc(100% - 16px));
+    min-inline-size: var(--ds-side-menu-width);
+    max-inline-size: var(--ds-side-menu-width);
+    margin: 8px;
   }
-  @supports (appearance: base-select) and selector(::picker(select)) {
-    & .db-filter select,
-    & .db-filter select::picker(select) {
-      appearance: base-select;
-    }
-    & .db-filter select::picker-icon {
-      display: none;
-    }
-    & .db-filter select::picker(select) {
-      margin-block: 4px;
-      min-width: max(144px, anchor-size(width));
-      max-width: calc(100vw - 16px);
-      max-height: min(320px, 48dvh);
-      padding: 4px;
-      border: var(--line);
-      border-radius: 12px;
-      background: var(--ds-surface);
-      color: var(--ds-ink);
-      box-shadow: var(--ds-floating);
-      font: inherit;
-    }
-    & .db-filter option {
-      padding: 4px 12px;
-      min-height: 32px;
-      border-radius: 8px;
-      cursor: pointer;
-      overflow-wrap: anywhere;
-    }
-    & .db-filter option:checked {
-      color: var(--ds-accent);
-      background: var(--ds-selected);
-    }
-    & .db-filter option:is(:hover, :focus-visible) {
-      background: var(--ds-hover);
-    }
-  }
-  & .db-bar > input[type='search'] {
-    flex: 0 1 160px;
+  & .db-actions input[type='search'] {
+    width: 160px;
     min-width: 88px;
   }
   & .db-tools button {
@@ -209,6 +180,7 @@
     gap: 4px;
   }
   & .db-actions > .db-evaluate {
+    flex: none;
     color: var(--ds-on-accent);
     border-color: var(--ds-accent);
     background: var(--ds-primary);
@@ -266,6 +238,7 @@
     color: var(--ds-accent);
     font-weight: 600;
   }
+  & .db-common,
   & .db-layout {
     flex: none;
   }
@@ -810,7 +783,7 @@
     & .db-tools button {
       padding: 4px;
     }
-    & .db-bar > input[type='search'] {
+    & .db-actions input[type='search'] {
       padding-inline: 4px;
     }
   }

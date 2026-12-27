@@ -363,6 +363,10 @@ class HubReplay(unittest.TestCase):
         self.assertEqual(diff["diff"]["removed"], [])
         saved = self.write("savePlan", plan=changed, snapshot=diff["snapshot"], targetDate=self.day(23))
         self.assertEqual(saved["plan"]["version"], 2)
+        changes = board(slice="changed", paged=True)["changes"]
+        self.assertCountEqual(changes["added"], diff["diff"]["added"])
+        self.assertEqual(changes["removed"], [])
+        self.assertTrue(all(changes["names"][sid] for sid in changes["added"]))
         actual = board()
         self.assertEqual(len(actual["items"]), 11)
         self.assertEqual(actual["meta"]["version"], 2)

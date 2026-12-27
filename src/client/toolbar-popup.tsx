@@ -6,6 +6,7 @@ export function ToolbarPopup(props: {
   onClose: () => void
   children: React.ReactNode
   calendar?: boolean
+  sideMenuWidth?: number
 }): React.ReactElement {
   const panel = React.useRef<HTMLDivElement>(null)
   const close = React.useRef(props.onClose)
@@ -17,7 +18,12 @@ export function ToolbarPopup(props: {
       const box = trigger.getBoundingClientRect()
       const bounds = trigger.closest('.dailyscreen-workbench')!.getBoundingClientRect()
       node.style.maxWidth = Math.min(bounds.width, window.innerWidth) - 16 + 'px'
-      const x = Math.max(8, bounds.left + 8, Math.min(box.left, Math.min(bounds.right, innerWidth) - node.offsetWidth - 8))
+      const start = Math.max(8, bounds.left + 8)
+      const end = Math.min(bounds.right, innerWidth) - node.offsetWidth - 8
+      // 并排放得下时给二级菜单和两侧各 8px 的间距留位，否则由浏览器换边。
+      const space = props.sideMenuWidth ? props.sideMenuWidth + 16 : 0
+      const right = end - space >= start ? end - space : end
+      const x = Math.max(start, Math.min(box.left, right))
       const below = box.bottom + 5
       const y = below + node.offsetHeight <= innerHeight - 8 ? below : Math.max(8, box.top - node.offsetHeight - 5)
       node.style.left = x + 'px'
@@ -41,8 +47,9 @@ export function ToolbarPopup(props: {
       if (node.matches(':popover-open')) node.hidePopover()
       if (document.activeElement === document.body || node.contains(document.activeElement)) trigger.focus({ preventScroll: true })
     }
-  }, [props.calendar])
+  }, [props.calendar, props.sideMenuWidth])
   return <div ref={panel} {...{ popover: 'auto' }} role="dialog" aria-label={props.label}
+    style={props.sideMenuWidth ? { '--ds-side-menu-width': props.sideMenuWidth + 'px' } as React.CSSProperties : undefined}
     className={props.calendar ? 'ds-toolbar-popup ds-candidate-popover' : 'ds-toolbar-popup ds-sort-options'}>
     {props.children}
   </div>

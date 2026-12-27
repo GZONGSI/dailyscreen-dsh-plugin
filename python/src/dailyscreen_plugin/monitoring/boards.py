@@ -236,6 +236,27 @@ def with_chart(item, rid, params, window, bars, basis):
     return row
 
 
+def membership_changes(conn, catalog, part):
+    """与同方案同交易日的前一份留存名单比较，不受当前分组、筛选或分页影响。"""
+    previous = conn.execute(
+        """SELECT old.evaluation_id, old.published_at, cur.published_at
+           FROM daily_evaluations cur JOIN daily_evaluations old
+           ON old.rule_key=cur.rule_key AND old.target_date=cur.target_date
+           WHERE cur.evaluation_id=? AND old.rowid<cur.rowid ORDER BY old.rowid DESC LIMIT 1""",
+        (part["evaluationId"],),
+    ).fetchone()
+    if not previous:
+        return None
+    before = {row[0] for row in conn.execute(
+        """SELECT security_id FROM daily_outcomes WHERE evaluation_id=?
+           AND json_extract(outcome,'$.matched')=1""", (previous[0],)
+    )}
+    after = {sid for sid, row in part["rows"].items() if row["matched"] is True}
+    return dict(previousAt=previous[1], currentAt=previous[2],
+                added=sorted(after - before), removed=sorted(before - after),
+                names=catalog.names_for(sorted(before ^ after)))
+
+
 def board(conn, core, key, days, frames, payload, *, inputs=None):
     counts = {}
     for rule, part in frames.items():
@@ -357,6 +378,8 @@ def read(core, operation, payload, *, trial=None):
             result = board(conn, core, key, days, frames, payload)
             if not payload.get("evaluationId"):
                 result["counts"].update(published_counts(conn, target, exclude=key))
+                if key in frames and "slice" in payload:
+                    result["changes"] = membership_changes(conn, core.catalog, frames[key])
         months = market.calendar_months(conn)
         dates = [
             d.isoformat()

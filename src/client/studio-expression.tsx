@@ -276,23 +276,25 @@ export function Expression({ expr, d, catalog, change, title = '运算' }: Edito
     if (op === 'value') return <BoundNumber d={d} title="取值" value={expr as Scalar} change={change} />
     if (op === 'text')
       return <input aria-label="分类文字" value={String(args[0])} onChange={(e) => part(0, e.target.value)} />
-    if (op === 'member')
+    if (op === 'member') {
+      const groups = Object.entries(catalog.groups)
       return (
-        <select aria-label="所属观察组" value={String(args[0])} onChange={(e) => part(0, e.target.value)}>
+        <select aria-label="所属观察组" disabled={!groups.length} value={String(args[0])} onChange={(e) => part(0, e.target.value)}>
           {!catalog.groups[String(args[0])] && (
-            <option value={String(args[0])}>{String(args[0]) || '请选择观察组'}</option>
+            <option value={String(args[0])} disabled hidden>{String(args[0]) || (groups.length ? '请选择观察组' : '暂无观察组')}</option>
           )}
-          {Object.entries(catalog.groups).map(([k, n]) => (
+          {groups.map(([k, n]) => (
             <option key={k} value={k}>
               {n}
             </option>
           ))}
         </select>
       )
+    }
     if (referenceKeys.includes(op))
       return (
-        <select aria-label="引用对象" value={String(args[0])} onChange={(e) => part(0, e.target.value)}>
-          {!refs.some((r) => r.id === args[0]) && <option value={String(args[0])}>请选择有效引用</option>}
+        <select aria-label="引用对象" disabled={!refs.length} value={String(args[0])} onChange={(e) => part(0, e.target.value)}>
+          {!refs.some((r) => r.id === args[0]) && <option value={String(args[0])} disabled hidden>{refs.length ? '请选择有效引用' : '暂无可用引用'}</option>}
           {refs.map((r) => (
             <option key={r.id} value={r.id}>
               {r.name}
@@ -306,10 +308,11 @@ export function Expression({ expr, d, catalog, change, title = '运算' }: Edito
         <>
           <select
             aria-label="指标及版本"
+            disabled={!metrics.length}
             value={metric ? metrics.indexOf(metric) : -1}
             onChange={(e) => change(metricRef(metrics[+e.target.value]!))}
           >
-            {!metric && <option value={-1}>请选择有效指标</option>}
+            {!metric && <option value={-1} disabled hidden>{metrics.length ? '请选择有效指标' : '暂无可用指标'}</option>}
             {metrics.map((m, i) => (
               <option value={i} key={i}>
                 {m.name} · v{m.version}

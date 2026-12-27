@@ -389,8 +389,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   function choose(value: Selection) {
     setDates((prev) => ({ ...prev, [daily ? 'daily' : page]: value }))
     // 区间选择可能同时进入方案表现，只重置留在原页面的单日定位。
-    if (route.evaluationId || section === 'today') {
-      setRoute((current) => current.section === section ? { ...current, evaluationId: undefined, page: 0 } : current)
+    if (route.evaluationId || (section === 'board' && route.version) || section === 'today') {
+      setRoute((current) => current.section === section ? {
+        ...current, evaluationId: undefined, page: 0,
+        ...(section === 'board' ? { version: undefined, slice: undefined, securityId: undefined } : {}),
+      } : current)
     }
     setPopup(null)
   }
@@ -420,7 +423,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
             chooseMode(value === 'week' || value === 'month' ? value : Number(value), anchor)
           }}
         >
-          <option value="" disabled>
+          <option value="" disabled hidden>
             快捷区间
           </option>
           <option value="week">所在周</option>
@@ -567,7 +570,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                     value={typeof mode === 'number' ? mode : ''}
                     onChange={(e) => chooseMode(Number(e.target.value))}
                   >
-                    <option value="" disabled>
+                    <option value="" disabled hidden>
                       快捷区间
                     </option>
                     {recentPeriods.map((n) => (

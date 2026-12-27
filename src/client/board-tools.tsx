@@ -2,8 +2,6 @@ import * as React from 'react'
 import { HubIcon } from './hub-icons.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import { PlanControls } from './hub-plans.tsx'
-import { dailyRules } from './api.ts'
-import { origins } from './daily-model.ts'
 import { formatTime } from './time.ts'
 import { HubReference } from './hub-reference.tsx'
 import { messageOf } from './error.ts'
@@ -23,44 +21,31 @@ import { normalized, type StudyRow, type Trial } from './studio-model.ts'
 import type { Stock, Board } from './daily-model.ts'
 import type { TrackSource } from './tracking-model.ts'
 
-type Publication = {
-  evaluationId: string
-  publishedAt: string
-  version: number
-  source: string
-  subjects: number
-  matched: number
-  changed: number
-}
-
-/** 一次发布绑定 evaluationId。回算只指定方案版本，不替换当时的发布。 */
 export function BoardSettings({ hub }: { hub: Hub }) {
   const [open, setOpen] = React.useState(false)
   return (
     <div className="ih-board-settings">
       <button
-        aria-label="方案详情"
-        aria-description="查看详情和运行设置"
+        aria-label="更多操作"
         aria-haspopup="dialog"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
       >
-        <HubIcon name="info" />
-        <span>方案详情</span>
+        <HubIcon name="more" />
       </button>
       {open && (
-        <ToolbarPopup label="方案详情" onClose={() => setOpen(false)}>
+        <ToolbarPopup label="更多操作" onClose={() => setOpen(false)}>
           <header className="ih-head">
             <h3>
               {hub.plan.name} · v{hub.plan.version}
             </h3>
-            <button aria-label="关闭方案详情" onClick={() => setOpen(false)}>
+            <button aria-label="关闭更多操作" onClick={() => setOpen(false)}>
               <HubIcon name="close" />
             </button>
           </header>
           <PlanControls plan={hub.plan} hub={hub} />
           <button onClick={() => hub.go({ section: 'plans', detail: hub.plan.id, planId: hub.plan.id })}>
-            在工坊查看
+            在工坊管理方案
             <HubIcon name="next" size={14} />
           </button>
         </ToolbarPopup>
@@ -69,103 +54,54 @@ export function BoardSettings({ hub }: { hub: Hub }) {
   )
 }
 
-export function BoardHistory({ hub, board }: { hub: Hub; board: Board }) {
-  const key = hub.plan.id
+export function BoardChanges({ hub, changes }: { hub: Hub; changes: NonNullable<Board['changes']> }) {
   const [open, setOpen] = React.useState(false)
-  const [error, setError] = React.useState('')
-  const [working, setWorking] = React.useState(false)
-  const [data, setData] = React.useState<{ records: Publication[]; versions: number[] }>()
-  const paused = board.job.state === 'paused'
-  React.useEffect(() => {
-    if (!open) return
-    let ignore = false
-    setError('')
-    setData(undefined)
-    Promise.all([
-      dailyRules<{ evaluations: Publication[] }>('results', {
-        ruleKey: key,
-        targetDate: hub.date,
-        history: true,
-        summary: true,
-      }),
-      dailyRules<{ history: { version: number }[] }>('parameters', { ruleKey: key }),
-    ])
-      .then(([actual, params]) => {
-        if (!ignore)
-          setData({ records: actual.evaluations, versions: params.history.map((h) => h.version).reverse() })
-      })
-      .catch((e) => {
-        if (!ignore) setError(messageOf(e))
-      })
-    return () => {
-      ignore = true
-    }
-  }, [open, key, hub.date, hub.refresh, board.meta?.evaluationId])
-  async function control() {
-    setWorking(true)
-    try {
-      await dailyRules('control', { ruleKey: key, action: paused || board.job.error ? 'resume' : 'pause' })
-      hub.reload()
-    } catch (e) {
-      setError(messageOf(e))
-    } finally {
-      setWorking(false)
-    }
-  }
-  function read(record: { evaluationId: string } | { version: number }) {
-    hub.replace({ section: 'board', planId: key, slice: 'matched', ...record })
-    setOpen(false)
-  }
+  const { added, removed, names, previousAt, currentAt } = changes
+  const time = (stamp: string) => formatTime(stamp).replace(hub.date + ' ', '')
   return (
-    <div className="ih-history">
-      <button
-        onClick={() => setOpen(!open)}
-        aria-label="发布历史与回算"
-        aria-description="发布历史与回算"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-      >
-        <HubIcon name="tracking" />
-        <span>发布历史与回算</span>
+    <div className="ih-changes">
+      <button aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <HubIcon name="review" />
+        名单变化
       </button>
       {open && (
-        <ToolbarPopup label="发布历史与回算" onClose={() => setOpen(false)}>
-          <section className="ih-history-list">
-            <div className="ih-head">
-              <b>
-                {hub.date} · {hub.plan.name} · 历史实际
-              </b>
-              <button disabled={working} onClick={() => void control()}>
-                {paused ? '继续补算' : board.job.error ? '重试补算' : '暂停补算'}
-              </button>
-            </div>
-            {error && <p role="alert">{error}</p>}
-            {!data && !error && <p role="status">正在读取发布记录…</p>}
-            {data?.records.map((p, i) => (
-              <div className="ih-head" key={p.evaluationId}>
-                <span>
-                  {formatTime(p.publishedAt)} · {origins[p.source] ?? '正式发布'} · v{p.version} · 范围{' '}
-                  {p.subjects} · 符合 {p.matched} · 信号 {p.changed}
-                </span>
-                <button
-                  onClick={() => read({ evaluationId: p.evaluationId })}
-                  aria-pressed={board.meta?.evaluationId === p.evaluationId}
-                >
-                  {i === 0 ? '查看首次发布' : '查看第 ' + (i + 1) + ' 次发布'}
-                </button>
-              </div>
-            ))}
-            {data && !data.records.length && <p>当天没有正式发布。可按保存的方案版本回算。</p>}
-            <h3>统一回算</h3>
-            <p>用所选版本和当前可用资料重算当日范围。只供比较，不发布、不发起跟踪。</p>
-            <div className="ih-actions">
-              {data?.versions.map((v) => (
-                <button key={v} onClick={() => read({ version: v })} aria-pressed={hub.route.version === v}>
-                  回算 v{v}
-                </button>
-              ))}
-            </div>
-          </section>
+        <ToolbarPopup label="名单变化" onClose={() => setOpen(false)}>
+          <header className="ih-head">
+            <b>全部符合 · {hub.date}</b>
+            <button aria-label="关闭名单变化" onClick={() => setOpen(false)}>
+              <HubIcon name="close" />
+            </button>
+          </header>
+          <small>
+            {time(previousAt) === time(currentAt)
+              ? '与上一次评估相比'
+              : time(previousAt) + ' → ' + time(currentAt)}
+          </small>
+          {!added.length && !removed.length && <p>两次评估选出的股票相同。</p>}
+          {[added, removed].map(
+            (ids, i) =>
+              ids.length > 0 && (
+                <section key={i}>
+                  <b>
+                    {i ? '移出' : '新增'} {ids.length} 只
+                  </b>
+                  <div className="ih-members">
+                    {ids.map((id) => (
+                      <button
+                        key={id}
+                        onClick={() => {
+                          setOpen(false)
+                          hub.openStock(id)
+                        }}
+                      >
+                        {names[id] ?? id}
+                        {names[id] && names[id] !== id && <small>{id}</small>}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ),
+          )}
         </ToolbarPopup>
       )}
     </div>
@@ -230,77 +166,98 @@ export function Tune({
     }
   }
   if (!r) return null
-  if (!editing)
-    return (
-      <>
-        <button
-          className="ih-tune"
-          disabled={!Object.values(r.fields).some((f) => f.open !== false)}
-          onClick={() => setEditing(true)}
-        >
-          <HubIcon name="adjust" />
-          试调参数
-        </button>
-        <Parameters rule={r} params={p.params} />
-      </>
-    )
+  const editable = Object.values(r.fields).some((f) => f.open !== false)
   return (
-    <div className="ih-summary ih-tune-form">
-      <header className="ih-head">
-        <b>仅试调本方案 · v{p.version}</b>
+    <div className="ih-tune">
+      <button aria-expanded={editing} aria-haspopup="dialog" onClick={() => setEditing(!editing)}>
+        <HubIcon name="adjust" />
+        条件与试调
+      </button>
+      {preview && !editing && (
         <button disabled={busy} onClick={reset}>
-          恢复原值
+          退出试调
         </button>
-      </header>
-      <fieldset disabled={busy}>
-        <ParameterFields
-          openOnly
-          rule={r}
-          params={values}
-          baseline={p.params}
-          change={(v) => {
-            setPreview(undefined)
-            onTrial()
-            setEdits(Object.fromEntries(Object.entries(v).filter(([k, value]) => value !== p.params[k])))
-          }}
-        />
-      </fieldset>
-      {trial && !preview && <p role="status">方案已更新。已保留试调值，请核对后重新试算。</p>}
-      {preview && (
-        <div className="ih-tune-result" role="status">
-          <p>
-            同日同范围 · {preview.targetDate} · 符合 {preview.matched} · 同版信号 {preview.changed} · 未知{' '}
-            {preview.unknown}
-          </p>
-          <p>
-            {changed
-              .map((k) => r.fields[k]?.label + ' ' + p.params[k] + ' → ' + values[k] + r.fields[k]!.unit)
-              .join('，')}
-            。应用后按新值重算前一交易日，原跟踪不变。
-          </p>
-        </div>
       )}
-      {error && <p role="alert">{error}</p>}
-      <div className="ih-head">
-        {preview?.diff && (
-          <Differences diff={preview.diff} name={(id) => preview.names?.[id]} open={hub.openStock} />
-        )}
-        <div className="ih-actions">
-          <button
-            disabled={!changed.length || busy || !hub.date}
-            className="ih-primary"
-            onClick={() => void submit()}
-          >
-            {busy ? '处理中…' : preview ? '应用到当前方案' : '试算变化'}
-          </button>
-          <button
-            disabled={busy}
-            onClick={() => hub.go({ section: 'plans', edit: 'derive', template: derived(plan) })}
-          >
-            另存方案
-          </button>
-        </div>
-      </div>
+      {editing && (
+        <ToolbarPopup label="条件与试调" onClose={() => setEditing(false)}>
+          <div className="ih-tune-form">
+            <header className="ih-head">
+              <h3>{r.name}</h3>
+              <button aria-label="关闭条件与试调" onClick={() => setEditing(false)}>
+                <HubIcon name="close" />
+              </button>
+            </header>
+            <p>{r.formula}</p>
+            {!editable ? (
+              <Parameters rule={r} params={p.params} />
+            ) : (
+              <>
+                <fieldset disabled={busy}>
+                  <ParameterFields
+                    openOnly
+                    rule={r}
+                    params={values}
+                    baseline={p.params}
+                    change={(v) => {
+                      setPreview(undefined)
+                      onTrial()
+                      setEdits(
+                        Object.fromEntries(Object.entries(v).filter(([k, value]) => value !== p.params[k])),
+                      )
+                    }}
+                  />
+                </fieldset>
+                {trial && !preview && <p role="status">方案已更新。已保留试调值，请核对后重新试算。</p>}
+                {preview && (
+                  <div className="ih-tune-result" role="status">
+                    <p>
+                      同日同范围 · {preview.targetDate} · 符合 {preview.matched} · 同版信号 {preview.changed}{' '}
+                      · 未知 {preview.unknown}
+                    </p>
+                    <p>
+                      {changed
+                        .map(
+                          (k) =>
+                            r.fields[k]?.label + ' ' + p.params[k] + ' → ' + values[k] + r.fields[k]!.unit,
+                        )
+                        .join('，')}
+                      。应用后按新值重算前一交易日，原跟踪不变。
+                    </p>
+                  </div>
+                )}
+                {error && <p role="alert">{error}</p>}
+                <div className="ih-head">
+                  {preview?.diff && (
+                    <Differences
+                      diff={preview.diff}
+                      name={(id) => preview.names?.[id]}
+                      open={hub.openStock}
+                    />
+                  )}
+                  <div className="ih-actions">
+                    <button disabled={busy} onClick={reset}>
+                      恢复原值
+                    </button>
+                    <button
+                      disabled={!changed.length || busy || !hub.date}
+                      className="ih-primary"
+                      onClick={() => void submit()}
+                    >
+                      {busy ? '处理中…' : preview ? '应用到当前方案' : '试算变化'}
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() => hub.go({ section: 'plans', edit: 'derive', template: derived(plan) })}
+                    >
+                      另存方案
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </ToolbarPopup>
+      )}
     </div>
   )
 }
@@ -350,17 +307,19 @@ export function SlicePicker({
   // 切换方案时保留名单控件的位置，不沿用上个方案的数字。
   const changed = count?.changed ?? '—'
   const matched = count?.matched ?? '—'
-  const extra = count && board?.meta?.plan ? [
-    ...funnel.map((t) => ['near:' + t.id, '仅差' + t.name, t.near]),
-    ...(board.public ?? []).map((t) => ['public:' + t.id, t.name, t.count]),
-    ['unknown', '资料缺口', count.subjects - count.evaluated],
-    ['scope', '全部范围', count.subjects],
-  ] : []
-  const options = [
-    ['matched', '全部符合', matched],
-    ['changed', '当日信号', changed],
-    ...extra,
-  ]
+  const extra =
+    count && board?.meta?.plan
+      ? [
+          ...funnel.map((t) => ['near:' + t.id, '仅差' + t.name, t.near]),
+          ...(board.public ?? []).map((t) => ['public:' + t.id, t.name, t.count]),
+          ['unknown', '资料缺口', count.subjects - count.evaluated],
+          ['scope', '全部范围', count.subjects],
+        ]
+      : []
+  // 宽屏已有两个常用名单按钮，窄屏由下拉框承担全部切换。
+  const options = wide
+    ? extra
+    : [['matched', '全部符合', matched], ['changed', '当日信号', changed], ...extra]
 
   const common = slice === 'changed' || slice === 'matched'
   return (
@@ -384,8 +343,8 @@ export function SlicePicker({
         aria-label="查看名单"
         aria-description={board ? '查看名单 · ' + sliceTitle(board, slice) : '查看名单'}
       >
-        {wide && (
-          <option value="" disabled>
+        {wide && common && (
+          <option value="" disabled hidden>
             更多名单
           </option>
         )}
@@ -531,14 +490,16 @@ export function Slices({
               }}
             />
           )}
-          <button
-            disabled={!ids.length}
-            className="ih-primary"
-            onClick={() => hub.go({ section: 'tracking', track: boardTrack(board, slice, ids, adjust) })}
-          >
-            <HubIcon name="plus" />
-            发起跟踪 · {ids.length} 只
-          </button>
+          {!hub.route.version && (
+            <button
+              disabled={!ids.length}
+              className="ih-primary"
+              onClick={() => hub.go({ section: 'tracking', track: boardTrack(board, slice, ids, adjust) })}
+            >
+              <HubIcon name="plus" />
+              发起跟踪 · {ids.length} 只
+            </button>
+          )}
         </div>
       </header>
     </div>

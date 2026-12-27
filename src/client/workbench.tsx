@@ -76,6 +76,7 @@ import { PluginSettingsDialog, type Category } from './plugin-settings.tsx'
 import paletteCss from './palette.css'
 import css from './workbench.css'
 import settingsCss from './plugin-settings.css'
+import selectCss from './select.css'
 import monitoringCss from './monitoring.css'
 import { useTooltips } from './tooltips.ts'
 import tooltipsCss from './tooltips.css'
@@ -149,7 +150,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${paletteCss}\n${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${hubLayout}\n${hubFocus}\n${hubBoard}\n${hubStudio}\n${hubTracking}\n${paginationCss}\n${settingsCss}\n${tooltipsCss}`
+const stylesheet = `${paletteCss}\n${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${hubLayout}\n${hubFocus}\n${hubBoard}\n${hubStudio}\n${hubTracking}\n${paginationCss}\n${settingsCss}\n${selectCss}\n${tooltipsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return

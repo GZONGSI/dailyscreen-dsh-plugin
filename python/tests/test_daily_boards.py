@@ -113,6 +113,8 @@ class BoardTest(MonitoringTestBase):
         query = dict(ruleKey="volumeMove", targetDate=TARGET, start="2026-11-06")
         self.command(daily.RUN, dict(targetDate="2026-11-06"))
         self.command(daily.RUN, dict(targetDate=TARGET))
+        current = dict(ruleKey="volumeMove", targetDate=TARGET, slice="changed", paged=True)
+        self.assertIsNone(self.core.read(boards.BOARD, current)["changes"])
         report = self.core.read(boards.STATISTICS, query)
         self.assertEqual(sum(d.get("missing", False) for d in report["days"]), 4)
         self.assertEqual(report["stocks"], 1)
@@ -138,6 +140,11 @@ class BoardTest(MonitoringTestBase):
             self.core.read(boards.STATISTICS, dict(query, filters={"state": "dismissed"}))["samples"]
         )
         self.command(parameters.APPLY, dict(expectedVersion=1, changes=dict(volumeMove=dict(multiple=8))))
+        changes = self.core.read(boards.BOARD, current)["changes"]
+        self.assertEqual(changes["removed"], ["600519.SH"])
+        self.assertEqual(changes["added"], [])
+        self.assertNotIn("changes", self.core.read(boards.BOARD, dict(current, version=1)))
+        self.assertEqual(self.core.read(boards.BOARD, dict(current, slice="matched"))["changes"], changes)
         actual = self.core.read(boards.STATISTICS, query)
         self.assertEqual([d["version"] for d in actual["days"] if not d.get("missing")], [1, 2])
         replay = self.core.read(boards.STATISTICS, dict(query, version=2))

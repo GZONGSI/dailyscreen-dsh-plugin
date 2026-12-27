@@ -200,7 +200,7 @@ export function Readings(props: Editor) {
                     })
                   }
                 >
-                  <option disabled value="">
+                  <option disabled value="" hidden>
                     设为条件、标签或信号
                   </option>
                   {d.groups.map((g) => (
@@ -453,7 +453,7 @@ export function Conditions(props: Editor) {
                 })
               }
             >
-              <option value="" disabled>
+              <option value="" disabled hidden>
                 改为入选条件
               </option>
               {d.groups.map((g) => (

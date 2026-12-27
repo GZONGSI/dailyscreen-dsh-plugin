@@ -226,7 +226,7 @@ function Start({ hub, origin }: { hub: Hub; origin: TrackSource }) {
                 </p>
               ))}
               <select aria-label="处理重叠成员" value={overlap} onChange={(e) => setOverlap(e.target.value)}>
-                <option value="">请选择处理方式</option>
+                <option value="" hidden={!overlap}>{overlap ? '取消选择' : '请选择处理方式'}</option>
                 <option value="skip">跳过重叠成员</option>
                 <option value="separate">为重叠成员另开一轮</option>
               </select>
