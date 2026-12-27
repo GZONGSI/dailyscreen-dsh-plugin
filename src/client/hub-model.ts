@@ -1,4 +1,5 @@
 import type { Stage, Trigger, TrackSource } from './tracking-model.ts'
+import type { PerformanceOptions } from './performance-model.ts'
 import type { Study, Metric, Source } from './studio-model.ts'
 import { dailyRules } from './api.ts'
 import { states } from './daily-model.ts'
@@ -99,13 +100,16 @@ export type Catalog = {
   groups: Record<string, string>
   latest: string | null
   dates: string[]
+  calendarMonths?:string[]
   preferences: Record<string, { favorite: boolean; events: string[] }>
 }
 export type Location = {
   section: Section
+  performance?: PerformanceOptions
   planId?: string
   securityId?: string
   evaluationId?: string
+  resumeId?: string
   metricParams?: Params
   expandedRules?: string[]
   panel?: 'criteria' | 'readings' | 'parameters' | 'outputs'

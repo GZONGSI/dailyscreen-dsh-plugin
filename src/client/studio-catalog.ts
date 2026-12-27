@@ -83,6 +83,25 @@ export function metricInputs(d: Study | undefined, metrics: Metric[], params: Pa
   return [...calls.values()]
 }
 
+// 指标档案只链接实际使用此版输出的读数，不能把跟踪阶段的引用算作入选规则。
+export function referencingReadings(study: Study | undefined, metric: Metric, metrics: Metric[]) {
+  function uses(d: Study, expr: Expr): boolean {
+    if (!Array.isArray(expr)) return false
+    if (expr[0] === 'read') {
+      const source = d.readings.find((r) => r.id === expr[1])
+      return !!source && uses(d, source.expr)
+    }
+    if (expr[0] === 'ref') {
+      if (expr[1] === metric.id && expr[2] === metric.version) return true
+      const source = metrics.find((m) => m.id === expr[1] && m.version === expr[2])
+      const field = source?.definition.readings.find((r) => r.id === expr[3])
+      return !!source && !!field && uses(source.definition, field.expr)
+    }
+    return expr.some((arg) => Array.isArray(arg) && uses(d, arg))
+  }
+  return study?.readings.filter((r) => uses(study, r.expr)) ?? []
+}
+
 export function planVersions(plan: Plan, ruleId: string) {
   const versions = new Set<number>()
   if (plan.ruleId === ruleId) versions.add(plan.ruleVersion)

@@ -23,6 +23,7 @@ READ_BUSINESS = "stats.business"
 READ_IMPORT_ITEMS = "stats.import.items"
 READ_CLASSIFICATION_ITEMS = "stats.classification.items"
 READ_OBSERVATION_ITEMS = "stats.observation.items"
+READ_SECURITY_HISTORY = "stats.security.history"
 
 #: 统计粒度：自然日、周一至周日、自然月。
 GRANULARITIES = ("day", "week", "month")

@@ -480,8 +480,8 @@
     & .db-bar .db-segment button {
       padding: 4px 2px;
     }
-    & .db-bar .db-open-stats {
-      display: none;
+    & .db-tools.db-bar {
+      flex-wrap: wrap;
     }
     & .db-bar .db-slices {
       width: 116px;

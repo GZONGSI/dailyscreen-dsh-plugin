@@ -102,10 +102,10 @@ pnpm run desktop:verify      # 官方桌面宿主与页面：加载 → 浏览�
 - `verify:workbench` 跑完工作台的页面流程。出现失败立即停下依赖该页面状态的后续操作，两端分别收尾。Web 原生会话引用和停用重装仍由 `host:verify` 核对。
 - `verify:stats` 用两份 CSV、一个观察组和固定行情，等日历补齐、评估发布后才检查三榜。有本地 267 只样本时还覆盖派生、调参、跟踪、方案升级、首选入口和跨页返回，见[回放范围](testing-and-recovery.md#投研中枢回放和旧榜升级)。单端排查可设置 `DAILYSCREEN_VERIFY_STATS_ONLY=1` 或 `DAILYSCREEN_VERIFY_WORKBENCH_ONLY=1` 后运行对应端的 `verify`，结束后清掉变量。
 - 这三组并行命令复用隔离 Profile，逐文件核对已装内容和候选包，相同就跳过重装。两端默认各建独立的临时数据，退出后清理。显式指定数据目录时会保留该目录。桌面命令用官方 Electron 内置宿主和独立浏览器，原生窗口及 guest 交互需另验。
-- `host:verify` 默认使用 `.local/dev-rework/data`。需要干净数据时设置 `DAILYSCREEN_WEB_VERIFY_DATA_DIR=<子目录>`（相对 `dev-rework`），避免上轮留下的候选、处理记录和待提交来源干扰断言。
+- `host:verify` 每轮默认新建 `.local/dev-rework/data-verify-<时间戳>`，停用和重装沿用这一份数据，结束后清理。设置 `DAILYSCREEN_WEB_VERIFY_DATA_DIR=<子目录>` 可指定并保留隔离根下的数据目录。首批归类断言要求候选尚无人工处理记录，复用旧目录前要核对这一点。
 - `wencai:verify` 复用隔离 Web 根，在独立浏览器拦截问财请求并回放本地结果页夹具，覆盖连接、分页、交接和 TXT。常规回归消耗 0 次选股额度。
 - 问财免费选股每日 50 次，以页面显示为准。确需核对真实页面变化时，每轮只发起一个代表性问句，把分页、交接和 TXT 核对串在同一结果上。遇到额度提示后停止本轮真实查询。
-- `desktop:verify` 默认用 `.local/dev-desktop-rework/data`；需要干净数据时设置 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR=<子目录>`（相对 `dev-desktop-rework`）。Profile 名可用 `DAILYSCREEN_DESKTOP_PROFILE` 覆盖。
+- `desktop:verify` 每轮默认新建 `.local/dev-desktop-rework/data-verify-<时间戳>`，结束后清理。设置 `DAILYSCREEN_DESKTOP_VERIFY_DATA_DIR=<子目录>` 可指定并保留桌面隔离根下的数据目录。Profile 名可用 `DAILYSCREEN_DESKTOP_PROFILE` 覆盖。
 - 工单 02 的普通成果核对用 `node scripts/isolated-host.mjs outcome`（Web CLI）与 `node scripts/isolated-desktop.mjs outcome`（官方 Electron 内置宿主）。两条命令都会临时复制当前桌面模型配置与凭据，并用真实模型按两个页面对象引用读取固定行情、保存四种格式、打开文件并跨会话续谈；收尾恢复模型配置、删除本轮写出的成果文件（只删实际返回的路径，目录仅在为空时移除）。
 
 ## 目录与隔离边界

@@ -36,7 +36,7 @@ export function RecordDialog({ title, children, onClose }: {
   </dialog>
 }
 
-function useRecordPage<T>(read: (offset: number) => Promise<T>) {
+export function useRecordPage<T>(read: (offset: number) => Promise<T>) {
   const [offset, setOffset] = React.useState(0)
   const [retry, setRetry] = React.useState(0)
   const [page, setPage] = React.useState<T | null>(null)
@@ -57,7 +57,7 @@ function useRecordPage<T>(read: (offset: number) => Promise<T>) {
   return { page, status, setOffset }
 }
 
-function BatchDialog({ id, onClose }: { id: string; onClose: () => void }): React.ReactElement {
+export function BatchDialog({ id, onClose }: { id: string; onClose: () => void }): React.ReactElement {
   const read = React.useCallback((offset: number) => fetchBatch(id, 100, offset), [id])
   const { page, status, setOffset } = useRecordPage<ImportBatchDetail>(read)
   return <RecordDialog title="导入批次详情" onClose={onClose}>

@@ -418,8 +418,9 @@ const commands = {
         const { seedHubSample } = await import('./lib/hub-check.mjs')
         seedHubSample(venvPython(devRoot),dataDir)
       }
-    } else if (workbenchOnly) {
-      dataDir = ownRunDataDir('data-workbench', Date.now())
+    } else {
+      // 普通验收也要求首批候选尚未处理，不能沿用上一轮的归类版本。
+      dataDir = ownRunDataDir(workbenchOnly ? 'data-workbench' : 'data-verify', Date.now())
     }
     checkInstallation()
     ensureProfile()

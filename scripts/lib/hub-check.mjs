@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { pollValue as poll } from './headless-browser.mjs'
 import { pickMonitoringDates } from './monitoring-calendar.mjs'
 import { tradeDays } from './market-fixture.mjs'
+import { checkOverlap, checkMisses, checkVersions } from './comparison-check.mjs'
+import { verifyCustomPerformance } from './performance-check.mjs'
 
 export function seedHubSample(python, dataDir) {
   if (
@@ -74,13 +76,13 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       '(()=>{const page=document.querySelector(' +
         JSON.stringify(root) +
         '); if(!page?.offsetWidth)return false;' +
-        'const buttons=[...page.querySelectorAll("button")].filter(b=>b.offsetWidth&&!b.disabled&&!b.closest("details:not([open])"));' +
+        'const buttons=[...page.querySelectorAll("button")].filter(b=>b.offsetWidth&&!b.matches(":disabled")&&!b.closest("details:not([open])"));' +
         'const text=page.innerText; const find=s=>page.querySelector(s);' +
         code +
         '})()',
     )
-  const check = async (code, title) => {
-    if (await poll(() => run(code), 12000, 150)) return assert(true, label + ' · ' + surface + ' · ' + title)
+  const check = async (code, title, timeout = 12000) => {
+    if (await poll(() => run(code), timeout, 150)) return assert(true, label + ' · ' + surface + ' · ' + title)
     const detail = await run(
       'return [text.slice(0,480),...[...page.querySelectorAll("[role=alert]")].filter(el=>el.offsetWidth).map(el=>el.innerText)]',
     )
@@ -104,12 +106,12 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     assert(noHint, label + ' · ' + surface + ' · ' + name + '悬停股票不显示键盘说明')
   }
   const click = async (name) => {
-    const navigate = ['今日关注', '持续跟踪', '选股监控', '策略工坊', '统计复盘', '跟踪复盘', '方案表现', '研究方案库', '规则库', '指标库'].includes(name)
+    const navigate = ['今日关注', '持续跟踪', '选股监控', '策略工坊', '统计复盘', '业务统计', '跟踪复盘', '方案表现', '研究方案库', '规则库', '指标库'].includes(name)
     if (navigate && await run('return !!find(".ih-drawer-trigger") && find(".ih-nav").hidden')) {
       await check('find(".ih-drawer-trigger").click();return true', '展开投研导航')
     }
     const group = { 今日关注: '选股监控', 持续跟踪: '选股监控', 研究方案库: '策略工坊', 规则库: '策略工坊', 指标库: '策略工坊',
-      跟踪复盘: '统计复盘', 方案表现: '统计复盘' }[name]
+      业务统计: '统计复盘', 跟踪复盘: '统计复盘', 方案表现: '统计复盘' }[name]
     if (group) await run(`find('.ih-area [aria-label="展开${group}"]')?.click();return true`)
     await check(
       'const b=buttons.find(b=>b.textContent.trim()===' +
@@ -129,7 +131,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     check(
       'const el=[...page.querySelectorAll(' +
         JSON.stringify(selector) +
-        ')].find(e=>e.offsetWidth&&!e.disabled&&!e.closest("details:not([open])")); if(!el)return false;' +
+        ')].find(e=>e.offsetWidth&&!e.matches(":disabled")&&!e.closest("details:not([open])")); if(!el)return false;' +
         'Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,' +
         JSON.stringify(value) +
         ');' +
@@ -203,7 +205,8 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await capture('关注-' + surface)
     await check(
       `const chart=find('.ih-price-chart')
-      const bars=chart.querySelectorAll('rect')
+      const bars=chart?.querySelectorAll('rect')
+      if(!bars || bars.length<2 || !chart.getBoundingClientRect().width)return false
       const prev=bars[bars.length-2].getBoundingClientRect()
       chart.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:prev.left+prev.width/2}))
       return !chart.hasAttribute('aria-description') && !chart.hasAttribute('tabindex')`,
@@ -213,7 +216,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       'return find(".ih-price-chart")?.getAttribute("aria-label")?.includes("2026-12-22")',
       '查看前一日收盘，保留判定日',
     )
-    await run('find(".ih-price-chart").dispatchEvent(new PointerEvent("pointerout",{bubbles:true}));return true')
+    await check('const chart=find(".ih-price-chart");if(!chart)return false;chart.dispatchEvent(new PointerEvent("pointerout",{bubbles:true}));return true','移出走势指针')
     await check('return find(".ih-price-chart")?.getAttribute("aria-label")?.includes("2026-12-23")', '回到判定日')
     await check(
       'find(".ih-today .ih-sample:nth-child(2)").click();return true',
@@ -261,6 +264,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       'return !find(".ds-monitor-head .ih-back, .ds-monitor-head .ih-origin-link") && !!find(".ih-content button.ih-origin-link")',
       '顶部没有通用返回，名单内保留业务来源',
     )
+    await verifyCustomPerformance({ check, click, has, fill, fits, capture, surface })
     if (surface === 'main') {
       await click('周')
       await check(`return find('.ds-monitor-head h2')?.textContent === '方案表现' &&
@@ -270,6 +274,16 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       await check(`return text.includes('正在查看历史名单') && text.includes('回到今日关注') &&
         [...page.querySelectorAll('[data-selected=true]')].some(el => el.innerText.includes('兆丰股份'))`,
         '区间统计逐级返回原发布且保留选股')
+      await click('月')
+      await check(`return find('.ds-monitor-date')?.dataset.start==='2026-12-01'
+        && find('.ds-monitor-date')?.dataset.end==='2026-12-23'&&!!find('.ps-main-kpis')`,
+        'A1 所在月统计不越过原判定日')
+      await click('回到方案看板')
+      const custom = await pickMonitoringDates(evaluate, '2026-12-21', '2026-12-23', surface)
+      assert(custom?.join('/')==='2026-12-21/2026-12-23', label+' · A1 自定义区间优先')
+      await check(`return !!find('.ps-main-kpis') && text.includes('覆盖 2/3 日')`, 'A2 两日发布，一日无发布')
+      await click('回到方案看板')
+      await has('正在查看历史名单')
     }
     await click('走势墙')
     await check(
@@ -364,6 +378,16 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       `return [...page.querySelectorAll('.db-quotes tbody tr')].filter(el=>el.innerText.includes('距门槛')).length===12`,
       '行情表逐股显示距离缩量门槛的差值',
     )
+    await click('区间统计')
+    await check(`return find('.ps [aria-label="观察截止日"]')?.value==='2026-12-22'
+      &&find('[aria-label=仅差条件] tr[data-current=true]')?.innerText.includes('仅差缩量')`,
+      'A3 历史仅差项定位到原日，默认不读后续行情')
+    await click('延长至最新')
+    await check(`return find('.ps-basis b')?.innerText.endsWith('2026-12-22')
+      &&find('.ps-basis')?.innerText.includes('观察至 2026-12-23')`, 'A3 延长观察后判定终日不变')
+    await click('回到方案看板')
+    await check(`return find('.db-slices')?.value==='near:shrink'&&text.includes('显示 12 只')`,
+      'A3 返回同日临界名单')
     await fits()
     await click('走势墙')
     await click('回到今日关注')
@@ -449,6 +473,27 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       '试调差异同列证券简称和代码',
     )
     await click('新增 3')
+    await click('关闭条件与试调')
+    await click('带入试调看区间')
+    await check(`return find('.ps-trial [aria-label=缩量上限]')?.value==='0.8' &&
+      text.includes('缩量上限 0.7 → 0.8') && !!find('[aria-label=名单差异]')`,
+      'A4 看板临时值带入同版区间试算', 60000)
+    await click('关联跟踪')
+    await check(`return text.includes('查看本轮') && text.includes('手动发起 · 候选池回踩 v1')`,
+      'C2 临时试算只查看实际发起的原版跟踪')
+    await click('回到方案表现')
+    await check(`return text.includes('缩量上限 0.7 → 0.8') && !!find('[aria-label=名单差异]')`,
+      'A5 关联跟踪返回后仍为本次临时试算', 60000)
+    await click('回到方案看板')
+    await check(`return text.includes('临时试调') && text.includes('退出试调')`,
+      'A5 恢复看板临时试调')
+    await click('看历史实际')
+    await check(`return find('.ps [aria-label=统计依据]')?.value==='' && find('.ps-main-kpis') &&
+      !text.includes('缩量上限 0.7 → 0.8')`, 'A4 查看历史实际不应用临时值')
+    await click('回到方案看板')
+    await click('条件与试调')
+    await check(`return find('.ih-tune-form [aria-label=缩量上限]')?.value==='0.8' &&
+      !text.includes('应用到当前方案')`, 'A5 返回继续编辑临时值，重新预览前不能应用')
     await click('恢复原值')
     await check(
       'return !find(".ih-tune-form") && (find(".db-common")?.innerText.includes("8") || [...page.querySelectorAll("option")].some(el=>el.textContent.includes("全部符合 · 8")))',
@@ -533,6 +578,8 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       return plans.filter(c=>c.checked).length===3`,
       '以三份原始方案作相同名额对照',
     )
+    // 侧栏会恢复前一步的试算基准，这里显式选择三方案的历史发布。
+    await fill('[aria-label="比较依据"]', 'actual')
     await fill('[aria-label="每日名单"]', 'matched')
     await fill('[aria-label="后续交易日数"]', '1')
     await click('比较所选方案')
@@ -541,6 +588,8 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       'return text.includes("合计阅读 58 个证券日")&&[...page.querySelectorAll(".ih-comparison-row")].filter(e=>e.innerText.includes("已选 20")).length===3',
       '两个原发布日各取前十只，扣除两次重复后合计 58 个证券日',
     )
+    const comparisonChecks = { check, click, fill, capture, fits, surface }
+    await checkOverlap(comparisonChecks)
     if (surface === 'main') {
       await fill('[aria-label="比较依据"]', 'replay')
       // 极低门槛只为覆盖超出单帧的明细规模，所有具备后续行情的证券日都会进入对照。
@@ -556,6 +605,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         '跨方案比较时侧栏不误选原先的单方案',
       )
       await capture('方案比较-' + surface)
+      await checkMisses(comparisonChecks)
       await click('漏选 1413')
       await has('000039.SZ')
       await click('下一页')
@@ -578,7 +628,54 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         '侧栏切回后仍在同一份比较的第二页',
       )
     }
+    await checkVersions(comparisonChecks)
     await click('返回单方案统计')
+    await click('业务统计')
+    await click('业务概览')
+    const dates=await pickMonitoringDates(evaluate,'2026-12-19','2026-12-23',surface)
+    assert(dates?.join('/')==='2026-12-19/2026-12-23',label+' · C2 周末开始的业务区间')
+    await check(`const week=buttons.find(b=>b.closest('[aria-label=统计粒度]')&&b.textContent.trim()==='周')
+      if(!week)return false;week.click();return true`,'C1 选择周分期')
+    await check(`const rows=page.querySelectorAll('[aria-label=业务分期记录] tbody tr')
+      if(rows.length!==2||!rows[1].innerText.includes('12-21'))return false
+      rows[0].querySelector('button').click();return true`,'C1 首尾周截到业务范围')
+    await check(`return text.includes('该区间没有交易日') && find('.bs-period button')?.disabled`,
+      'C2 周末没有判定日')
+    await check(`const row=find('[aria-label=业务分期记录] tbody tr:nth-child(2) button')
+      if(!row)return false;row.click();return true`,'选择 21 至 23 日')
+    await check(`const el=find('[aria-label=同期方案]')
+      const option=[...el.options].find(o=>o.text==='候选池回踩')
+      if(!option||!text.includes('3 个交易日'))return false
+      el.value=option.value;el.dispatchEvent(new Event('change',{bubbles:true}));return true`, 'C2 仅传承业务日期')
+    await fits()
+    await capture('业务分期-'+surface)
+    await click('查看同期方案')
+    await check(`return text.includes('候选池回踩') && text.includes('回到业务统计') && text.includes('覆盖 2/3 日')
+      && find('[aria-label=观察截止日]')?.value==='2026-12-23' && find('[aria-label=判定日观察组]')?.value===''`,
+      'C2 21 至 23 日查候选池回踩，范围不继承观察组')
+    await click('全部符合')
+    await check(`return find('.ps-main-kpis .db-link')?.innerText==='0 / 8'`, 'C2 同期名单为 8 只')
+    await click('关联跟踪')
+    await check(`return find('[aria-label=发起起日]')?.value==='2026-12-21' &&
+      find('[aria-label=发起终日]')?.value==='2026-12-23' && text.includes('手动发起 · 候选池回踩 v1')`,'C3 关联真实发起版本')
+    await fill('[aria-label=发起来源]','automatic')
+    await has('没有对应的真实批次')
+    await fill('[aria-label=发起来源]','manual')
+    await check(`return text.includes('12 轮') && text.includes('已按条件结束 8 轮')`,'C3 手动关联方案不归为自动')
+    await check(`const b=find('.ih-figures [data-status=invalidated]');if(!b)return false;b.click();return true`,'C3 筛选已失效')
+    await check(`return text.includes('命中 8 / 12 轮') && text.includes('已按条件结束 8 轮') &&
+      find('.ih-batch .ih-bar')?.ariaLabel.includes('等待中 4 轮')`,'C3 同批其他结局与确认率保留')
+    await capture('关联批次-'+surface)
+    await click('查看本轮')
+    await check(`return text.includes('逐日依据') && text.includes('固定参照') && text.includes('原发起记录与首次结局')
+      && !find('.ih-round-actions .ih-display-trigger') && !buttons.some(b=>b.innerText==='主动结束')`, 'C2 逐股核对只读依据')
+    await click('回到批次列表')
+    await check(`return text.includes('命中 8 / 12 轮')&&find('[aria-label=发起来源]')?.value==='manual'`, 'C2 返回原批次筛选')
+    await click('回到方案表现')
+    await check(`return find('.ps-main-kpis .db-link')?.innerText==='0 / 8' && text.includes('覆盖 2/3 日')`, 'C2 返回原方案与名单')
+    await click('回到业务统计')
+    await check(`return find('.bs-table tr[data-current=true]')?.innerText.includes('12-21') &&
+      find('[aria-label=同期方案]')?.selectedOptions[0].text==='候选池回踩'`, 'C2 返回选中的原业务分期')
   }
   await click('策略工坊')
   await click('研究方案库')
@@ -653,6 +750,13 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       return pane?.innerText.includes('稳步上升 v1') && pane.innerText.includes('直接引用 v1')`,
       '趋势拟合按固定版本反查稳步上升')
     await check('const el=find(".ih-metric-directory");el.scrollTop=30;return el.scrollTop>=29', '滚动指标库')
+    if (process.env.DAILYSCREEN_REPLAY_HUB === '1') {
+      await fill('.ih-metric-pane [aria-label=从引用方案查看读数分组]','0')
+      await check(`return text.includes('来自趋势拟合') && find('[aria-label=分组字段]')?.value==='read:slopePct'`,
+        'B2 从指标库查看稳步上升实际引用的日斜率',60000)
+      await click('回到指标库')
+      await check('return find(".ih-metric-directory").scrollTop>=29', 'B2 从分组回到原引用位置')
+    }
     await click('研究方案库')
     await has('新建研究方案')
     await click('新建研究方案')

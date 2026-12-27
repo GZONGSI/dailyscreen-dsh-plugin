@@ -94,6 +94,7 @@ READ_KINDS = (
     "stats.import.items",
     "stats.classification.items",
     "stats.observation.items",
+    "stats.security.history",
 )
 COMMANDS = (
     "smoke.echo",

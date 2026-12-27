@@ -80,6 +80,7 @@ import monitoringCss from './monitoring.css'
 import { useTooltips } from './tooltips.ts'
 import tooltipsCss from './tooltips.css'
 import dailyCss from './daily.css'
+import performanceCss from './performance.css'
 import hubCss from './hub.css'
 import hubLayout from './hub-layout.css'
 import hubFocus from './hub-focus.css'
@@ -150,7 +151,7 @@ const COLLAB_FACT_TABS: readonly Tab[] = ['queue', 'observation', 'monitoring']
 
 /** 主区和右栏共用样式，热重载时按当前客户端更新页面中的旧样式。 */
 const STYLE_ATTRIBUTE = 'data-dailyscreen-workbench-style'
-const stylesheet = `${paletteCss}\n${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${hubLayout}\n${hubFocus}\n${todaySettings}\n${hubBoard}\n${hubStudio}\n${hubTracking}\n${paginationCss}\n${settingsCss}\n${selectCss}\n${tooltipsCss}`
+const stylesheet = `${paletteCss}\n${css}\n${monitoringCss}\n${dailyCss}\n${hubCss}\n${hubLayout}\n${hubFocus}\n${todaySettings}\n${hubBoard}\n${hubStudio}\n${hubTracking}\n${performanceCss}\n${paginationCss}\n${settingsCss}\n${selectCss}\n${tooltipsCss}`
 
 function ensureWorkbenchStyle(): void {
   if (typeof document === 'undefined') return

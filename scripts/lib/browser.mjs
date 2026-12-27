@@ -523,6 +523,7 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
 }
 
 async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluate, clickButton, session, sessionId }) {
+  const capture = monitoringCapture({label,evaluate,session,sessionId})
   // 267 股回放在启动前已经提交了行情，不能用两只证券的夹具覆盖它。
   const replay = process.env.DAILYSCREEN_REPLAY_HUB === '1'
   if (!replay) {
@@ -583,6 +584,15 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     return text.includes('发布批次') && text.includes('统计口径与覆盖') && !text.includes('正在读取业务统计')
   })()`), 30_000)
   assert(statsReady === true, `${label}：业务统计读取汇总、覆盖与导入数字`)
+  const overview = await poll(() => evaluate(`(() => {
+    const panel=document.querySelector('[aria-label="业务统计"]')
+    const charts=panel.querySelectorAll('.bs-overview canvas')
+    return panel.querySelectorAll('[aria-label="业务分期记录"] tbody tr').length===30 &&
+      charts.length>=1 && panel.querySelector('.bs-kpis')?.innerText.includes('期末待归类')
+  })()`),15000)
+  assert(overview===true, label+' · C1 业务概览首屏提供跨域汇总、趋势和分期明细')
+  await capture('业务概览')
+  await evaluate(`[...document.querySelectorAll('[aria-label="业务统计分类切换"] button')].find(b=>b.innerText==='导入')?.click()`)
   const charts = await poll(() => evaluate(`(() => {
     const panel = document.querySelector('[aria-label="业务统计"]')
     const section = [...panel.querySelectorAll('summary')].find((item) => item.innerText.trim() === '各期活动量')
@@ -621,6 +631,10 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     return panel !== null && panel.innerText.includes('导入日') && panel.innerText.includes('批次')
   })()`), 30_000)
   assert(detailShown === true, `${label}：点数字按同一范围打开批次明细`)
+  await evaluate(`document.querySelector('[aria-label="统计明细"] .bs-batch')?.click()`)
+  const batchOpen=await poll(()=>evaluate(`!!document.querySelector('dialog[aria-label="导入批次详情"][open] table')`),8000)
+  assert(!!batchOpen,label+' · C1 从分期批次打开原始导入记录')
+  await evaluate(`document.querySelector('dialog[aria-label="导入批次详情"] [aria-label="关闭记录"]')?.click()`)
   const observationDomain = await evaluate(`(() => {
     const panel = document.querySelector('[aria-label="业务统计"]')
     const button = [...(panel?.querySelectorAll('button') ?? [])].find((el) => el.innerText.trim() === '观察组')
@@ -654,6 +668,17 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
       && panel.innerText.includes('加入时间')
   })()`), 30_000)
   assert(memberDetail === true, `${label}：期末人数按同一范围打开实际证券明细`)
+  await evaluate(`document.querySelector('[aria-label="统计明细"] .bs-history')?.click()`)
+  assert(!!await poll(()=>evaluate(`!!document.querySelector('dialog[aria-label="证券业务记录"][open] .ds-record-change')`),8000),
+    label+' · C1 从期末成员按截至日核对业务记录')
+  const importDates=await evaluate(`[...document.querySelectorAll('dialog[aria-label="证券业务记录"][open] .ds-record-change')]
+    .filter(row=>row.querySelector('button.ds-detail-link'))
+    .map(row=>[row.querySelector('time').innerText,row.querySelector('small')?.innerText])`)
+  assert(importDates.length>=1&&importDates.every(([day, received])=>
+    /^导入日 \d{4}-\d\d-\d\d$/.test(day)&&/^接收于 \d{4}-\d\d-\d\d \d\d:\d\d/.test(received)),
+    label+' · C1 导入归属日和实际接收时刻独立显示')
+  await capture('证券业务记录')
+  await evaluate(`document.querySelector('dialog[aria-label="证券业务记录"] [aria-label="关闭记录"]')?.click()`)
   await clickButton('关闭明细')
   await dismissHostPrompt(evaluate)
   const slicePoint = await evaluate(`(async () => {
@@ -706,8 +731,8 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
 
 }
 
-async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, session, sessionId }) {
-  const capture = async (surface) => {
+function monitoringCapture({label,evaluate,session,sessionId}) {
+  return async (surface) => {
     const directory = process.env.DAILYSCREEN_MONITORING_EVIDENCE_DIR
     if (!directory) return
     const screenshot = await session.send('Page.captureScreenshot', { format: 'png' }, sessionId)
@@ -727,6 +752,10 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
       await evaluate(`document.documentElement.style.colorScheme = ${JSON.stringify(colorScheme)}`)
     }
   }
+}
+
+async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, session, sessionId }) {
+  const capture = monitoringCapture({label,evaluate,session,sessionId})
   const clickPage = (pageLabel) => evaluate(`(() => {
     const button = [...document.querySelectorAll('[data-dailyscreen-surface="main"] [aria-label="投研中枢页面"] button')]
       .find((el) => el.textContent.trim() === ${JSON.stringify(pageLabel)})
@@ -738,7 +767,7 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
     assert(await clickPage('统计复盘'),label+' · 返回统计复盘')
     await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] .ih-area [aria-label="展开统计复盘"]')?.click()`)
     assert(await clickPage('业务统计'),label+' · 从上次访问的页面进入业务统计')
-    await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] [aria-label="业务统计分类切换"] button:first-child')?.click()`)
+    await evaluate(`[...document.querySelectorAll('[data-dailyscreen-surface="main"] [aria-label="业务统计分类切换"] button')].find(b=>b.innerText==='导入')?.click()`)
     if (await poll(() => evaluate(`Boolean(document.querySelector('[data-dailyscreen-surface="main"] [aria-label="导入统计"] .ds-monitor-kpis')?.offsetParent)`), 8_000)) {
       await capture('业务统计')
     }
@@ -1299,7 +1328,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         sessionId,
       )
       if (reply.result?.exceptionDetails !== undefined) {
-        throw new Error(`页面表达式失败：${JSON.stringify(reply.result.exceptionDetails).slice(0, 300)}`)
+        throw new Error(`页面表达式失败：${(reply.result.exceptionDetails.exception?.description ?? JSON.stringify(reply.result.exceptionDetails)).slice(0, 300)}`)
       }
       return reply.result?.result?.value
     }
@@ -1332,7 +1361,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         sessionId,
       )
       if (reply.result?.exceptionDetails !== undefined) {
-        throw new Error(`页面表达式失败：${JSON.stringify(reply.result.exceptionDetails).slice(0, 300)}`)
+        throw new Error(`页面表达式失败：${(reply.result.exceptionDetails.exception?.description ?? JSON.stringify(reply.result.exceptionDetails)).slice(0, 300)}`)
       }
       return reply.result?.result?.objectId ?? null
     }

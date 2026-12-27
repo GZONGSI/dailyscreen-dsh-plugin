@@ -16,6 +16,7 @@ import {
   initialTrack,
   ops,
   rolling,
+  reviewOutcomes,
   sourceRule,
   states,
   stageLabel,
@@ -227,7 +228,9 @@ function Start({ hub, origin }: { hub: Hub; origin: TrackSource }) {
                 </p>
               ))}
               <select aria-label="处理重叠成员" value={overlap} onChange={(e) => setOverlap(e.target.value)}>
-                <option value="" hidden={!overlap}>{overlap ? '取消选择' : '请选择处理方式'}</option>
+                <option value="" hidden={!overlap}>
+                  {overlap ? '取消选择' : '请选择处理方式'}
+                </option>
                 <option value="skip">跳过重叠成员</option>
                 <option value="separate">为重叠成员另开一轮</option>
               </select>
@@ -399,6 +402,7 @@ function Round({ hub, batch, row }: { hub: Hub; batch: Batch; row: TrackRow }) {
 }
 
 function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: TrackRow }) {
+  const review = hub.route.section === 'review'
   const [reason, setReason] = React.useState('')
   const [stop, setStop] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
@@ -440,10 +444,33 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
           </span>
         </h3>
         <small>
-          {b.start} 发起 · {b.source}
+          {b.start} 发起 · {b.automatic ? '自动' : '手动'} · {b.source}
+          {b.planName && ' · ' + b.planName + ' v' + b.planVersion}
         </small>
       </header>
       <div className="ih-phase">
+        {review && (
+          <details>
+            <summary>原发起记录与首次结局</summary>
+            <p>
+              批次 {b.batchId} · {b.start} · {b.securityIds.length} 只
+            </p>
+            {b.evaluationId && <p>原发布 {b.evaluationId}</p>}
+            {b.adjust && (
+              <p>
+                发起时临时值　
+                {Object.entries(b.adjust)
+                  .map(([k, v]) => (rule?.fields[k]?.label ?? k) + ' ' + v)
+                  .join(' · ')}
+              </p>
+            )}
+            <p>
+              {active(current.status)
+                ? '截至观察日尚未结束'
+                : '首次结局 · ' + current.date + ' · ' + states[current.status] + ' · ' + current.reason}
+            </p>
+          </details>
+        )}
         <div className="ih-head">
           <b>
             第 {current.stage + 1} 段 · {current.stageName}
@@ -473,15 +500,19 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
         </details>
       </div>
       <div className="ih-actions ih-round-actions">
-        <button disabled={busy} onClick={() => void action('template')}>
-          <HubIcon name="plans" />
-          保存为研究方案
-        </button>
-        <TodaySettings hub={hub} batchId={b.batchId} />
-        {latest && active(current.status) && (
-          <button disabled={busy} onClick={() => setStop(!stop)}>
-            主动结束
-          </button>
+        {!review && (
+          <>
+            <button disabled={busy} onClick={() => void action('template')}>
+              <HubIcon name="plans" />
+              保存为研究方案
+            </button>
+            <TodaySettings hub={hub} batchId={b.batchId} />
+            {latest && active(current.status) && (
+              <button disabled={busy} onClick={() => setStop(!stop)}>
+                主动结束
+              </button>
+            )}
+          </>
         )}
         <HubReference
           label={b.goal + ' · ' + r.name + ' · ' + hub.date}
@@ -494,7 +525,7 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
           }}
         />
       </div>
-      {stop && (
+      {!review && stop && (
         <div className="ih-summary">
           <b>只结束 {r.name} 的这轮跟踪。其他成员和方案扫描继续运行。</b>
           <input
@@ -527,7 +558,7 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
         ))}
       </div>
       <div className="ih-actions ih-round-links">
-        {b.planId && (
+        {b.planId && (b.evaluationId || (!review && !b.adjust)) && (
           <button
             onClick={() =>
               hub.go(
@@ -536,6 +567,7 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
                   planId: b.planId,
                   securityId: r.securityId,
                   evaluationId: b.evaluationId,
+                  version: b.evaluationId ? undefined : b.planVersion,
                   slice: 'scope',
                 },
                 b.start,
@@ -566,9 +598,18 @@ function Timeline({ hub, batch: b, row: r }: { hub: Hub; batch: Batch; row: Trac
             <HubIcon name="next" size={14} />
           </button>
         )}
-        <button onClick={() => hub.go({ section: 'tracking', batchId: b.batchId })}>
-          同批 {b.securityIds.length} 只
-        </button>
+        {!review && (
+          <>
+            <button onClick={() => hub.go({ section: 'tracking', batchId: b.batchId })}>
+              同批 {b.securityIds.length} 只
+            </button>
+            <button
+              onClick={() => hub.go({ section: 'review', batchId: b.batchId, securityId: r.securityId })}
+            >
+              复盘本批
+            </button>
+          </>
+        )}
       </div>
     </div>
   )
@@ -659,7 +700,9 @@ function ReviewBatches({
             </button>
           </div>
           <p>
-            {b.planName || b.source} · {b.stages.map((s) => s.name + ' ' + s.days + ' 日').join(' → ')}
+            {b.automatic ? '自动' : '手动'}发起 · {b.planName ? b.planName + ' v' + b.planVersion : b.source}{' '}
+            · {b.stages.map((s) => s.name + ' ' + s.days + ' 日').join(' → ')}
+            {status && ' · 命中 ' + counts[status] + ' / ' + total + ' 轮'}
           </p>
           <OutcomeBar counts={counts} />
           <div className="ih-actions ih-status">
@@ -687,7 +730,7 @@ function ReviewBatches({
 
 export function TrackingWorkspace({ hub }: { hub: Hub }) {
   const { route } = hub
-  const [data, setData] = React.useState<Tracking>()
+  const [data, setData] = React.useState<{ key: string; value: Tracking }>()
   const [problem, setProblem] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const [more, setMore] = React.useState(false)
@@ -697,6 +740,9 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
     stage = '',
     pid = route.detail === 'plan' ? (route.planId ?? '') : '',
     expiry = '',
+    startedFrom = '',
+    startedTo = '',
+    source = '',
   } = route.filter ?? {}
   const page = route.page ?? 0
   const chosen =
@@ -711,19 +757,21 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
     hub.replace({ ...route, page, selectedId: undefined })
   }
   const review = route.section === 'review'
+  const request = JSON.stringify({
+    targetDate: hub.date,
+    batchId: route.batchId,
+    securityId: route.batchId ? undefined : route.securityId,
+    brief: true,
+    focus: route.batchId ? route.securityId : undefined,
+    ...(review ? { startedFrom, startedTo, source, planId: pid } : {}),
+  })
   React.useEffect(() => {
     if (route.track || !hub.date) return
     let ignore = false
     setProblem('')
-    query<Tracking>('tracking', {
-      targetDate: hub.date,
-      batchId: route.batchId,
-      securityId: route.batchId ? undefined : route.securityId,
-      brief: true,
-      focus: route.batchId ? route.securityId : undefined,
-    })
+    query<Tracking>('tracking', JSON.parse(request))
       .then((t) => {
-        if (!ignore) setData(t)
+        if (!ignore) setData({ key: request, value: t })
       })
       .catch((e) => {
         if (!ignore) setProblem(messageOf(e))
@@ -731,9 +779,9 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
     return () => {
       ignore = true
     }
-  }, [hub.date, hub.refresh, route.track, route.batchId, route.securityId])
+  }, [request, hub.refresh, route.track])
   if (route.track) return <Start key={JSON.stringify(route.track)} origin={route.track} hub={hub} />
-  const result = data?.targetDate === hub.date ? data : undefined
+  const result = data?.key === request ? data.value : undefined
   const batches = result?.batches ?? {}
   const all = result?.rows ?? []
   const keyword = search.trim().toLowerCase()
@@ -759,8 +807,7 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
     focused >= 0 ? Math.floor(focused / 12) : Math.min(page, Math.max(0, Math.ceil(visible.length / 12) - 1))
   const group = visible.slice(n * 12, n * 12 + 12)
   const selected = group.find((r) => r.batchId + '|' + r.securityId === chosen) ?? group[0]
-  const confirmed = counts.confirmed ?? 0
-  const settled = confirmed + (counts.expired ?? 0) + (counts.invalidated ?? 0)
+  const { confirmed, settled, rate } = reviewOutcomes(counts)
   async function advance() {
     setBusy(true)
     setProblem('')
@@ -866,7 +913,11 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
   const empty = (
     <div className="ih-no-results">
       <p>
-        {all.length ? '没有符合筛选条件的轮次。' : '截至当日暂无跟踪。可从方案看板选择名单，或直接发起。'}
+        {all.length
+          ? '没有符合筛选条件的轮次。'
+          : review
+            ? '此发起区间与观察日下没有对应的真实批次。'
+            : '截至当日暂无跟踪。可从方案看板选择名单，或直接发起。'}
       </p>
       {!!all.length && (
         <button onClick={() => apply({ status: '', pid: '', expiry: '', stage: '', search: '' })}>
@@ -880,6 +931,7 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
       <header className="ih-head ih-heading">
         <div>
           <p>
+            {review && '观察至 '}
             {hub.date} · {subset.length} 轮 · {new Set(subset.map((r) => r.securityId)).size} 只证券 ·{' '}
             {new Set(subset.map((r) => r.batchId)).size} 批
           </p>
@@ -923,6 +975,38 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
           )}
         </div>
       </header>
+      {review && !route.batchId && (
+        <div className="ih-actions ih-review-range">
+          <label>
+            发起区间{' '}
+            <input
+              aria-label="发起起日"
+              type="date"
+              value={startedFrom}
+              max={startedTo || hub.date}
+              onChange={(e) => apply({ startedFrom: e.target.value })}
+            />
+          </label>
+          <label>
+            至{' '}
+            <input
+              aria-label="发起终日"
+              type="date"
+              value={startedTo}
+              min={startedFrom}
+              onChange={(e) => apply({ startedTo: e.target.value })}
+            />
+          </label>
+          <select aria-label="发起来源" value={source} onChange={(e) => apply({ source: e.target.value })}>
+            <option value="">全部来源</option>
+            <option value="manual">手动发起</option>
+            <option value="automatic">自动发起</option>
+          </select>
+          <button onClick={() => apply({ startedFrom: '', startedTo: '', source: '' })}>
+            全部发起日与来源
+          </button>
+        </div>
+      )}
       {problem && (
         <p role="alert">
           {problem} <button onClick={hub.reload}>重新读取</button>
@@ -935,14 +1019,13 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
               已按条件结束 {settled} 轮 · 确认 {confirmed} 轮
             </h3>
             <p>
-              确认率 <strong>{settled ? ((100 * confirmed) / settled).toFixed(1) + '%' : '暂无分母'}</strong>{' '}
-              · 按确认、失效和到期合计
+              确认率 <strong>{rate}</strong> · 按确认、失效和到期合计
             </p>
           </div>
           <div>
             {!overview && <OutcomeBar counts={counts} />}
             <small>
-              等待与已推进 {waiting} 轮 · 证据不足 {counts.gap ?? 0} 轮 · 主动结束 {counts.stopped ?? 0} 轮
+              继续跟踪 {waiting} 轮 · 证据不足 {counts.gap ?? 0} 轮 · 主动结束 {counts.stopped ?? 0} 轮
             </small>
           </div>
         </section>

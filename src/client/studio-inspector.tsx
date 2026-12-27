@@ -6,7 +6,7 @@ import { useResultPage } from './hub-page.ts'
 import { messageOf } from './error.ts'
 import { query, type Hub, type Params } from './hub-model.ts'
 import { Differences, ParameterFields } from './hub-fields.tsx'
-import { MetricInputs } from './studio-library.tsx'
+import { MetricGroups, MetricInputs } from './studio-library.tsx'
 import { describeExpr } from './studio-expression.tsx'
 import { showValue, type Metric, type StudyRow, type Trial, type Study, type Value } from './studio-model.ts'
 
@@ -43,6 +43,15 @@ export function Evidence({
 }) {
   if (!value) return null
   const c = value.comparison
+  const operators: Record<string, string> = {
+    gt: '>',
+    gte: '≥',
+    lt: '<',
+    lte: '≤',
+    eq: '=',
+    ne: '≠',
+    between: '区间',
+  }
   const unit = c?.unit === '*' ? '' : c?.unit
   return (
     <div className="ih-evidence">
@@ -55,7 +64,7 @@ export function Evidence({
         {c && (
           <>
             <small>
-              实际 {showValue({ value: c.actual, unit: c.unit })} · {c.limits.length > 1 ? '区间' : '门槛'}{' '}
+              实际 {showValue({ value: c.actual, unit: c.unit })} · 判定条件 {operators[c.op] ?? c.op}{' '}
               {c.limits.join(' ～ ')}
               {unit}
             </small>
@@ -525,6 +534,7 @@ export function MetricDetail({
         {profile && (
           <>
             <h3>版本引用 · {profile.references.length}</h3>
+            <MetricGroups hub={hub} metric={m} />
             <div className="ih-actions">
               {profile.references.map((r) => (
                 <button

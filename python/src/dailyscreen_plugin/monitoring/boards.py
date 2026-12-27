@@ -158,7 +158,7 @@ def original_plan(key, part):
                 scope=dict(kind="pool"),schedule="close",enabled=True,stages=[])
 
 
-def breakdown(definition, rows):
+def condition_members(definition, rows):
     """只更改入选所用的条件，不改当日读数、公开状态或发布的原结论。"""
     from .composition import logic
     groups=[g for g in definition.get("groups",[]) if not g.get("paused")]
@@ -172,17 +172,24 @@ def breakdown(definition, rows):
                 hit=logic(g.get("mode","all"),parts)
                 result.append(not hit if g.get("exclude") and hit is not None else hit)
         return logic(definition.get("mode","all"),result)
-    near = {}
-    funnel = []
     seen=set()
     for c in tests:
         k = c["id"]
         seen.add(k)
-        near[k] = {sid for sid,r in rows.items() if r["matched"] is False
-                   and decide(r.get("tests",{}),omit=k) is True}
-        funnel.append(dict(id=k,name=c["name"],near=len(near[k]),
-                           passed=sum(r.get("tests",{}).get(k) is True for r in rows.values()),
-                           remaining=sum(decide(r.get("tests",{}),allow=seen) is True for r in rows.values())))
+        near = [sid for sid,r in rows.items() if r["matched"] is False
+                and decide(r.get("tests",{}),omit=k) is True]
+        passed = [sid for sid,r in rows.items() if r.get("tests",{}).get(k) is True]
+        remaining = [sid for sid,r in rows.items() if decide(r.get("tests",{}),allow=seen) is True]
+        yield c, near, passed, remaining
+
+
+def breakdown(definition, rows):
+    near = {}
+    funnel = []
+    for c, missing, passed, remaining in condition_members(definition, rows):
+        near[c["id"]] = set(missing)
+        funnel.append(dict(id=c["id"], name=c["name"], near=len(missing),
+                           passed=len(passed), remaining=len(remaining)))
     return near,funnel
 
 
@@ -192,6 +199,8 @@ def selected_slice(key,rows,definition,slice_id):
                    count=sum(r.get("public",{}).get(item["id"]) is True for r in rows.values()))
               for item in definition.get("public",[])]
     def matches(sid,item):
+        if slice_id == "focus":
+            return False  # 统计回查只读取明确指定的证券，避免携带同时入选的整份名单。
         if slice_id=="scope":
             return True
         if slice_id == "insufficient":
@@ -351,7 +360,7 @@ def board(conn, core, key, days, frames, payload, *, inputs=None):
 
 
 def read(core, operation, payload, *, trial=None):
-    from . import board_statistics, history
+    from . import board_statistics, history, statistics_window
 
     window = payload.get("chartDays", 0)
     if type(window) is not int or window not in (0, 20, 60, 120, 250):
@@ -392,6 +401,7 @@ def read(core, operation, payload, *, trial=None):
         floor, days = daily.calendar(conn, end, now)
         version = payload.get("version")
         if operation == STATISTICS:
+            statistics_window.check_cutoff(end, latest)
             stamp = board_statistics.snapshot_signature(conn, end)
         elif trial is not None:
             stamp, inputs, frame_data = trial

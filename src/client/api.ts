@@ -76,6 +76,7 @@ import {
   type StatsObservationItemsView,
   type StatsObservationKind,
 } from '../contracts/statistics.ts'
+import type { BusinessHistory } from '../contracts/statistics.ts'
 import { WENCAI_ASSISTANT_BASE, type WencaiAssistantDescriptor } from '../contracts/wencai.ts'
 import { noteWriteConflict } from './write-conflict.ts'
 
@@ -670,6 +671,12 @@ export async function fetchBusinessStats(input: {
     await request(`/stats/business?${query.toString()}`),
     '/stats/business',
   )
+}
+
+export async function fetchBusinessHistory(securityId:string, end:string, offset:number) {
+  const path='/stats/security/history'
+  const query=new URLSearchParams({securityId,end,offset:String(offset)})
+  return readJson<BusinessHistory>(await request(path+'?'+query),path)
 }
 
 /** 导入统计某个数字的构成：批次、按日去重导入、来源或重复行。 */

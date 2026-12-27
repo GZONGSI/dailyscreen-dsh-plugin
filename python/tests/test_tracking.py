@@ -29,6 +29,38 @@ def track(ids, **patch):
 
 
 class TrackingTests(HubBase):
+    def test_review_uses_start_source_and_first_terminal_step(self):
+        from dailyscreen_plugin.monitoring import references, tracking
+        with self.core.storage.transaction() as conn:
+            for i,day in enumerate(("2026-11-10","2026-11-11")):
+                batch=track([A],start=day,planId="steadyRise",planVersion=1)
+                step=dict(date=day,status="waiting",stage=0,stageName="等突破",age=0,entered=day,
+                          remaining=2,reason="等待")
+                bid="test-"+str(i)
+                tracking.create(conn,bid,batch,{A:step},day,automatic=bool(i))
+                tracking.put(conn,bid,A,dict(step,date="2026-11-12",status="confirmed"))
+                # 旧数据中的后续记录不应改写首次结局。
+                tracking.put(conn,bid,A,dict(step,date=TARGET,status="expired"))
+        before=self.core.storage.connection.total_changes
+        for brief in (False,True):
+            def report(**params):
+                return self.read("tracking",planId="steadyRise",brief=brief,**params)
+            self.assertEqual(report()["counts"],{"confirmed":2})
+            self.assertEqual(report(targetDate="2026-11-11")["counts"],{"waiting":2})
+            self.assertEqual(list(report(source="manual")["batches"]),["test-0"])
+            self.assertEqual(list(report(source="automatic",startedFrom="2026-11-11")["batches"]),["test-1"])
+            self.assertEqual(report(source="manual",startedFrom="2026-11-11")["rows"],[])
+            self.assertEqual(report(startedTo="2026-11-10")["counts"],{"confirmed":1})
+            self.assertTrue(all(r["current"]["date"]=="2026-11-12" for r in report()["rows"]))
+        snap = references.freeze(
+            self.core.storage.connection, self.clock.value, "test-0",
+            dict(kind="track", targetDate=TARGET, securityIds=[A]), None,
+        )
+        self.assertEqual([s["status"] for s in snap["timeline"][A]], ["waiting", "confirmed"])
+        self.assertEqual(before,self.core.storage.connection.total_changes)
+        with self.assertRaises(DomainError):
+            self.read("tracking",startedFrom=TARGET,startedTo="2026-11-11")
+
     def test_progress_and_publication_leave_writer_available_during_replay(self):
         from unittest.mock import patch
         from dailyscreen_plugin.monitoring import daily, history, tracking

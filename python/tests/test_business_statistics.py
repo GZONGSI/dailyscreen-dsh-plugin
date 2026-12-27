@@ -76,6 +76,33 @@ class BusinessStatisticsTest(ObservationTestBase):
     def series_of(self, view: dict) -> dict[str, dict]:
         return {entry["periodKey"]: entry for entry in view["series"]}
 
+    def test_three_sources_one_day_and_one_security_across_week_boundary(self):
+        self.import_sources("mon", [["000001","000001"],["000001"],["000001"]])
+        self.clock.advance(days=7)
+        self.import_sources("next", [["000001"]])
+        view=self.stats("2026-11-16","2026-11-23","week")
+        first,second=view["import"]["series"]
+        self.assertEqual((first["batches"],first["selections"],first["securities"],first["duplicateRows"]),(3,1,1,1))
+        self.assertEqual(second["securities"],1)
+        self.assertEqual(view["import"]["totals"]["securities"],1)
+
+    def test_security_history_pages_keep_original_times_and_group_moves(self):
+        self.build_dataset()
+        def read(end,**args):
+            return self.core.read("stats.security.history", dict(securityId="000001.SZ",end=end,**args))
+        monday=read("2026-11-16")
+        self.assertEqual([x["kind"] for x in monday["items"]],["import","import"])
+        friday=read("2026-11-20")
+        self.assertNotIn("2026-11-21",{x["day"] for x in friday["items"]})
+        self.assertTrue(any(x.get("after")=="dismissed" for x in friday["items"]))
+        saturday=read("2026-11-21")
+        moves=[x for x in saturday["items"] if x["day"]=="2026-11-21" and x["kind"]=="observation"]
+        self.assertEqual({(r["event"],r["name"]) for r in moves},{("leave","观察组B"),("join","观察组A")})
+        pages=[read("2026-11-21",offset=i,limit=2) for i in range(0,saturday["total"],2)]
+        self.assertEqual([r for page in pages for r in page["items"]],saturday["items"])
+        self.assertTrue(all(p["total"]==saturday["total"] for p in pages))
+        self.assertEqual(read("2026-11-15")["items"],[])
+
     def test_daily_import_counts_include_sources_duplicates_and_repeats(self) -> None:
         self.build_dataset()
         view = self.stats("2026-11-16", "2026-11-22")

@@ -1,7 +1,6 @@
 """使用已有会话引用保存业务对象，不把引用当成执行命令或证券授权。"""
 
 from datetime import date
-import json
 
 from . import boards, daily, history, parameters as p, tracking
 from .models import invalid, normalize_date
@@ -48,9 +47,9 @@ def freeze(conn, now, key, options, prepared):
     if kind == "track":
         batch = tracking.get(conn, key)
         rows = {}
-        for _, sid, body in tracking.steps(conn, day, key):
+        for _, sid, step in tracking.through_outcome(tracking.steps(conn, day, key)):
             if sid in ids:
-                rows.setdefault(sid, []).append(json.loads(body))
+                rows.setdefault(sid, []).append(step)
         if set(ids) != rows.keys():
             raise invalid("跟踪在判定日没有相应记录")
         batch["securityIds"] = list(dict.fromkeys(ids))

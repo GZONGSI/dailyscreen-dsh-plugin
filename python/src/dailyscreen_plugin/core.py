@@ -95,6 +95,7 @@ from .statistics.service import (
     READ_CLASSIFICATION_ITEMS as STATS_CLASSIFICATION_ITEMS,
     READ_IMPORT_ITEMS as STATS_IMPORT_ITEMS,
     READ_OBSERVATION_ITEMS as STATS_OBSERVATION_ITEMS,
+    READ_SECURITY_HISTORY as STATS_SECURITY_HISTORY,
     StatisticsService,
 )
 from .storage import DB_FILENAME, Storage
@@ -559,6 +560,8 @@ class Core:
             return self.statistics.read_classification_items(payload)
         if kind == STATS_OBSERVATION_ITEMS:
             return self.statistics.read_observation_items(payload)
+        if kind == STATS_SECURITY_HISTORY:
+            return self.statistics.read_security_history(payload)
         raise CoreError(
             protocol.ERR_UNKNOWN_READ_KIND,
             f"未知的只读查询 {kind!r}；支持：{', '.join(protocol.READ_KINDS)}",

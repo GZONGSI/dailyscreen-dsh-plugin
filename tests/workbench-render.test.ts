@@ -269,6 +269,7 @@ test('工作台重新挂载会更新页面残留的旧样式，主区和右栏�
     readFileSync(path.join(repoRoot, 'src/client/hub-board.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/hub-studio.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/hub-tracking.css'), 'utf8'),
+    readFileSync(path.join(repoRoot, 'src/client/performance.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/pagination.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/plugin-settings.css'), 'utf8'),
     readFileSync(path.join(repoRoot, 'src/client/select.css'), 'utf8'),

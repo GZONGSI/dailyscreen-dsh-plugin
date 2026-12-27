@@ -106,6 +106,7 @@ python -I ./cleanup.py purge "$HOME/.dsh/dailyscreen"
 
 - [样本读取](../python/tests/hub_sample.py)从本机 `.scratch/2026-12-26-secondary-screening/prototypes/investment-hub.html` 取 267 只证券的留存前复权收盘和成交量。开盘、最高和最低价用收盘填充，因子固定为 1，业务事件用独立夹具。复权变化、行情缺口和阶段边界另由 Python 测试覆盖。缺少原件时专项会说明跳过，不能把基础三榜检查计作真实样本回放。
 - 用 `pnpm run test:all`，再执行 `pnpm run pack:plugin`。同包依次执行 `pnpm run verify:stats`、`pnpm run verify:workbench` 和 `pnpm run host:verify`。各轮结束再复用隔离 Profile。统计专项默认以两端各自的新目录回放。要留存页面截图，可在运行前设置 `DAILYSCREEN_MONITORING_EVIDENCE_DIR`，结束后清除。涉及原生会话时还须在官方 Electron 实际窗口验证引用、确认及回执。
+- 统计复盘的[边界用例](../python/tests/test_plan_statistics.py)可用 `python -m pytest python/tests/test_plan_statistics.py -q` 单跑。五只证券核对严格小于、缺值、等额排序和双版本证据。双端统计专项用[自定义方案操作](../scripts/lib/performance-check.mjs)核对原发布、试调和分组，用[比较操作](../scripts/lib/comparison-check.mjs)核对交集、两类漏选和暂停方案的固定版本。12 月 23 日的缩量上限由 0.70 调为 0.80 后，当日全部符合由 8 只增至 11 只。[中枢操作](../scripts/lib/hub-check.mjs)另核对从业务分期进入同期方案和关联批次，再逐级返回原筛选。
 - 从 schema 43 验收时，把 `dailyscreen-dsh-plugin-0.9.0-core.181.tgz` 与本次候选留在 `.local/pkgs/`。运行 `pnpm run migration:verify --plans`。脚本仅在隔离的旧包 Web 环境生成三榜、自定义榜、未启用规则、原发布、引用和回执。升级并重开后比对原身份、启停、参数、可读性及备份，不读取日用业务库。
 
 ## 排障归因与上游检索

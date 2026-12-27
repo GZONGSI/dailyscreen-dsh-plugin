@@ -102,6 +102,7 @@ def catalog(conn, now):
         preferences=preferences,
         latest=latest,
         dates=dates,
+        calendarMonths=sorted(months),
     )
 
 

@@ -43,6 +43,10 @@ import { BarChart, LineChart, PieChart } from './stats-charts.tsx'
 import { resolveStatsPalette } from './stats-options.ts'
 import { badge, button, card, cardHeader, cardTitle, color, metricColor, errorText, note, row, stack, table, td, th, mono, textSize } from './theme.ts'
 import { useThemeVersion } from './theme-watch.ts'
+import type { Catalog } from './hub-model.ts'
+import { BusinessOverview, SamePeriod, type OpenPeriod } from './business-overview.tsx'
+import { BusinessRecords } from './business-records.tsx'
+import { BatchDialog } from './security-evidence.tsx'
 
 /** 明细每页条数；与 Core 默认页一致。 */
 const DETAIL_PAGE = 50
@@ -94,7 +98,7 @@ const CLASSIFICATION_BAR_ACTIONS: StatsClassificationActionKey[] = [
 
 const OTHER_ACTIONS = ['reclassified', 'skipped', 'left_groups', 'other'] as const
 
-type Domain = 'import' | 'classification' | 'observation'
+type Domain = 'overview' | 'import' | 'classification' | 'observation'
 
 type DetailRequest =
   | { domain: 'import'; metric: StatsImportMetric; range?: { start: string; end: string } }
@@ -125,6 +129,8 @@ interface DetailState {
 }
 
 export interface BusinessStatsProps {
+  catalog?: Catalog
+  onPeriod?: OpenPeriod
   /** 页签是否可见；隐藏时停止读取与轮询。 */
   active: boolean
   /** 工作台业务事实版本；变化时回读统计。 */
@@ -197,10 +203,15 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const startDate = props.range?.start ?? props.prefill?.startDate ?? shiftDate(beijingToday(), -(DEFAULT_DAYS - 1))
   const endDate = props.range?.end ?? props.prefill?.endDate ?? beijingToday()
   const [granularity, setGranularity] = React.useState<StatsGranularity>('day')
-  const [domain, setDomain] = React.useState<Domain>('import')
+  const [domain, setDomain] = React.useState<Domain>(props.onPeriod?'overview':'import')
+  const [periodKey, setPeriodKey]=React.useState('')
+  const [planId,setPlanId]=React.useState('')
+  const [batchId,openBatch]=React.useState('')
+  const [history,openHistory]=React.useState<{id:string;name:string}>()
   const [observationView, setObservationView] = React.useState<'operations' | 'market'>('operations')
   const groupColors = React.useContext(GroupColors)
-  const [groupId, setGroupId] = React.useState('')
+  const [chosenGroup, setGroupId] = React.useState('')
+  const groupId = domain==='observation'?chosenGroup:''
   const [summary, setSummary] = React.useState<{ key: string; view: BusinessStatsView } | null>(null)
   const summaryKey = JSON.stringify([startDate, endDate, granularity, groupId])
   const view = summary?.key === summaryKey ? summary.view : null
@@ -226,11 +237,14 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const closeDetail = React.useCallback((): void => {
     detailSeq.current += 1
     setDetail(null)
+    openHistory(undefined)
+    openBatch('')
   }, [])
 
   React.useEffect(() => {
     closeDetail()
-  }, [startDate, endDate, closeDetail])
+    setPeriodKey('')
+  }, [startDate, endDate, granularity, closeDetail])
 
   React.useEffect(() => {
     if (!props.active || props.prefill == null) return
@@ -411,9 +425,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     )
   }
 
-  const openClassificationList = (kind: 'securities' | 'enqueued'): void => {
+  const openClassificationList = (kind: 'securities' | 'enqueued',period?:StatsPeriod): void => {
     const labels = { securities: '归类涉及证券', enqueued: '首次入队候选' } as const
-    void loadDetail({ domain: 'classification', kind }, labels[kind], 0)
+    void loadDetail({ domain: 'classification', kind,range:period && {start:period.start,end:period.end} }, labels[kind], 0)
   }
 
   const openObservation = (kind: StatsObservationKind, period?: StatsPeriod): void => {
@@ -566,6 +580,17 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
 
   const importTotals = view?.import.totals ?? null
   const showDetail = detail !== null
+  const chosenPeriod=periods.find(p=>p.key===periodKey)
+  const stateAt=detail && 'stateAt' in detail.request ? detail.request.stateAt:undefined
+  const recordEnd=stateAt??detail?.range.end??endDate
+  const periodRangeForPlan=detail?{start:detail.range.start,end:recordEnd}:chosenPeriod??view?.range
+  const stockName=(item:{name:string;securityId:string|null})=><>
+    {securityName(item,props.onOpenSecurityDetail)}
+    {item.securityId && <button className="ds-monitor-security-name bs-history" type="button"
+      aria-label={'查看'+(item.name||item.securityId)+'的业务记录'}
+      onClick={()=>openHistory({id:item.securityId!,name:item.name})}>业务记录</button>}
+  </>
+  const batchLink=(id:string)=><button className="ds-monitor-security-name bs-batch" onClick={()=>openBatch(id)}>{id}</button>
 
   const renderImportDetail = (data: StatsImportItemsView): React.ReactElement => {
     if (data.total === 0) return <span style={note}>这个指标在所选范围与分桶内没有记录。</span>
@@ -582,7 +607,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {data.items.map((item) => item.kind === 'batch' ? (
                 <tr key={item.batchId}>
                   <td style={td}>{item.importDate}</td>
-                  <td style={{ ...td, ...mono }}>{item.batchId}</td>
+                  <td style={{ ...td, ...mono }}>{batchLink(item.batchId)}</td>
                   <td style={td}>{item.sourceName}</td>
                   <td style={td}>{item.sourceKind}</td>
                   <td style={td}>{item.parsedCount}</td>
@@ -611,9 +636,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                   <td style={td}>{item.code}
                     <AttachReferenceButton securityId={item.securityId} code={item.code} name={item.name} source="candidate-list" filters={detailFilters} hideUnavailable />
                   </td>
-                  <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+                  <td style={td}>{stockName(item)}</td>
                   <td style={td}>{item.sourceName || '—'}</td>
-                  <td style={{ ...td, ...mono }}>{item.batchId}</td>
+                  <td style={{ ...td, ...mono }}>{batchLink(item.batchId)}</td>
                 </tr>
               ) : null)}
             </tbody>
@@ -630,7 +655,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {data.items.map((item, index) => item.kind === 'duplicate' ? (
                 <tr key={`${item.batchId}:${item.rowNo}:${index}`}>
                   <td style={td}>{item.importDate}</td>
-                  <td style={{ ...td, ...mono }}>{item.batchId}</td>
+                  <td style={{ ...td, ...mono }}>{batchLink(item.batchId)}</td>
                   <td style={td}>{item.sourceName}</td>
                   <td style={td}>{item.rowNo + 1}</td>
                   <td style={td}>{item.rawCode}</td>
@@ -659,7 +684,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                     )}
                     <AttachReferenceButton securityId={item.securityId} code={item.code} name={item.name} source="candidate-list" filters={detailFilters} hideUnavailable />
                   </td>
-                  <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+                  <td style={td}>{stockName(item)}</td>
                   <td style={td}>{item.firstSelectedOn ?? '—'}</td>
                   <td style={td}>{item.dates.join('、')}</td>
                   <td style={td}>{item.sourceCount}</td>
@@ -685,7 +710,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                       </button>
                     )}
                   </td>
-                  <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+                  <td style={td}>{stockName(item)}</td>
                   <td style={td}>{item.dates.join('、')}</td>
                   <td style={td}>{item.selectionCount}</td>
                 </tr>
@@ -710,7 +735,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                     </button>
                   )}
                 </td>
-                <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+                <td style={td}>{stockName(item)}</td>
                 <td style={td}>{item.firstSelectedOn ?? '—'}</td>
                 <td style={td}>{item.selectionCount}</td>
                 <td style={td}>{item.sourceCount}（{item.sources.map((source) => source.sourceName || source.batchId).join('、') || '—'}）</td>
@@ -762,7 +787,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
         <tr key={`${item.candidateId}:${item.actedAt}:${item.action}`}>
           <td style={td}>{formatTime(item.actedAt)}</td>
           {security}
-          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+          <td style={td}>{stockName(item)}</td>
           <td style={td}>{STATS_ACTION_LABELS[item.action] ?? '状态待确认'}</td>
           <td style={td}>{candidateStateName(item.fromState)} → {candidateStateName(item.toState)}</td>
           <td style={td}>{item.actorId || '—'}</td>
@@ -773,7 +798,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       return (
         <tr key={`${item.securityId}:${item.lastActedAt}`}>
           {security}
-          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+          <td style={td}>{stockName(item)}</td>
           <td style={td}>{item.actions}</td>
           <td style={td}>{STATS_ACTION_LABELS[item.lastAction] ?? '状态待确认'}</td>
           <td style={td}>{formatTime(item.lastActedAt)}</td>
@@ -786,7 +811,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
         <tr key={`${item.candidateId}:${item.firstSeen}`}>
           <td style={td}>{item.firstSeen}</td>
           {security}
-          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+          <td style={td}>{stockName(item)}</td>
           <td style={td}>{item.state === null ? '未知' : STATS_STATE_LABELS[item.state]}</td>
           <td style={td}>{item.queueOrder}</td>
         </tr>
@@ -795,7 +820,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     return (
       <tr key={`${item.candidateId}:${item.since}`}>
         {security}
-        <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+        <td style={td}>{stockName(item)}</td>
         <td style={td}>{STATS_STATE_LABELS[item.state] ?? '状态待确认'}</td>
         <td style={td}>{item.since}</td>
         <td style={td}>{item.queueOrder}</td>
@@ -840,7 +865,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             )}
             {reference}
           </td>
-          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+          <td style={td}>{stockName(item)}</td>
           <td style={td}>
             {item.groups.map((group) => group.deleted ? `${group.name}（已删除）` : group.name).join('、') || '—'}
           </td>
@@ -859,7 +884,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             )}
             {reference}
           </td>
-          <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+          <td style={td}>{stockName(item)}</td>
           <td style={td}>{item.fromGroups.map((group) => group.name).join('、')}</td>
           <td style={td}>{item.toGroups.map((group) => group.name).join('、')}</td>
           <td style={td}>{item.changedAt}</td>
@@ -881,7 +906,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           )}
           {reference}
         </td>
-        <td style={td}>{securityName(item, props.onOpenSecurityDetail)}</td>
+        <td style={td}>{stockName(item)}</td>
         <td style={td}>{item.event === 'join' ? '加入' : '移出'} · {MEMBERSHIP_REASON_LABELS[item.reason] ?? '状态待确认'}</td>
       </tr>
     )
@@ -928,7 +953,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
           </div>
           {view === null ? null : (
             <details className="ds-monitor-disclosure">
-              <summary>统计口径与覆盖{!view[domain].coverage.complete ? ' · 当前分类历史有缺口' : ''}{partialPeriods.length > 0 ? ` · ${partialPeriods.length} 个部分周期` : ''}</summary>
+              <summary>统计口径与覆盖{(domain==='overview'?[view.import,view.classification,view.observation]:[view[domain]]).some(v=>!v.coverage.complete) ? ' · 当前分类历史有缺口' : ''}{partialPeriods.length > 0 ? ` · ${partialPeriods.length} 个部分周期` : ''}</summary>
               <div style={{ ...stack, gap: 2 }}>
               <span style={note}>导入按导入日，归类与观察组按操作日（含周末）。</span>
               <span style={note}>
@@ -952,6 +977,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
 
         <nav className="ds-monitor-toolbar" aria-label="业务统计分类切换">
           {([
+            ['overview','业务概览'],
             ['import', '导入'],
             ['classification', '归类'],
             ['observation', '观察组'],
@@ -963,7 +989,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               {label}
             </button>
           ))}
-          {view === null || domain === 'import' ? null : (
+          {view === null || domain === 'import' || domain==='overview' ? null : (
             <label className="ds-monitor-field">
               <span style={note}>期末时点</span>
               <select value={statePeriodKey} onChange={(event) => setStatePeriodKey(event.target.value)}>
@@ -974,6 +1000,15 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
             </label>
           )}
         </nav>
+        {periodRangeForPlan && props.catalog && props.onPeriod && <div className="ds-monitor-toolbar bs-period-bar">
+          {!detail && <select aria-label="同期区间" value={chosenPeriod?.key??''} onChange={e=>setPeriodKey(e.target.value)}>
+            <option value="">整个业务区间</option>
+            {periods.map(p=><option value={p.key} key={p.key}>{periodRange(p)}</option>)}
+          </select>}
+          <SamePeriod range={periodRangeForPlan} catalog={props.catalog} open={props.onPeriod} plan={planId} setPlan={setPlanId}/>
+        </div>}
+        {props.active && batchId && <BatchDialog id={batchId} onClose={()=>openBatch('')}/>}
+        {props.active && history && <BusinessRecords {...history} end={recordEnd} close={()=>openHistory(undefined)}/>}
 
         {view === null ? (
           <section style={card}>
@@ -982,6 +1017,10 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
         ) : (
           <>
             <div className="ds-monitor-flow ds-stats-summary" hidden={showDetail}>
+            {domain==='overview' && <BusinessOverview view={view} palette={palette} selected={periodKey}
+              choose={p=>{setPeriodKey(p.key);detailOrigin.current=null}}
+              imports={openImport} actions={openActions} classified={openClassificationList} states={openStates}
+              backlog={openBacklog} observations={openObservation} members={openObservationMembers}/>}
             {domain === 'import' ? (
               <section style={stack} aria-label="导入统计">
                 <section style={card}>

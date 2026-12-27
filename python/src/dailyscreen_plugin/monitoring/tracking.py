@@ -367,7 +367,7 @@ def prepare(conn, target, data=None, archive=None):
 def get(conn, bid, *, include_origin=True):
     # 原始成员证据只在查看完整记录、复制方案和继续推进时使用。
     body = "body" if include_origin else "json_remove(body, '$.origin')"
-    row = conn.execute(f"SELECT {body},subscribed FROM track_batches WHERE id=?", (bid,)).fetchone()
+    row = conn.execute(f"SELECT {body},subscribed,automatic FROM track_batches WHERE id=?", (bid,)).fetchone()
     if not row:
         raise invalid("跟踪批次不存在")
     pref = conn.execute("SELECT body FROM hub_preferences WHERE id=?", (bid,)).fetchone()
@@ -380,7 +380,7 @@ def get(conn, bid, *, include_origin=True):
         rows = frame.get(batch["planId"], {}).get("rows", {})
         for sid in missing & rows.keys():
             batch["origin"][sid]["readings"] = rows[sid]["readings"]
-    return dict(batch, batchId=bid, subscribed=bool(row[1]), events=events)
+    return dict(batch, batchId=bid, subscribed=bool(row[1]), automatic=bool(row[2]), events=events)
 
 
 def create(conn, bid, batch, entries, stamp, automatic=False):
@@ -533,19 +533,41 @@ def steps(conn, day, bid=None, sid=None):
     )
 
 
+def through_outcome(source):
+    """按日读取到每轮首次结局，复盘和会话引用使用同一条时间线。"""
+    ended = set()
+    for bid,sid,raw in source:
+        if (bid,sid) in ended:
+            continue
+        step=json.loads(raw)
+        if step["status"] in CLOSED:
+            ended.add((bid,sid))
+        yield bid,sid,step
+
+
 def report(core, conn, now, data):
     day = normalize_date(data.get("targetDate") or p.latest(conn, now), "判定日")
     if day > (p.latest(conn, now) or ""):
         raise invalid("请选择已收盘日期")
     brief = data.get("brief") is True
     batch_id, security_id = data.get("batchId"), data.get("securityId")
-    timeline_only = bool(data.get("timelineOnly") and batch_id and security_id and not data.get("planId"))
+    start = normalize_date(data["startedFrom"], "发起起日") if data.get("startedFrom") else None
+    end = normalize_date(data["startedTo"], "发起终日") if data.get("startedTo") else None
+    source_filter = data.get("source") or ""
+    if start and end and start>end:
+        raise invalid("发起终日不能早于发起起日")
+    if source_filter not in ("", "manual", "automatic"):
+        raise invalid("请选择手动或自动发起")
+    timeline_only = bool(data.get("timelineOnly") and batch_id and security_id and
+                         not (data.get("planId") or source_filter or start or end))
     if brief:
         # 进度列表只看每轮截至判定日的最后一步，时间线按选中的批次与证券读取。
         source = conn.execute(
             """SELECT batch_id, security_id, body FROM track_steps
                WHERE (batch_id, security_id, day) IN (
-                 SELECT batch_id, security_id, MAX(day) FROM track_steps
+                 SELECT batch_id, security_id, COALESCE(
+                    MIN(CASE WHEN status IN ('confirmed','expired','invalidated','stopped') THEN day END),
+                    MAX(day)) FROM track_steps
                  WHERE day<=? AND (? IS NULL OR batch_id=?) AND (? IS NULL OR security_id=?)
                  GROUP BY batch_id, security_id
                )""",
@@ -554,8 +576,8 @@ def report(core, conn, now, data):
     else:
         source = steps(conn, day, batch_id, security_id)
     logs = defaultdict(list)
-    for bid, sid, raw in source:
-        logs[bid, sid].append(json.loads(raw))
+    for bid, sid, step in through_outcome(source):
+        logs[bid, sid].append(step)
     labels = core.catalog.names_for(list({k[1] for k in logs}))
     months = market.calendar_months(conn)
     batches = {}
@@ -564,6 +586,10 @@ def report(core, conn, now, data):
         if bid not in batches:
             batches[bid] = {} if timeline_only else get(conn, bid, include_origin=not brief)
         batch = batches[bid]
+        if (start and batch["start"]<start) or (end and batch["start"]>end):
+            continue
+        if source_filter and batch["automatic"] != (source_filter == "automatic"):
+            continue
         current = as_of(timeline[-1], months, day)
         if data.get("planId") and data["planId"] != batch.get("planId"):
             continue
@@ -582,7 +608,7 @@ def report(core, conn, now, data):
         # 从今日关注带着证券进入本批次时，一并读回该轮时间线，避免等列表后再取。
         row = next((r for r in rows if r["securityId"] == focus), None)
         if row:
-            timeline = [json.loads(raw) for _, _, raw in steps(conn, day, batch_id, focus)]
+            timeline = [step for _, _, step in through_outcome(steps(conn, day, batch_id, focus))]
             row.update(timeline=timeline, current=as_of(timeline[-1], months, day))
     return dict(
         targetDate=day,

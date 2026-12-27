@@ -82,6 +82,17 @@ test('四条统计路由都要求合法 start/end，校验失败不进入 Core',
   }
 })
 
+test('单证券业务时间线要求证券与截止日并透传分页，不受区间起日影响', async () => {
+  reads.length=0
+  for(const q of ['end=2026-11-21','securityId=000001.SZ','securityId=000001.SZ&end=x','securityId=000001.SZ&end=2026-11-21&limit=-1']){
+    assert.equal((await fetch(url('/stats/security/history?'+q))).status,400)
+  }
+  assert.equal(reads.length,0)
+  const page=await fetch(url('/stats/security/history?securityId=000001.SZ&end=2026-11-21&offset=5&limit=5'))
+  assert.equal(page.status,200)
+  assert.deepEqual(reads.at(-1),{kind:'stats.security.history',input:{securityId:'000001.SZ',end:'2026-11-21',offset:5,limit:5}})
+})
+
 test('GET /stats/business 透传日期与可选 granularity/groupId；默认粒度不透传', async () => {
   reads.length = 0
 

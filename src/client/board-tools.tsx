@@ -114,17 +114,21 @@ export function tunePlan(plan: Plan, params: Params) {
 
 export function Tune({
   hub,
+  restored,
   window,
   onTrial,
 }: {
   hub: Hub
+  restored?: Params
   window: { slice: string; chartDays: number }
   onTrial: (p?: Params, board?: Board) => void
 }) {
   const p = hub.plan
   const r = ruleFor(hub.catalog, p)
   // 同一规则在别处调参时，仅保留用户碰过的字段。旧预览不可用于新版本。
-  const [edits, setEdits] = React.useState<Params>({})
+  const [edits, setEdits] = React.useState<Params>(() =>
+    Object.fromEntries(Object.entries(restored ?? {}).filter(([k, value]) => value !== p.params[k])),
+  )
   const values = { ...p.params, ...edits }
   const [trial, setPreview] = React.useState<Preview>()
   const preview = trial?.before?.version === p.version ? trial : undefined
@@ -173,7 +177,7 @@ export function Tune({
         <HubIcon name="adjust" />
         条件与试调
       </button>
-      {preview && !editing && (
+      {(preview || restored) && !editing && (
         <button disabled={busy} onClick={reset}>
           退出试调
         </button>
@@ -314,7 +318,9 @@ export function SlicePicker({
           ...funnel.map((t) => ['near:' + t.id, '仅差' + t.name, t.near]),
           ...(board.public ?? []).map((t) => ['public:' + t.id, t.name, t.count]),
           ['unknown', '数据缺口', board.gaps.length],
-          ...(count.insufficient || slice === 'insufficient' ? [['insufficient', '样本不足', count.insufficient]] : []),
+          ...(count.insufficient || slice === 'insufficient'
+            ? [['insufficient', '样本不足', count.insufficient]]
+            : []),
           ['scope', '全部范围', count.subjects],
         ]
       : []

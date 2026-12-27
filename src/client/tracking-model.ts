@@ -177,6 +177,12 @@ export function initialTrack(catalog: Catalog, origin: TrackSource, day: string)
 export function active(s: Status) {
   return s === 'waiting' || s === 'advanced' || s === 'gap'
 }
+
+export function reviewOutcomes(counts: Tracking['counts']) {
+  const confirmed = counts.confirmed ?? 0
+  const settled = confirmed + (counts.expired ?? 0) + (counts.invalidated ?? 0)
+  return { confirmed, settled, rate: settled ? ((100 * confirmed) / settled).toFixed(1) + '%' : '暂无分母' }
+}
 export function resolve(v: Scalar | undefined, params: Params) {
   return typeof v === 'string' ? params[v.slice(1)] : v
 }

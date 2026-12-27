@@ -7,6 +7,7 @@ from .models import (
     READ_CLASSIFICATION_ITEMS,
     READ_IMPORT_ITEMS,
     READ_OBSERVATION_ITEMS,
+    READ_SECURITY_HISTORY,
 )
 from .service import StatisticsService
 
@@ -15,5 +16,6 @@ __all__ = [
     "READ_CLASSIFICATION_ITEMS",
     "READ_IMPORT_ITEMS",
     "READ_OBSERVATION_ITEMS",
+    "READ_SECURITY_HISTORY",
     "StatisticsService",
 ]

@@ -64,6 +64,7 @@ const MARKET_STATUS_PATH = `${API_PREFIX}/market/status`
 const MARKET_SERIES_PATH = `${API_PREFIX}/market/series`
 const MARKET_UPDATE_PATH = `${API_PREFIX}/market/update`
 const STATS_BUSINESS_PATH = `${API_PREFIX}/stats/business`
+const STATS_SECURITY_HISTORY_PATH = `${API_PREFIX}/stats/security/history`
 const STATS_IMPORT_ITEMS_PATH = `${API_PREFIX}/stats/import/items`
 const STATS_CLASSIFICATION_ITEMS_PATH = `${API_PREFIX}/stats/classification/items`
 const STATS_OBSERVATION_ITEMS_PATH = `${API_PREFIX}/stats/observation/items`
@@ -726,6 +727,19 @@ async function dispatch(
     const groupId = optionalQuery(url, 'groupId')
     if (groupId !== undefined) input.groupId = groupId
     writeJson(res, 200, await runtime.read('stats.business', input))
+    return
+  }
+
+  if (path === STATS_SECURITY_HISTORY_PATH) {
+    if (!requireMethod(req, 'GET', res)) return
+    const end=queryDate(url,'end')
+    if(!end)throw new HttpError(400,'invalid-input','缺少 end 查询参数（YYYY-MM-DD）')
+    writeJson(res, 200, await runtime.read('stats.security.history', {
+      securityId: requiredQuery(url, 'securityId'),
+      end,
+      offset: queryInteger(url, 'offset', 0, 0, 1_000_000),
+      limit: queryInteger(url, 'limit', STATS_ITEM_PAGE, 1, STATS_ITEM_PAGE_MAX),
+    }))
     return
   }
 

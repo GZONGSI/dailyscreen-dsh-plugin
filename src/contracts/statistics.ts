@@ -46,10 +46,7 @@ export const STATS_CLASSIFICATION_ACTIONS = [
 export type StatsClassificationAction = (typeof STATS_CLASSIFICATION_ACTIONS)[number]
 
 /** `byAction` 里额外记录未识别的历史动作，避免总数与构成不一致。 */
-export const STATS_CLASSIFICATION_ACTION_KEYS = [
-  ...STATS_CLASSIFICATION_ACTIONS,
-  'other',
-] as const
+export const STATS_CLASSIFICATION_ACTION_KEYS = [...STATS_CLASSIFICATION_ACTIONS, 'other'] as const
 export type StatsClassificationActionKey = (typeof STATS_CLASSIFICATION_ACTION_KEYS)[number]
 
 /** 期末状态分布采用的业务状态；`other` 兜住未知状态。 */
@@ -93,13 +90,7 @@ export const STATS_OBSERVATION_KINDS = ['joins', 'leaves', 'moved', 'members'] a
 export type StatsObservationKind = (typeof STATS_OBSERVATION_KINDS)[number]
 
 /** 归类明细的读取方式；`backlog` 是「待归类 + 稍后处理」的期末清单。 */
-export const STATS_CLASSIFICATION_KINDS = [
-  'actions',
-  'states',
-  'backlog',
-  'securities',
-  'enqueued',
-] as const
+export const STATS_CLASSIFICATION_KINDS = ['actions', 'states', 'backlog', 'securities', 'enqueued'] as const
 export type StatsClassificationDetailKind = (typeof STATS_CLASSIFICATION_KINDS)[number]
 
 /** 统计日期范围（含首尾）。 */
@@ -255,6 +246,29 @@ export interface BusinessStatsView {
 }
 
 // --- 明细 ---
+
+export type SecurityEvent = { day: string; at: string } & (
+  | { kind: 'import'; id: string; name: string }
+  | {
+      kind: 'classification'
+      id: number
+      action: StatsClassificationActionKey
+      before: StatsStateKey | null
+      after: StatsStateKey | null
+    }
+  | { kind: 'observation'; id: number; event: 'join' | 'leave'; name: string; reason: string }
+)
+
+export type BusinessHistory = {
+  securityId: string
+  end: string
+  total: number
+  limit: number
+  offset: number
+  classificationFrom: string | null
+  observationGap: string | null
+  items: SecurityEvent[]
+}
 
 /** 批次明细：与导入汇总的「发布批次」数字对应。 */
 export interface StatsImportBatchItem {

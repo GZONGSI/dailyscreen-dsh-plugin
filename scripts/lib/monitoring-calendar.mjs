@@ -15,7 +15,9 @@ export function pickMonitoringDates(evaluate, start, end = start, surface = 'mai
     const reset = button('重置') ?? button('单日')
     reset.click()
     await tick()
-    if (dates.length > 1) button('区间').click()
+    // 窄栏自然日没有重置，切到区间会沿用单日作为起点。先选第一日再切换。
+    const keepFirst = dates.length > 1 && !button('重置') && !panel.querySelector('.ds-date-legend')
+    if (dates.length > 1 && !keepFirst) button('区间').click()
     await tick()
     for (const date of dates) {
       const [year, month] = date.split('-').map(Number)
@@ -33,6 +35,10 @@ export function pickMonitoringDates(evaluate, start, end = start, surface = 'mai
       await tick()
       panel.querySelector('[data-candidate-day="' + date + '"]').click()
       await tick()
+      if (keepFirst && date === dates[0]) {
+        button('区间').click()
+        await tick()
+      }
     }
     button('应用').click()
     await tick()

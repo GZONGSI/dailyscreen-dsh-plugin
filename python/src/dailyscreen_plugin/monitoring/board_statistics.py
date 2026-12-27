@@ -7,12 +7,13 @@ from time import monotonic
 from uuid import uuid4
 
 from collections import Counter, defaultdict
-from datetime import date
 from functools import lru_cache
 from statistics import mean, median
 
 from . import boards, builtin, daily
-from .models import invalid, normalize_date
+from . import follow_statistics, ranking_statistics, reading_statistics, statistics_samples, statistics_window
+from .condition_statistics import Conditions, definition
+from .models import invalid
 
 HORIZONS = (5, 10, 20, 30, 60, 120)
 GAPS = {
@@ -68,7 +69,7 @@ def summarize(rows):
     )
 
 
-def performance(storage, days, events, horizons):
+def performance(storage, days, events, horizons, primary, paths, targets, cycles):
     periods = daily.suspensions(storage.connection)
 
     @lru_cache(None)
@@ -79,41 +80,53 @@ def performance(storage, days, events, horizons):
     result = {}
     for h in horizons:
         rows = []
-        for pos, (i, (pool, signals, warning)) in enumerate(events.items()):
+        for pos, (i, (pool, selected, extra, warning)) in enumerate(events.items()):
             yield dict(stage=f"{h} 日表现", done=pos, total=len(events))
-            if i + h >= len(days):
-                rows.extend(dict(index=idx, securityId=sid, excluded="未到期") for sid, idx in signals)
+            members = extra if h == primary else selected
+            if not members:
                 continue
-            outcomes = {
-                sid: path_result(bars(sid)[i : i + h + 1])
-                for sid, r in pool.items()
-                if not r["scope"]["scopeGap"]
-            }
+            mature = i + h < len(days)
+            outcomes = (
+                {sid: path_result(bars(sid)[i : i + h + 1]) for sid, known in pool.items() if known}
+                if mature
+                else {}
+            )
             values = [o["returnPct"] for o in outcomes.values() if "returnPct" in o]
             benchmark = median(values) if values and not warning and len(outcomes) == len(pool) else None
-            for sid, idx in signals:
-                outcome = outcomes[sid]
+            for sid, idx in members.items():
+                outcome = outcomes.get(sid, dict(excluded="业务依据不足" if mature else "未到期"))
                 relative = (
                     outcome["returnPct"] - benchmark
                     if "returnPct" in outcome and benchmark is not None
                     else None
                 )
-                rows.append(
-                    dict(
-                        index=idx,
-                        securityId=sid,
-                        **outcome,
-                        benchmark=benchmark,
-                        relative=relative,
-                        pool=len(pool),
-                        available=len(values),
-                    )
+                event = dict(
+                    index=idx,
+                    securityId=sid,
+                    **outcome,
+                    benchmark=benchmark,
+                    relative=relative,
+                    pool=len(pool),
+                    available=len(values),
                 )
+                if h == primary:
+                    paths[idx] = event
+                    if targets and sid in selected and "returnPct" in event:
+                        event["touches"] = follow_statistics.touches(
+                            bars(sid)[i : i + h + 1], targets, cycles.get(idx)
+                        )
+                if sid in selected:
+                    rows.append(event)
         result[h] = summarize(rows)
     return result
 
 
+VERSION_CHANGE = object()
+
+
 def transition(key, item, params, next_item):
+    if next_item is VERSION_CHANGE:
+        return "跨版不可比"
     if not next_item or next_item["matched"] is None:
         return "出范围或缺数据"
     if key == "volumeMove":
@@ -123,6 +136,8 @@ def transition(key, item, params, next_item):
     if next_item["matched"]:
         return "持续"
     m = next_item["readings"]
+    if any(m.get(k, {}).get("value") is None for k in ("slopePct", "residualPct")):
+        return "出范围或缺数据"
     slope = not builtin.reached(m["slopePct"]["value"], params["slopePct"])
     noise = not builtin.reached(params["residualPct"], m["residualPct"]["value"])
     return "两项同时退出" if slope and noise else "斜率不足" if slope else "波动超限"
@@ -134,6 +149,8 @@ def repair_progress(m, goal, limit, following):
     for elapsed, r in following:
         if m["age"]["value"] + elapsed > limit:
             return "超期", None
+        if r is VERSION_CHANGE:
+            return "跨版不可比", None
         if not r or r["matched"] is None:
             return "出范围或缺数据", None
         n = r["readings"]
@@ -154,43 +171,44 @@ def calculate(core, now, key, days, floor, payload):
         or any(type(h) != int or h not in HORIZONS for h in horizons)
     ):
         raise invalid("请选择 5、10、20、30、60、120 日")
-    if payload.get("start"):
-        start = date.fromisoformat(normalize_date(payload["start"], "start"))
-        if start < floor or start > days[-1]:
-            raise invalid("请选择已覆盖的统计区间，或先补齐交易日历")
-        days = [d for d in days if d >= start]
-    else:
-        period = payload.get("period", 20)
-        if type(period) != int or period <= 0:
-            raise invalid("交易日数须为正整数")
-        days = days[-period:]
+    horizons = sorted(set(horizons))
+    primary = 5 if 5 in horizons else horizons[0]
+    days, observation = statistics_window.interval(days, floor, payload, primary)
     version = payload.get("version")
     filters = payload.get("filters", {})
     if not isinstance(filters, dict) or not all(isinstance(v, str) for v in filters.values()):
         raise invalid("请核对筛选条件")
-    frames = []
-    for i, day in enumerate(days):
-        # 其它榜仅参与同日重叠，不留其完整逐股测量值。
-        frame = boards.frame(core.storage, day, now, version, selected=key)
-        for peer, part in frame.items():
-            for sid, row in part["rows"].items():
-                if peer != key:
-                    part["rows"][sid] = {"matched": row["matched"]}
-                else:
-                    row.pop("basis", None)
-        frames.append(frame)
-        yield dict(stage="每日截面", done=i + 1, total=len(days))
-    ids = {sid for frame in frames if key in frame for sid in frame[key]["rows"]}
-    names = core.catalog.names_for(sorted(ids))
+    view = payload.get("view", "overview")
+    adjust = payload.get("adjust")
+    selected_list = payload.get("list", "changed")
+    if selected_list not in ("matched", "changed") or view not in ("overview", "conditions", "ranking"):
+        raise invalid("请核对分析视图及名单")
+    if adjust is not None:
+        view = "conditions"
+    conditions = Conditions(adjust) if view == "conditions" else None
+    table = reading_statistics.ReadingTable()
+    targets = follow_statistics.thresholds(payload) if view == "overview" else None
+    cycles = {}
+    cycle_keys = {}
+    frames = statistics_window.capture_days(core, key, now, days, version, adjust, view == "overview")
+    versions = {}
 
-    @lru_cache(None)
+    @lru_cache(12)
     def comparable(i, v):
-        part = frames[i].get(key)
-        if not part:
+        # 历史实际的后续状态必须来自原发布。换版时单列，固定版回算仍可连续比较。
+        next_part = boards.frame(core.storage, observation[i], now, version, only=key).get(key)
+        if not next_part:
             return {}
-        if part["version"] != v:
-            part = boards.frame(core.storage, days[i], now, v, only=key)[key]
-        return part["rows"]
+        if next_part["version"] != v:
+            warnings.append(
+                f"{observation[i]} 使用方案 v{next_part['version']}，与判定日 v{v} 跨版不可比。可选定版本统一回算。"
+            )
+            return None
+        return next_part["rows"]
+
+    def subsequent(i, v, sid):
+        rows = comparable(i, v)
+        return VERSION_CHANGE if rows is None else rows.get(sid)
 
     samples = []
     groups = defaultdict(lambda: defaultdict(list))
@@ -198,8 +216,11 @@ def calculate(core, now, key, days, floor, payload):
     events = {}
     durations = defaultdict(list)
     signal_counts = Counter()
+    kinds = set()
     warnings = []
-    for i, (day, frame) in enumerate(zip(days, frames)):
+    if not payload.get("start") and len(days) < payload.get("period", 20):
+        warnings.append(f"可用连续交易日历不足，实际只覆盖 {len(days)} 个判定日。")
+    for i, (day, (frame, alternative)) in enumerate(zip(days, frames)):
         yield dict(stage="信号与转移", done=i, total=len(days))
         part = frame.get(key)
         label = day.isoformat()
@@ -209,6 +230,8 @@ def calculate(core, now, key, days, floor, payload):
         if warning := part["coverage"].get("scopeWarning"):
             warnings.append(warning)
         hits = []
+        selected = {}
+        indices = {}
         matched = []
         assessed = []
         subjects = []
@@ -217,57 +240,43 @@ def calculate(core, now, key, days, floor, payload):
         params = part["params"]
         rule = params.get("plan", {}).get("ruleId", key)
         pool = part["rows"]
+        names = core.catalog.names_for(list(pool))
+        plan = boards.original_plan(key, part)
+        if v not in versions:
+            spec = definition(plan, part)
+            versions[v] = dict(plan=plan, fields=spec.get("params", {}), dates=[], count=0)
+            cycle_keys[v] = follow_statistics.cycle_fields(spec, plan["params"])
+        versions[v]["dates"].append(label)
         for sid, item in pool.items():
+            kind = boards.kind(key, item)
+            kinds.add(kind)
             if not boards.matches_board_filters(item, key, filters, names):
                 continue
             idx = len(samples)
             subjects.append(idx)
-            kind = boards.kind(key, item)
+            indices[sid] = idx
             samples.append(
                 dict(
                     date=label,
+                    dayIndex=i,
+                    matched=item["matched"],
+                    changed=item["changed"],
                     securityId=sid,
                     name=names.get(sid, sid),
                     version=v,
+                    ruleId=rule,
+                    ruleVersion=plan["ruleVersion"],
                     evaluationId=part.get("evaluationId"),
                     kind=kind,
                     reason=item["reason"],
                 )
             )
-            if item["matched"] is None:
-                if item["status"] == "insufficient":
-                    groups["insufficient"]["样本不足"].append(idx)
-                else:
-                    groups["gaps"][GAPS.get(item["status"], "未知")].append(idx)
-                continue
-            assessed.append(idx)
-            if rule not in builtin.DEFAULTS:
-                if item["matched"]:
-                    groups["命中类型"][kind].append(idx)
-                    if item["changed"] is not None:
-                        groups["条件变化"]["新进入" if item["changed"] else "持续符合"].append(idx)
-                elif item.get("priorMatch") is True:
-                    groups["条件变化"]["退出"].append(idx)
-            if not item["matched"]:
-                continue
-            matched.append(idx)
-            m = item["readings"]
+            if item[selected_list] is True:
+                selected[sid] = idx
+                if targets and cycle_keys[v]:
+                    cycles[idx] = follow_statistics.reference(cycle_keys[v], item["readings"])
             if item["changed"] is None:
                 groups["uncertain"]["信号未知"].append(idx)
-            if rule == "steadyRise":
-                streak = m["streak"]["value"]
-                bucket = (
-                    "1 日"
-                    if streak == 1
-                    else "2–5 日"
-                    if streak <= 5
-                    else "6–10 日"
-                    if streak <= 10
-                    else "11 日以上"
-                )
-                if item.get("details", {}).get("streakTruncated"):
-                    bucket += "（前史截断）"
-                groups["streak"][bucket].append(idx)
             if item["changed"]:
                 hits.append((sid, idx))
                 signal_counts[sid] += 1
@@ -279,11 +288,47 @@ def calculate(core, now, key, days, floor, payload):
                     peer = frame.get(other, {}).get("rows", {}).get(sid)
                     state = peer["matched"] if peer else None
                     groups[other][{True: "重叠", False: "未重叠", None: "未知"}[state]].append(idx)
+            if item["matched"] is None:
+                if item["status"] == "insufficient":
+                    groups["insufficient"]["样本不足"].append(idx)
+                else:
+                    groups["gaps"][GAPS.get(item["status"], "未知")].append(idx)
+                continue
+            assessed.append(idx)
+            if rule not in builtin.DEFAULTS:
+                if item["matched"]:
+                    groups["命中类型"][kind].append(idx)
+                    state = {False: "新进入", True: "持续符合", None: "前值未知"}[item.get("priorMatch")]
+                    groups["条件变化"][state].append(idx)
+                elif item.get("priorMatch") is True:
+                    groups["条件变化"]["退出"].append(idx)
+            if not item["matched"]:
+                continue
+            matched.append(idx)
+            if view != "overview":
+                continue
+            m = item["readings"]
+            if rule == "steadyRise":
+                streak = m.get("streak", {}).get("value")
+                bucket = (
+                    "前史未知"
+                    if streak is None
+                    else "1 日"
+                    if streak == 1
+                    else "2–5 日"
+                    if streak <= 5
+                    else "6–10 日"
+                    if streak <= 10
+                    else "11 日以上"
+                )
+                if item.get("details", {}).get("streakTruncated"):
+                    bucket += "（前史截断）"
+                groups["streak"][bucket].append(idx)
             if rule == "steadyRise" or (rule == "volumeMove" and item["changed"]):
                 outcome = (
                     "未到次日"
-                    if i + 1 == len(days)
-                    else transition(rule, item, params, comparable(i + 1, v).get(sid))
+                    if i + 1 == len(observation)
+                    else transition(rule, item, params, subsequent(i + 1, v, sid))
                 )
                 groups["趋势次日" if rule == "steadyRise" else kind + "次日"][outcome].append(idx)
             if rule == "drawdownRepair" and item["changed"]:
@@ -292,19 +337,41 @@ def calculate(core, now, key, days, floor, payload):
                     (1, 3, "初步 → 收复"),
                     (2, 3, "接近 → 收复"),
                 ):
-                    if m["stage"]["value"] != origin:
+                    if m.get("stage", {}).get("value") != origin:
                         continue
-                    following = ((j - i, comparable(j, v).get(sid)) for j in range(i + 1, len(days)))
+                    if any(m.get(k, {}).get("value") is None for k in ("age", "peakDate", "lowDate")):
+                        groups[title]["出范围或缺数据"].append(idx)
+                        continue
+                    following = ((j - i, subsequent(j, v, sid)) for j in range(i + 1, len(observation)))
                     outcome, elapsed = repair_progress(m, goal, params["maxDays"], following)
                     groups[title][outcome].append(idx)
                     if elapsed is not None:
                         durations[title].append(dict(index=idx, days=elapsed))
-        if hits:
-            events[i] = (pool, hits, part["coverage"].get("scopeWarning"))
+        if conditions:
+            conditions.collect(plan, part, alternative, label, indices)
+        table.collect(
+            plan,
+            part,
+            label,
+            {sid: idx for sid, idx in indices.items() if pool[sid]["matched"] is not None}
+            if conditions
+            else selected,
+        )
+        versions[v]["count"] += len(selected)
+        if selected or conditions:
+            scope = {s: not r["scope"].get("scopeGap") for s, r in pool.items()}
+            events[i] = (
+                scope,
+                selected,
+                indices if conditions else selected,
+                part["coverage"].get("scopeWarning"),
+            )
         daily_counts.append(
             dict(
                 date=label,
                 version=v,
+                ruleVersion=plan["ruleVersion"],
+                evaluationId=part.get("evaluationId"),
                 source=part.get("source", "actual"),
                 subjects=subjects,
                 assessed=assessed,
@@ -314,9 +381,46 @@ def calculate(core, now, key, days, floor, payload):
             )
         )
     comparable.cache_clear()
-    frames.clear()
-    repeats = [idx for _, hits, _ in events.values() for sid, idx in hits if signal_counts[sid] > 1]
+    repeats = [
+        idx
+        for d in daily_counts
+        for idx in d.get("changed", [])
+        if signal_counts[samples[idx]["securityId"]] > 1
+    ]
+    paths = {}
+    metrics = yield from performance(
+        core.storage, observation, events, horizons, primary, paths, targets, cycles
+    )
+    selections = {}
+    measure = statistics_samples.measure_groups(samples, paths, selections)
+    columns = table.columns()
+    indices = list(table.data)
+    analysis = dict(columns=columns)
+    if conditions:
+        mature = days[: max(0, len(observation) - primary)]
+        analysis.update(conditions.report(measure, samples, mature))
+    if view == "overview":
+        analysis["periods"] = reading_statistics.periods(
+            daily_counts, payload.get("unit", "week"), selected_list, measure
+        )
+        analysis["follow"] = follow_statistics.report(targets, cycles, indices, paths, measure)
+    if view == "ranking":
+        analysis["ranked"] = []
+        analysis["ranking"] = ranking_statistics.compare(
+            table, columns, daily_counts, samples, payload, measure, analysis["ranked"]
+        )
+    else:
+        analysis["breakdown"] = reading_statistics.breakdown(
+            table, columns, samples, indices, payload.get("breakdown", {}), bool(conditions), measure
+        )
     return dict(
+        targetDate=observation[-1].isoformat(),
+        primary=primary,
+        list=selected_list,
+        versions=list(versions.values()),
+        selections=selections,
+        paths=paths,
+        **analysis,
         start=days[0].isoformat(),
         end=days[-1].isoformat(),
         version=version,
@@ -324,11 +428,13 @@ def calculate(core, now, key, days, floor, payload):
         samples=samples,
         groups=groups,
         stocks=len(signal_counts),
+        kinds=sorted(kinds),
         repeat=repeats,
         durations=durations,
         warnings=warnings,
-        performance=(yield from performance(core.storage, days, events, horizons)),
+        performance=metrics,
     )
+
 
 # 每日独立取快照、事务外计算。分页和最终交付时校验，避免混用不同时间的输入。
 def report(core, now, key, days, floor, payload, stamp):
@@ -381,6 +487,7 @@ def summary(session, result):
         column["valid"] = [r["index"] for r in rows if not r.get("excluded")]
         column["relativeIds"] = [r["index"] for r in rows if r.get("relative") is not None]
         column["excludedIds"] = [r["index"] for r in rows if r.get("excluded")]
+    statistics_samples.register(session, result)
 
 
 def advance(core, payload):
@@ -417,14 +524,24 @@ def advance(core, payload):
         except Exception:
             sessions.pop(token)
             raise
+    if "proof" in payload:
+        if session["ruleKey"] is None:
+            from . import comparison_statistics
+
+            return comparison_statistics.proof(core, session, payload)
+        return statistics_samples.proof(core, session, payload["proof"])
+    if "group" in payload:
+        return statistics_samples.sample_page(session, payload)
     if "indices" in payload:
         indices = payload["indices"]
-        samples = session["samples"]
-        if not isinstance(indices, list) or len(indices) > 50 or any(
-            type(i) is not int or not 0 <= i < len(samples) for i in indices
+        samples = session.get("legacy", session["samples"])
+        if (
+            not isinstance(indices, list)
+            or len(indices) > 50
+            or any(type(i) is not int or not 0 <= i < len(samples) for i in indices)
         ):
             raise invalid("每次最多读取 50 个有效样本")
-        if "events" not in session:
+        if "legacy" in session:
             return dict(rows=[samples[i] for i in indices])
         events = session["events"].get(payload.get("horizon"), {})
         return dict(rows=[dict(**samples[i], event=events.get(i)) for i in indices])

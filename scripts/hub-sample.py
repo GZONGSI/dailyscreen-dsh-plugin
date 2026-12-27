@@ -77,6 +77,13 @@ def prepare(directory, earlier_days):
         commit("startTrack", track=track, snapshot=query("previewTrack", track=track)["snapshot"])
         hidden = plan("已观察 · 缩量", dict(kind="state", state="observed"))
         commit("preferences", id=hidden["id"], favorite=False, events=["changed"])
+        # D3 两个明确版本固定回算。这个暂停的方案不产生新日常名单或订阅信号。
+        draft = dict(name="参数对照回踩", ruleId="pull", ruleVersion=1, enabled=False, scope=dict(kind="pool"))
+        for ratio in (0.7, 0.8):
+            draft["params"] = dict(draft.get("params", {}), ratio=ratio)
+            trial = query("previewPlan", plan=draft)
+            draft = commit("savePlan", plan=draft, snapshot=trial["snapshot"])["plan"]
+        commit("preferences", id=draft["id"], favorite=False, events=["changed"])
         stamp = stamp.replace(day=23)
         # 独立样本中模拟同一分钟连续更正，最后恢复原量，核对历史折叠与翻页。
         request = dict(ruleKey=p["id"], targetDate="2026-12-23")

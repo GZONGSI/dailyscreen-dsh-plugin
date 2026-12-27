@@ -319,7 +319,8 @@ function PlanEditor({ hub, initial }: { hub: Hub; initial: PlanDraft }) {
                   {preview.subjects != null ? (
                     <p>
                       {preview.targetDate} 试算 · 范围 {preview.subjects} · 符合 {preview.matched} · 信号{' '}
-                      {preview.changed}{previewCoverage(preview)}
+                      {preview.changed}
+                      {previewCoverage(preview)}
                     </p>
                   ) : (
                     <p>暂无已收盘行情，保存后可再试算。</p>
@@ -404,6 +405,9 @@ export function PlanLibrary({ hub }: { hub: Hub }) {
                 <button onClick={() => hub.go({ section: 'board', planId: current.id })}>
                   <HubIcon name="board" />
                   查看看板
+                </button>
+                <button onClick={() => hub.go({ section: 'performance', planId: current.id })}>
+                  方案表现
                 </button>
                 <button onClick={() => hub.go({ section: 'plans', planId: current.id, edit: 'edit' })}>
                   编辑方案
@@ -506,6 +510,7 @@ function PlanMenu({ hub, p }: { hub: Hub; p: Plan }) {
           <h3>{p.name}</h3>
           <div className="ih-actions">
             <button onClick={() => hub.go({ section: 'board', planId: p.id })}>查看看板</button>
+            <button onClick={() => hub.go({ section: 'performance', planId: p.id })}>方案表现</button>
             <button onClick={() => hub.go({ section: 'plans', planId: p.id, edit: 'edit' })}>编辑方案</button>
             <button onClick={() => hub.go({ section: 'plans', planId: p.id, edit: 'derive' })}>
               派生方案

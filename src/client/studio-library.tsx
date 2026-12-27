@@ -2,6 +2,7 @@ import * as React from 'react'
 import { HubIcon } from './hub-icons.tsx'
 import { HubSearch } from './hub-list.tsx'
 import type { Hub, Params, Plan, RuleInfo } from './hub-model.ts'
+import { ruleFor } from './hub-model.ts'
 import type { Metric, Source, Study } from './studio-model.ts'
 import { blank, freshId } from './studio-model.ts'
 import { metricRef } from './studio-expression.tsx'
@@ -12,6 +13,7 @@ import {
   questions,
   sourceLabel,
   studioIndex,
+  referencingReadings,
 } from './studio-catalog.ts'
 
 export function LibrarySearch({ hub, children }: { hub: Hub; children: React.ReactNode }) {
@@ -176,6 +178,9 @@ export function PlanLinks({
             {p.name}
             <HubIcon name="next" size={13} />
           </button>
+          {p.ruleId === ruleId && (
+            <button onClick={() => hub.go({ section: 'performance', planId: p.id })}>方案表现</button>
+          )}
           <small className="ih-run" data-on={p.enabled}>
             {p.enabled ? '已启用' : '未启用'}
           </small>
@@ -327,6 +332,50 @@ export function RuleDirectory({ hub, edit, use, template }: Actions) {
   )
 }
 
+export function MetricGroups({ hub, metric }: { hub: Hub; metric: Metric }) {
+  const links = hub.catalog.plans.flatMap((plan) =>
+    referencingReadings(ruleFor(hub.catalog, plan)?.definition, metric, hub.catalog.metrics).map(
+      (reading) => ({ plan, reading }),
+    ),
+  )
+  if (!links.length) return null
+  return (
+    <select
+      aria-label="从引用方案查看读数分组"
+      value=""
+      onChange={(e) => {
+        const { plan, reading } = links[+e.target.value]!
+        hub.go({
+          section: 'performance',
+          planId: plan.id,
+          performance: {
+            version: plan.version,
+            breakdown: { x: 'read:' + reading.id },
+            notice:
+              '来自' +
+              metric.name +
+              ' v' +
+              metric.version +
+              ' · 按引用方案 v' +
+              plan.version +
+              ' 回算' +
+              reading.name,
+          },
+        })
+      }}
+    >
+      <option value="" disabled hidden>
+        查看引用方案的读数分组
+      </option>
+      {links.map(({ plan, reading }, i) => (
+        <option key={i} value={i}>
+          {plan.name} · {reading.name}
+        </option>
+      ))}
+    </select>
+  )
+}
+
 function MetricPane({
   hub,
   m,
@@ -381,6 +430,7 @@ function MetricPane({
       </section>
       <section className="ih-card">
         <h3>引用规则 · {rules.length}</h3>
+        <MetricGroups hub={hub} metric={m} />
         {!rules.length && <p>最新规则和方案绑定的规则均未引用该指标。</p>}
         {rules.map((r) => {
           const { direct, all } = index.links.get(r)!

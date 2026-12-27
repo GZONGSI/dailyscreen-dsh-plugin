@@ -1,5 +1,6 @@
 import * as React from 'react'
 import type { Board } from './daily-model.ts'
+import { originalHistory, type PerformanceOptions } from './performance-model.ts'
 import type { TrackSource } from './tracking-model.ts'
 import { TrackingWorkspace } from './tracking-workspace.tsx'
 import { StudioLibrary } from './studio-workspace.tsx'
@@ -40,7 +41,7 @@ type RangeMode = 'day' | 'week' | 'month' | 'custom' | number
 type Selection = { anchor: string; mode: RangeMode; start?: string }
 type ScrollPosition = { selector: string; top: number; left: number }
 type Visit = { route: Location; date: Selection; view: number; scroll: ScrollPosition[] }
-const scrollAreas = ['', '.ih-metric-directory', '.ih-samples', '.ih-details', '.db-quotes', '.db-wall', '.db-split aside', '.db-split article']
+const scrollAreas = ['', '.ih-metric-directory', '.ih-samples', '.ih-details', '.db-quotes', '.db-wall', '.db-split aside', '.db-split article', '.bs-table', '.ps-periods']
 type Range = { start: string; end: string }
 const periods = { day: '日', week: '周', month: '月', custom: '自定义' } as const
 const naturalDefault: Selection = { anchor: '', mode: 'day' }
@@ -215,8 +216,15 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       }
     }
   }
-  function switchView(next: number) {
-    if (next === 2 && !stats) go({ section: 'performance', planId: plan?.id })
+  const boardReview = React.useRef<PerformanceOptions>({})
+  function switchView(next: number, actual = false) {
+    if (next === 2 && !stats) {
+      const from = section === 'board' ? boardReview.current : {}
+      const performance = actual ? originalHistory(from) : from
+      go({ section: 'performance', planId: plan?.id, performance })
+      // 返回保留看板判定日，下一次快捷入口沿用最近选择的交易日数。
+      setDates((prior) => ({ ...prior, daily: { anchor: prior.daily.anchor, mode: options.period } }))
+    }
     if (next !== 2 && stats) go({ section: 'board', planId: plan?.id })
     setView(next)
     if (next !== 2) rememberDisplay({ view: next })
@@ -284,7 +292,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     // 只保留本次工作台内的浏览状态。未保存的编辑和待确认的跟踪不能从侧栏重新进入。
     if (route.edit || route.source || route.track) return
     last.current[page] = section
-    visits.current[section] = { current, stack }
+    // 临时参数只跟随显式下钻与返回，侧栏再次进入时需要重新核对。
+    const saved = (visit: Visit) => {
+      const { route } = visit
+      return route.performance?.adjust
+        ? { ...visit, route: { ...route, performance: { ...route.performance, adjust: undefined } } }
+        : visit
+    }
+    visits.current[section] = { current: saved(current), stack: stack.map(saved) }
     if (page === 'creation' && !route.detail) lists.current[section] = current
   }
   function restorePage(saved: Visit) {
@@ -301,8 +316,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       const current = snapshot()
       rememberPage(current)
       // 只为业务下钻和编辑保留来源，普通页面切换不产生返回入口。
-      const fromPublication = next.section === 'performance' && (route.evaluationId || route.version)
-      const drill = fromPublication || (section === 'plans' && next.section === 'board') || next.edit || next.track || next.detail || next.batchId || next.securityId || next.evaluationId || next.filter
+      const review = next.section === 'performance' && section !== 'performance'
+      const drill = review || (section === 'plans' && next.section === 'board') || next.edit || next.track || next.detail || next.batchId || next.securityId || next.evaluationId || next.filter
+      // 普通名单返回时先核对发布指针。只有期间发布发生变化才需要固定旧份。
+      if (review && section === 'board' && !route.evaluationId && next.performance?.originId) {
+        current.route = { ...route, resumeId: next.performance.originId }
+      }
       setStack(drill ? [...stack.slice(-19), { ...current, date: { ...dates.daily, anchor: cutoff } }] : [])
       replace(next, date)
       if (next.section === 'board' && view === 2) setView(1)
@@ -393,9 +412,9 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   function choose(value: Selection) {
     setDates((prev) => ({ ...prev, [daily ? 'daily' : page]: value }))
     // 区间选择可能同时进入方案表现，只重置留在原页面的单日定位。
-    if (route.evaluationId || (section === 'board' && route.version) || section === 'today') {
+    if (route.evaluationId || route.resumeId || (section === 'board' && route.version) || section === 'today') {
       setRoute((current) => current.section === section ? {
-        ...current, evaluationId: undefined, page: 0,
+        ...current, evaluationId: undefined, resumeId: undefined, page: 0,
         ...(section === 'board' ? { version: undefined, slice: undefined, securityId: undefined } : {}),
       } : current)
     }
@@ -445,6 +464,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   function applyDates(from: string | null, to: string | null) {
     if (!from) return choose(daily ? boardDefault : naturalDefault)
     if (to) {
+      if (daily && !stats && to === from) return choose({ ...selection, anchor: from })
       if (daily) switchView(2)
       return choose({ anchor: to, mode: 'custom', start: from })
     }
@@ -634,11 +654,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                   hub={hub}
                   options={options}
                   active={props.active && activeBoard && !!hub}
+                  keepTrial={props.active && stack.some((visit, i) => visit.route.section === 'board'
+                    && (stack[i + 1]?.route ?? route).section === 'performance')}
                   keepComparison={stack.some(s=>s.route.tab==='compared') ||
                     (!stats && visits.current.performance?.current.route.tab === 'compared')}
                   day={dates.daily.anchor}
                   view={stats ? 2 : view === 2 ? 1 : view}
                   setView={switchView}
+                  reviewSource={boardReview}
                   rememberDisplay={rememberDisplay}
                   period={typeof period === 'number' ? period : 0}
                   start={start}
@@ -648,6 +671,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
               </div>
               <div hidden={section !== 'business'}>
                 <BusinessStats
+                  catalog={catalog}
+                  onPeriod={(planId,start,end,notice)=>{
+                    go({section:'performance',planId,performance:{notice}},end)
+                    setDates(prev=>({...prev,daily:{mode:'custom',start,anchor:end}}))
+                  }}
                   active={props.active && section === 'business'}
                   factsToken={props.factsToken ?? 0}
                   range={business}

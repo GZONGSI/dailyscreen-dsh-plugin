@@ -42,6 +42,7 @@ from .models import (
     READ_CLASSIFICATION_ITEMS,
     READ_IMPORT_ITEMS,
     READ_OBSERVATION_ITEMS,
+    READ_SECURITY_HISTORY,
     STATE_KEYS_WITH_OTHER,
     beijing_date,
     build_periods,
@@ -59,6 +60,7 @@ __all__ = [
     "READ_CLASSIFICATION_ITEMS",
     "READ_IMPORT_ITEMS",
     "READ_OBSERVATION_ITEMS",
+    "READ_SECURITY_HISTORY",
     "StatisticsService",
 ]
 
@@ -262,6 +264,30 @@ class StatisticsService:
         self._storage = storage
         self._catalog = catalog
         self._clock = clock
+
+    def read_security_history(self, payload: dict | None = None) -> dict[str, Any]:
+        data = payload or {}
+        sid = normalize_optional_id(data.get("securityId"), "securityId")
+        if not sid:
+            raise invalid("请选择证券")
+        end = normalize_date(data.get("end"), "截止日")
+        offset,limit = page_bounds(data)
+        with self._storage.transaction(read_only=True) as conn:
+            events = list(store.security_events(conn, sid, end, _utc_bound_after(end)))
+            first = conn.execute("SELECT first_seen_at FROM candidates WHERE security_id=?", (sid,)).fetchone()
+            gap = store.legacy_observation_gap(conn)
+        for event in events:
+            event.setdefault("day", beijing_date(event["at"]))
+            if event["kind"] == "classification":
+                event["action"] = _ACTION_BY_HISTORY.get(event["action"], "other")
+                for key in ("before","after"):
+                    if event[key] is not None:
+                        event[key] = _STATE_KEYS.get(event[key], "other")
+        events.sort(key=lambda e: (e["day"] or "", e["at"] or "", e["kind"], e["id"]), reverse=True)
+        return dict(securityId=sid,end=end,total=len(events),offset=offset,limit=limit,
+                    classificationFrom=beijing_date(first[0]) if first else None,
+                    observationGap=beijing_date(gap) if gap else None,
+                    items=events[offset:offset+limit])
 
     # --- 汇总 ---
 

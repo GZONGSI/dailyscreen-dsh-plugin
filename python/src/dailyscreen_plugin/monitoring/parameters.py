@@ -243,7 +243,7 @@ def lookback(conn, *, reserve=False, exclude=()):
     return max([*sizes, tracking.lookback(conn, reserve)])
 
 
-def patch(config, changes, *, conn=None):
+def patch(config, changes, *, conn=None, open_only=False):
     if not isinstance(changes, dict) or not changes:
         raise invalid("请提供规则及参数")
     out = editable(config)
@@ -257,7 +257,7 @@ def patch(config, changes, *, conn=None):
             definition = archive.get((rid,plan["ruleVersion"]))
             if definition:
                 for k,v in values.items():
-                    if not definition.get("params",{}).get(k,{}).get("open",True) and v!=plan["params"].get(k):
+                    if not definition.get("params", {}).get(k, {}).get("open", True) and (open_only or v != plan["params"].get(k)):
                         raise invalid("日常试调未开放此参数，请在工坊编辑")
                 inner = studio.Program(definition,plan["params"]|values,archive).params
             else:

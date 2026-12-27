@@ -22,11 +22,12 @@ type Props = {
 const branches: Section[] = ['board', 'performance']
 
 // 侧栏沿用树形文字目录，窄屏快捷栏补充规则图标和统计。
-export function planButton({ plan, selected, onSelect, counts, hint }: {
+export function planButton({ plan, selected, onSelect, counts, hint, tab=false }: {
   plan: Pick<Plan, 'id' | 'ruleId' | 'name' | 'enabled'>
   selected: boolean
   onSelect: () => void
   counts?: React.ReactNode
+  tab?: boolean
   hint?: string
 }) {
   const { id, ruleId, name, enabled } = plan
@@ -39,13 +40,13 @@ export function planButton({ plan, selected, onSelect, counts, hint }: {
     <button
       type="button"
       key={id}
-      className={counts ? 'ih-plan-choice' : 'ih-object'}
+      className={tab ? 'ih-plan-choice' : 'ih-object'}
       aria-pressed={selected}
-      aria-label={counts ? undefined : label}
+      aria-label={tab ? undefined : label}
       aria-description={hint ?? label}
       onClick={() => { if (!selected) onSelect() }}
     >
-      {counts ? (
+      {tab ? (
         <span className="ih-plan-name">
           <HubIcon name={icon} />
           <strong>{name}</strong>

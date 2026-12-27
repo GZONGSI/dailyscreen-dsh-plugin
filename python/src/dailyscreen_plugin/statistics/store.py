@@ -261,6 +261,30 @@ def membership_events(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     ]
 
 
+def security_events(conn: sqlite3.Connection, sid: str, end: str, until: str):
+    """同日多批保留来源批次。操作时间使用 UTC 上界，导入以导入日为准。"""
+    for row in conn.execute(
+        """SELECT s.import_date, b.batch_id, b.source_name, b.received_at
+           FROM selection_sources s JOIN import_batches b ON b.batch_id=s.batch_id
+           WHERE s.security_id=? AND s.import_date<=? AND b.status='published'""",
+        (sid,end),
+    ):
+        yield dict(kind="import", day=row[0], id=row[1], name=row[2], at=row[3])
+    for row in conn.execute(
+        """SELECT h.id, h.acted_at, h.action, h.from_state, h.to_state
+           FROM candidate_history h JOIN candidates c ON c.candidate_id=h.candidate_id
+           WHERE c.security_id=? AND h.acted_at<?""",
+        (sid,until),
+    ):
+        yield dict(kind="classification", id=row[0], at=row[1], action=row[2], before=row[3], after=row[4])
+    for row in conn.execute(
+        """SELECT id, acted_at, event, group_name, reason
+           FROM observation_membership_events WHERE security_id=? AND acted_at<?""",
+        (sid,until),
+    ):
+        yield dict(kind="observation", id=row[0], at=row[1], event=row[2], name=row[3], reason=row[4])
+
+
 def current_groups(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute("SELECT group_id, name FROM observation_groups ORDER BY created_at, rowid").fetchall()
     return {row["group_id"]: row["name"] for row in rows}
