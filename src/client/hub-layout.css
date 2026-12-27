@@ -1,16 +1,20 @@
 /* 工作区、页面和对象共用一棵导航树。内容标题和日期不参与导航折叠。 */
+.dailyscreen-workbench[data-dailyscreen-surface='main']:has(.ds-page[data-ds-page='monitoring']:not([hidden])) .ds-topbar {
+  box-sizing: border-box;
+  min-height: 53px;
+}
 .dailyscreen-workbench .ds-page[data-ds-page='monitoring'] > .ds-page-content {
   padding: 0;
   height: 100%;
   min-height: 0;
 }
 .dailyscreen-workbench .ds-monitor-page {
-  --ih-pad: clamp(10px, 1.25cqi, 20px);
+  --ih-pad: 16px;
   --ih-gap: 12px;
   --ih-tint: color-mix(in srgb, var(--ds-surface) 58%, var(--ds-hover));
   --ih-divider: 1px solid var(--ds-monitor-table-line);
   --ih-warning: color-mix(in srgb, var(--ds-warn-value) 10%, var(--ds-surface));
-  --ih-nav-width: clamp(216px, 16.5cqi, 224px);
+  --ih-nav-width: 220px;
   height: 100%;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   gap: 0;
@@ -115,9 +119,6 @@
     container: hub / inline-size;
     scroll-padding: 12px;
   }
-  /* DSH 侧栏逐帧变宽时，让边距吸收小幅变化。左边缘持续跟随，表格和图表按档重排。 */
-  &[data-resizing] .ih-main { overflow: clip; }
-  &[data-resizing] .ih-viewport { width: round(nearest, 100%, 32px); }
   & .ih-content {
     min-width: 0;
     box-sizing: border-box;
@@ -292,6 +293,7 @@
 }
 @container (max-width: 820px) {
   .dailyscreen-workbench .ds-monitor-page {
+    & .ih-shell { --ih-pad: 12px; }
     & .ds-monitor-topbar { gap: 4px 8px; padding-block: 4px; }
     & .ds-monitor-topbar[data-compact] { min-height: 42px; }
     & .ih-back span { display: none; }

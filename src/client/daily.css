@@ -754,7 +754,7 @@
     padding: 24px 4px;
   }
 }
-@container daily (max-width:1150px) {
+@container daily (max-width:1200px) {
   .dailyscreen-workbench .db-root {
     & .db-more {
       display: inline-block;
@@ -775,7 +775,7 @@
     }
   }
 }
-@container daily (max-width:900px) {
+@container daily (max-width:800px) {
   .dailyscreen-workbench .db-root {
     & .db-quotes thead {
       display: none;

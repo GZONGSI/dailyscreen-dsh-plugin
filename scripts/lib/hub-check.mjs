@@ -26,6 +26,46 @@ export function seedHubSample(python, dataDir) {
   process.env.DAILYSCREEN_REPLAY_HUB = '1'
 }
 
+// 宿主和中枢的左栏都能改变可用宽度。只比开合前后的截图会漏掉动画中的反向跳动。
+async function verifyHubSidebarMotion(evaluate, assert, label) {
+  const result = await evaluate(`(async () => {
+    const page = document.querySelector('[data-dailyscreen-surface="main"] .ds-monitor-page')
+    const viewport = page.querySelector('.ih-viewport')
+    const chart = page.querySelector('.ih-price-chart')
+    const actions = page.querySelector('.ih-heading .ih-actions')
+    const host = () => [...document.querySelectorAll('button[aria-label]')].find(b =>
+      /^(打开|关闭|展开|收起|切换)侧边栏$/.test(b.ariaLabel) && b.offsetWidth)
+    const positions = []
+    const record = () => {
+      const plot = chart.getBoundingClientRect()
+      positions.push([actions.getBoundingClientRect().right, plot.right, plot.bottom])
+    }
+    record()
+    const widths = [viewport.clientWidth]
+    for (const toggle of [() => page.querySelector('.ih-toggle'), host]) {
+      for (let i = 0; i < 2; i++) {
+        toggle().click()
+        const until = performance.now() + (toggle === host ? 500 : 120)
+        do {
+          await new Promise(resolve => setTimeout(resolve, 16))
+          record()
+        } while (performance.now() < until)
+        widths.push(viewport.clientWidth)
+      }
+    }
+    const ranges = [0, 1, 2].map(i => {
+      const values = positions.map(row => row[i])
+      return Math.round(Math.max(...values) - Math.min(...values))
+    })
+    return { widths, ranges }
+  })()`)
+  const [initial, folded, restored, toggled, final] = result.widths
+  assert(folded > initial && toggled !== initial && restored === initial && final === initial,
+    label + ' · 两侧栏均可独立开合并复原 ' + result.widths.join('/'))
+  assert(result.ranges.every(px => px <= 1),
+    label + ' · 操作区右缘、图表右缘与底边开合期间保持稳定（像素）' + result.ranges.join('/'))
+}
+
 /** 同一份原发布从主区和会话右栏逐级进入，用真实的列表、日历和返回按钮复核。 */
 export async function verifyHub({ evaluate, assert, label, capture }, surface) {
   const root = '[data-dailyscreen-surface="' + surface + '"] .ds-monitor-page'
@@ -113,6 +153,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         return positions[1]-positions[0]===16 && positions[2]-positions[1]===16`,
         '工作区、页面和对象每级缩进 16 像素',
       )
+      await verifyHubSidebarMotion(evaluate, assert, label)
     }
     await capture('关注-' + surface)
     const press = (selector, key) =>

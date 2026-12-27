@@ -9,7 +9,6 @@
   }
   & .ih-tracking > .ih-focus {
     flex: 1 1 auto;
-    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
   }
   & .ih-tracking .ih-watch-tools .ih-head {
     margin: 0;
@@ -42,9 +41,6 @@
   }
   & .ih-status {
     align-self: start;
-  }
-  & .ih-figures.ih-status {
-    gap: 4px 8px;
   }
   & .ih-status button {
     padding-inline: 8px;
@@ -479,12 +475,6 @@
   .dailyscreen-workbench .ds-monitor-page .ih {
     & .ih-start .ih-start-grid {
       grid-template-columns: 1fr;
-    }
-    & .ih-figures.ih-status {
-      gap: 4px;
-    }
-    & .ih-status button {
-      padding-inline: 8px;
     }
   }
 }

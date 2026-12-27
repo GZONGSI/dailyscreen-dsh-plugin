@@ -560,7 +560,7 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
       .includes(search.trim().toLowerCase()),
   )
   return (
-    <div className="ih-library">
+    <div className="ih-library ih-definitions">
       <header className="ih-head ih-heading">
         <div>
           <p>

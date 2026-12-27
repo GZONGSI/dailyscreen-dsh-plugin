@@ -207,6 +207,7 @@ export function StockTrend({
         <>
           <svg
             className="ih-price-chart"
+            height={height}
             viewBox={`0 0 ${width} ${height}`}
             tabIndex={0}
             role="slider"

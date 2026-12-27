@@ -620,14 +620,13 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               </option>
             ))}
           </select>
-          {view !== 2 && props.active && <>
+          {view !== 2 && props.active && (
             <select aria-label="走势图窗口" aria-description="走势图窗口" value={options.chartDays}
               onChange={e=>props.rememberDisplay({chartDays:+e.target.value})}>
               <option value={0}>跟随规则</option>
               {[20,60,120,250].map(n=><option key={n} value={n}>近 {n} 日</option>)}
             </select>
-            <BoardSort key={key} model={model} sort={sort} asc={asc} onChange={update} />
-          </>}
+          )}
           <input
             type="search"
             aria-label="名称或代码"
@@ -636,6 +635,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             value={filters.query}
             onChange={(e) => filter({ query: e.target.value })}
           />
+          {view !== 2 && props.active && (
+            <BoardSort key={key} model={model} sort={sort} asc={asc} onChange={update} />
+          )}
         </div>
         <div className="db-actions">
           <button type="button" className="db-evaluate" aria-label={evaluateLabel}

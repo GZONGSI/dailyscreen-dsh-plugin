@@ -151,7 +151,7 @@
     max-width: 300px;
   }
   & .ih-library-tools .ih-questions {
-    flex: 4 1 640px;
+    flex: 4 1 max-content;
     gap: 4px;
   }
   & .ih-library-tools .ih-questions button {
@@ -617,6 +617,29 @@
       .ih-icon {
       transform: rotate(-90deg);
     }
+    & .ih-definition .ih-sections {
+      gap: 4px 8px;
+    }
+  }
+}
+@container hub (width > 800px) {
+  .dailyscreen-workbench .ds-monitor-page .ih .ih-library-tools:has(.ih-questions) {
+    flex-wrap: nowrap;
+    column-gap: 8px;
+    & .ih-questions button {
+      padding-inline: 2px;
+    }
+    & .ih-search {
+      flex: 1 0 136px;
+    }
+  }
+  /* 为公式和指标说明预留两行，避免换行时逐行推移后续操作。 */
+  .dailyscreen-workbench .ds-monitor-page .ih .ih-definitions .ih-entry-body > p {
+    min-height: 2lh;
+  }
+}
+@container hub (max-width: 800px) {
+  .dailyscreen-workbench .ds-monitor-page .ih {
     & .ih-entry {
       padding: 12px 16px;
       gap: 8px 8px;
@@ -637,9 +660,6 @@
     }
     & .ih-library-tools .ih-search {
       max-width: none;
-    }
-    & .ih-definition .ih-sections {
-      gap: 4px 8px;
     }
   }
 }

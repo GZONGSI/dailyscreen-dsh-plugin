@@ -96,7 +96,7 @@ function adjacent(range: Range, mode: RangeMode, step: number): Selection {
 }
 
 export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
-  const { narrow, surface } = props
+  const { surface } = props
   const [options, setOptions] = React.useState(() => readMonitor(surface))
   React.useEffect(
     () =>
@@ -126,33 +126,27 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const dirty = React.useRef(false)
   const root = React.useRef<HTMLDivElement>(null)
   const viewport = React.useRef<HTMLDivElement>(null)
-  const [wide, setWide] = React.useState(false)
+  const [layout, setLayout] = React.useState<'rail' | 'drawer' | 'compact'>()
   const [folded, setFolded] = React.useState(false)
+  const wide = layout === 'rail'
+  const narrow = !layout || surface === 'session' ? props.narrow : layout === 'compact'
   React.useLayoutEffect(() => {
     const page = root.current
     if (!page || !props.active || typeof ResizeObserver === 'undefined') return
-    let width = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const settle = () => { delete page.dataset.resizing }
+    // 主区用窗口决定是否常驻导航，避免宿主左栏动画中途再插入一列。
+    // 分屏仍受实际容器宽度约束。日期栏按中枢空间判断，和全局搜索框独立。
     const observer = new ResizeObserver(([entry]) => {
-      const next = entry?.contentRect.width ?? 0
-      if (next === width) return
-      const previous = width
-      width = next
-      clearTimeout(timer)
-      if (!width) return settle()
-      if (!previous || (previous >= 1080) !== (width >= 1080)) setWide(width >= 1080)
-      if (!previous) return
-      page.dataset.resizing ??= ''
-      timer = setTimeout(settle, 60)
+      const width = entry?.contentRect.width ?? 0
+      if (!width) return
+      if (surface === 'session') {
+        setLayout(width >= 1080 ? 'rail' : 'compact')
+      } else {
+        setLayout(width < 920 ? 'compact' : width >= 1040 && window.innerWidth >= 1360 ? 'rail' : 'drawer')
+      }
     })
     observer.observe(page)
-    return () => {
-      observer.disconnect()
-      clearTimeout(timer)
-      settle()
-    }
-  }, [props.active])
+    return () => observer.disconnect()
+  }, [props.active, surface])
   const previousScroll = React.useRef(0)
   React.useLayoutEffect(() => {
     const container = viewport.current
@@ -586,6 +580,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
               <div hidden={!activeBoard}>
                 <DailyBoards
                   {...props}
+                  narrow={narrow}
                   hub={hub}
                   options={options}
                   active={props.active && activeBoard && !!hub}

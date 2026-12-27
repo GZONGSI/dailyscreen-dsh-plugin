@@ -1,6 +1,6 @@
 /* 方案看板的入口、结果范围和选择操作在同一视野内。 */
 .dailyscreen-workbench .ds-monitor-page {
-  & .ih-shell[data-rail='true'] .db-tabs {
+  & .ih-shell:not([data-mode='drawer']) .db-tabs {
     display: none;
   }
   & .db-root[data-hub='true'] {
@@ -360,7 +360,7 @@
     }
   }
 }
-@container daily (max-width: 1150px) {
+@container daily (max-width: 1200px) {
   .dailyscreen-workbench .ds-monitor-page .db-root[data-hub='true'] {
     & .db-bar .db-extras input[type='search'] {
       display: block;
@@ -372,7 +372,7 @@
     }
   }
 }
-@container daily (max-width: 910px) {
+@container daily (max-width: 800px) {
   .dailyscreen-workbench .ds-monitor-page .db-root[data-hub='true'] {
     & .db-tabs button {
       padding: 8px 8px;
@@ -544,7 +544,20 @@
     }
   }
 }
-@container daily (max-width:900px) {
+/* 表格缩放只改变列宽，避免多行走势图的高度变化逐行累积。 */
+@container daily (width > 800px) {
+  .dailyscreen-workbench .ds-monitor-page .db-root[data-hub='true'] .db-quotes .db-chart svg {
+    height: 52px;
+  }
+  /* 侧栏开合时保持同一批卡片的行列，窗口真正变宽后再增加列数。 */
+  .dailyscreen-workbench[data-dailyscreen-surface='main'] .ds-monitor-page .db-wall {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    @media (min-width: 1680px) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    @media (min-width: 2048px) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    & .db-wall-plot { height: 108px; }
+  }
+}
+@container daily (max-width:800px) {
   .dailyscreen-workbench .ds-monitor-page .db-root[data-hub='true'] {
     & .db-quotes tr {
       padding: 8px 12px;
