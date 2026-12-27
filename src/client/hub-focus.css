@@ -249,8 +249,7 @@
     & [data-move='fall'] {
       color: var(--ds-fall);
     }
-    & .ih-price-chart rect:not([data-move]),
-    & .ih-spark:not([data-move]) {
+    & .ih-price-chart rect:not([data-move]) {
       color: var(--ds-muted);
     }
     & .ih-spark {
@@ -380,8 +379,15 @@
       font-size: var(--ds-size-caption);
     }
     & .ih-legend small {
-      margin-left: auto;
       font-size: inherit;
+      white-space: nowrap;
+    }
+    & button.ih-full-chart {
+      margin-left: auto;
+      min-height: 28px;
+      white-space: nowrap;
+      font-size: var(--ds-size-caption);
+      color: var(--ds-accent);
     }
     & .ih-legend span::before {
       content: '';

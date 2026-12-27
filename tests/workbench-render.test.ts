@@ -52,6 +52,8 @@ interface BuiltModule {
   DailyBoards: (props: Record<string, unknown>) => unknown
   Chart: (props: Record<string, unknown>) => unknown
   plot: typeof import('../src/client/hub-trend.tsx').plot
+  Sparkline: (props: Record<string, unknown>) => unknown
+  StockTrend: (props: Record<string, unknown>) => unknown
   WallMetrics: (props: Record<string, unknown>) => unknown
   PolicyEditor: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
@@ -309,11 +311,52 @@ test('投研中枢走势在无行情日留白，孤立收盘点和横盘也有�
   const model = plot(bars, 120, 40, 0, 0)!
   assert.equal(model.x(3), 60)
   assert.equal(model.y(11), 20)
-  assert.equal(model.line, 'M0,40L20,0M60,20M100,40L120,40M60,20h.01')
+  assert.deepEqual([...model.paths], [
+    ['var(--ds-up)', 'M0,40L20,0'],
+    ['var(--ds-muted)', 'M60,20h.01M100,40L120,40'],
+  ])
+  assert.equal(model.endColor, 'var(--ds-muted)')
   assert.equal(model.area.split('Z').length - 1, 3)
   assert.equal(plot([['1', null, null]], 120, 40), undefined)
   const flat = plot([['1', 7, 0]], 120, 40, 0, 0)!
   assert.deepEqual([flat.x(0),flat.y(7)],[60,20])
+})
+
+test('今日关注列表和详情按相邻收盘分段着色，保留量柱、参照与当前证券入口', async () => {
+  const { Sparkline, StockTrend } = await buildWorkbenchModule(reactStub, [
+    "export { Sparkline, StockTrend } from './src/client/hub-trend.tsx'",
+  ])
+  const series = (values: (number | null)[]) => ({
+    bars: values.map((value, i) => [String(i), value, 100]),
+  })
+  const trend = series([10, 12, 12, 11, null, 13, 14, 13])
+  const spark = collectElements(Sparkline({ trend }))
+  const opened: string[] = []
+  const props = {
+    hub: { date: '7', openStock: (id: string) => opened.push(id) }, sid: '300695.SZ', name: '兆丰股份', trend,
+    markers: [{ date: '1', fixed: true, label: '固定参照' }, { date: '5', label: '起点' }],
+  }
+  const detail = collectElements(StockTrend(props))
+  for (const nodes of [spark, detail]) {
+    const lines = nodes.filter(n => n.type === 'path' && n.props?.stroke)
+    assert.deepEqual(lines.map(n => n.props?.stroke), ['var(--ds-up)', 'var(--ds-muted)', 'var(--ds-down)'])
+    assert.deepEqual(lines.map(n => String(n.props?.d).split('L').length - 1), [2, 1, 2])
+  }
+  assert.equal(spark.filter(n => n.type === 'path').length, 3)
+  assert.equal(spark.find(n => n.type === 'circle')?.props?.fill, 'var(--ds-down)')
+  for (const prices of [[12], [12, 12], [12, null, 13]]) {
+    const nodes = collectElements(Sparkline({ trend: series(prices) }))
+    assert.equal(nodes.find(n => n.type === 'circle')?.props?.fill, 'var(--ds-muted)')
+  }
+  assert.equal(collectElements(Sparkline({ trend: series([12, null]) })).some(n => n.type === 'circle'), false)
+  assert.deepEqual(detail.filter(n => n.type === 'rect').map(n => n.props?.['data-move']),
+    [undefined, 'rise', undefined, 'fall', undefined, undefined, 'rise', 'fall'])
+  assert.deepEqual(detail.filter(n => n.props?.['data-marker']).map(n => n.props?.['data-marker']), ['1', '5', '7'])
+  const open = detail.find(n => n.type === 'button' && elementText(n.children).includes('查看完整 K 线'))
+  ;(open?.props?.onClick as () => void)()
+  assert.deepEqual(opened, ['300695.SZ'])
+  const corrected = collectElements(StockTrend({ ...props, corrected: true }))
+  assert.ok(!corrected.some(n => n.props?.className === 'ih-price-chart'))
 })
 
 test('三榜迷你折线按走向着色，缺口断线，末点跟随最后一段，辅助线独立', async () => {

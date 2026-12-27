@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { query, type Hub } from './hub-model.ts'
+import { colorPolyline } from './trend-line.ts'
 import { HubIcon } from './hub-icons.tsx'
 import { messageOf } from './error.ts'
 
@@ -43,23 +44,21 @@ export function plot(bars: Bar[], width: number, height: number, left = 2, top =
     low = Math.min(...closes)
   const x = (i: number) => round(left + width * (bars.length > 1 ? i / (bars.length - 1) : 0.5))
   const y = (v: number) => round(top + height * (high === low ? 0.5 : (high - v) / (high - low)))
-  let line = '',
-    area = '',
-    dots = ''
-  for (let i = 0; i < bars.length; i++) {
-    const v = bars[i]![1]
-    if (v == null) continue
-    const start = bars[i - 1]?.[1] == null,
-      end = bars[i + 1]?.[1] == null
-    const point = x(i) + ',' + y(v)
-    line += (start ? 'M' : 'L') + point
-    if (start && end) dots += 'M' + point + 'h.01'
-    area +=
-      (start ? 'M' + x(i) + ',' + (top + height) + 'L' : 'L') +
-      point +
-      (end ? 'V' + (top + height) + 'Z' : '')
+  const points = bars.map(([, close], i) => close == null ? null : { close, x: x(i), y: y(close) })
+  let area = ''
+  for (const [i, point] of points.entries()) {
+    if (!point) continue
+    if (!points[i - 1]) area += 'M' + point.x + ',' + (top + height)
+    area += 'L' + point.x + ',' + point.y
+    if (!points[i + 1]) area += 'V' + (top + height) + 'Z'
   }
-  return { x, y, low, high, line: line + dots, area }
+  return { x, y, low, high, area, ...colorPolyline(points) }
+}
+
+function priceLine(paths: Map<string, string>, width: number) {
+  return Array.from(paths, ([color, d]) => (
+    <path key={color} d={d} stroke={color} fill="none" strokeWidth={width} strokeLinecap="round" />
+  ))
 }
 
 // 与报价涨跌幅同用相邻交易日的前复权收盘。平盘或缺任一天时保持中性。
@@ -83,22 +82,13 @@ export function Sparkline({ trend }: { trend?: Trend }) {
       aria-hidden={change == null}
       aria-label={change == null ? undefined : '当日涨跌幅 ' + (change > 0 ? '+' : '') + change.toFixed(2) + '%'}
       className="ih-spark"
-      data-move={movement(change)}
       viewBox="0 0 94 32"
     >
       {shape && trend && (
         <>
-          <path fill="currentColor" opacity=".09" d={shape.area} />
-          <path
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.45"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            d={shape.line}
-          />
+          {priceLine(shape.paths, 1.45)}
           {last != null && (
-            <circle cx={shape.x(trend.bars.length - 1)} cy={shape.y(last)} r={2.1} fill="currentColor" />
+            <circle cx={shape.x(trend.bars.length - 1)} cy={shape.y(last)} r={2.3} fill={shape.endColor} />
           )}
         </>
       )}
@@ -204,102 +194,97 @@ export function StockTrend({
           {unavailable}
         </p>
       ) : (
-        <>
-          <svg
-            className="ih-price-chart"
-            height={height}
-            viewBox={`0 0 ${width} ${height}`}
-            role="img"
-            aria-label={name + '前复权收盘与成交量，' + today + '，收盘' + (close ?? '暂无') + '，成交量' + (volume ?? '暂无') + '手'}
-            onPointerMove={(e) =>
-              setCursor(indexAt(e.clientX - e.currentTarget.getBoundingClientRect().left))
-            }
-            onPointerDown={(e) =>
-              setCursor(indexAt(e.clientX - e.currentTarget.getBoundingClientRect().left))
-            }
-            onPointerLeave={() => setCursor(undefined)}
-          >
-            <defs>
-              <linearGradient id={gradient} x2="0" y2="1">
-                <stop stopColor="var(--ds-accent)" stopOpacity=".16" />
-                <stop offset="1" stopColor="var(--ds-accent)" stopOpacity=".01" />
-              </linearGradient>
-            </defs>
-            {(shape.high === shape.low
-              ? [shape.low]
-              : [shape.high, (shape.high + shape.low) / 2, shape.low]
-            ).map((v, i) => (
-              <g key={i}>
-                <line x1="4" x2={right} y1={shape.y(v)} y2={shape.y(v)} strokeDasharray="3 4" />
-                <text x={width - 1} y={shape.y(v) + 4} textAnchor="end">
-                  {v.toFixed(2)}
-                </text>
-              </g>
-            ))}
-            <path d={shape.area} fill={'url(#' + gradient + ')'} />
-            <path
-              d={shape.line}
-              stroke="currentColor"
-              fill="none"
-              strokeWidth="2.1"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            {bars.map(([d, , v], i) => {
-              if (v == null) return null
-              const w = Math.min(12, ((right - left) / n) * 0.56),
-                vh = round((v / maxVolume) * (compact ? 24 : 30))
-              return (
-                <rect
-                  key={d}
-                  data-move={movement(dailyChange(bars, i))}
-                  x={shape.x(i) - w / 2}
-                  y={bottom - vh}
-                  width={w}
-                  height={vh}
-                  fill="currentColor"
-                  opacity={i === active ? 1 : 0.44}
-                  rx={1.4}
-                />
-              )
-            })}
-            <text x={width - 1} y={bottom - 5} textAnchor="end">
-              成交量
-            </text>
-            {labels.map((i) => (
-              <text textAnchor="middle" x={shape.x(i)} y={height - 7} key={i}>
-                {day(bars[i]![0])}
+        <svg
+          className="ih-price-chart"
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label={name + '前复权收盘与成交量，' + today + '，收盘' + (close ?? '暂无') + '，成交量' + (volume ?? '暂无') + '手'}
+          onPointerMove={(e) =>
+            setCursor(indexAt(e.clientX - e.currentTarget.getBoundingClientRect().left))
+          }
+          onPointerDown={(e) =>
+            setCursor(indexAt(e.clientX - e.currentTarget.getBoundingClientRect().left))
+          }
+          onPointerLeave={() => setCursor(undefined)}
+        >
+          <defs>
+            <linearGradient id={gradient} x2="0" y2="1">
+              <stop stopColor="var(--ds-accent)" stopOpacity=".16" />
+              <stop offset="1" stopColor="var(--ds-accent)" stopOpacity=".01" />
+            </linearGradient>
+          </defs>
+          {(shape.high === shape.low
+            ? [shape.low]
+            : [shape.high, (shape.high + shape.low) / 2, shape.low]
+          ).map((v, i) => (
+            <g key={i}>
+              <line x1="4" x2={right} y1={shape.y(v)} y2={shape.y(v)} strokeDasharray="3 4" />
+              <text x={width - 1} y={shape.y(v) + 4} textAnchor="end">
+                {v.toFixed(2)}
               </text>
-            ))}
-            {[...markers, { date: today, label: '收盘', fixed: false }].map((mark, j) => {
-              const i = bars.findIndex((b) => b[0] === mark.date)
-              const price = bars[i]?.[1]
-              if (price == null) return null
-              const cursor = j === markers.length
-              return (
-                <g key={j} data-fixed={mark.fixed} data-marker={mark.date}>
-                  <line
-                    x1={shape.x(i)}
-                    x2={shape.x(i)}
-                    y1={top - 4}
-                    y2={bottom}
-                    strokeDasharray="3 4"
-                    style={{ stroke: 'currentColor' }}
-                    opacity={cursor ? 0.8 : 0.6}
-                  />
-                  <circle
-                    cx={shape.x(i)}
-                    cy={shape.y(price)}
-                    r={cursor ? 4.3 : 4}
-                    fill="currentColor"
-                    stroke="var(--ds-surface)"
-                    strokeWidth="1.6"
-                  />
-                </g>
-              )
-            })}
-          </svg>
-          <div className="ih-legend">
+            </g>
+          ))}
+          <path d={shape.area} fill={'url(#' + gradient + ')'} />
+          {priceLine(shape.paths, 2.1)}
+          {bars.map(([d, , v], i) => {
+            if (v == null) return null
+            const w = Math.min(12, ((right - left) / n) * 0.56),
+              vh = round((v / maxVolume) * (compact ? 24 : 30))
+            return (
+              <rect
+                key={d}
+                data-move={movement(dailyChange(bars, i))}
+                x={shape.x(i) - w / 2}
+                y={bottom - vh}
+                width={w}
+                height={vh}
+                fill="currentColor"
+                opacity={i === active ? 1 : 0.44}
+                rx={1.4}
+              />
+            )
+          })}
+          <text x={width - 1} y={bottom - 5} textAnchor="end">
+            成交量
+          </text>
+          {labels.map((i) => (
+            <text textAnchor="middle" x={shape.x(i)} y={height - 7} key={i}>
+              {day(bars[i]![0])}
+            </text>
+          ))}
+          {[...markers, { date: today, label: '收盘', fixed: false }].map((mark, j) => {
+            const i = bars.findIndex((b) => b[0] === mark.date)
+            const price = bars[i]?.[1]
+            if (price == null) return null
+            const cursor = j === markers.length
+            return (
+              <g key={j} data-fixed={mark.fixed} data-marker={mark.date}>
+                <line
+                  x1={shape.x(i)}
+                  x2={shape.x(i)}
+                  y1={top - 4}
+                  y2={bottom}
+                  strokeDasharray="3 4"
+                  style={{ stroke: 'currentColor' }}
+                  opacity={cursor ? 0.8 : 0.6}
+                />
+                <circle
+                  cx={shape.x(i)}
+                  cy={shape.y(price)}
+                  r={cursor ? 4.3 : 4}
+                  fill="currentColor"
+                  stroke="var(--ds-surface)"
+                  strokeWidth="1.6"
+                />
+              </g>
+            )
+          })}
+        </svg>
+      )}
+      <div className="ih-legend">
+        {shape && (
+          <>
             {markers.map((m, i) => (
               <span key={i} data-fixed={m.fixed}>
                 {m.label} {day(m.date)}
@@ -311,9 +296,13 @@ export function StockTrend({
                 ? '暂无成交量'
                 : volume.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' 手'}
             </small>
-          </div>
-        </>
-      )}
+          </>
+        )}
+        <button type="button" className="ih-full-chart" onClick={() => hub.openStock(sid)}
+          aria-description={'打开' + name + '的证券详情，查看完整行情'}>
+          查看完整 K 线<HubIcon name="open" size={14} />
+        </button>
+      </div>
     </div>
   )
 }

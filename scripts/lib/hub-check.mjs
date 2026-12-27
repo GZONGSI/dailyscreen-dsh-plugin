@@ -700,9 +700,9 @@ async function verifyExternal({ evaluate, click, check, has, capture }) {
     return true
   }, '查找兆丰')
   await has('全部 2 条依据')
-  await click('证券详情')
+  await click('查看完整 K 线')
   await act(
-    (w) => !!w.querySelector('dialog.ds-security-detail[open]')?.innerText.includes('兆丰股份'),
+    (w) => !!w.querySelector('dialog.ds-security-detail[open] .ds-market-chart[aria-label="兆丰股份 行情图"]'),
     '证券详情',
   )
   await external()

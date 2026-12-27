@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { colorPolyline } from './trend-line.ts'
 import { BoardEvidence } from './board-tools.tsx'
 import type { Hub } from './hub-model.ts'
 import { SecurityDetailOverlay } from './security-detail.tsx'
@@ -7,24 +8,6 @@ import { importWindow, boardModel, judgmentBasis, keys, kindLabel, origins, rule
 export function Signal({ rule, stock }: { rule: Rule; stock: Stock }) {
   const label = keys.includes(rule) ? kindLabel(stock.kind) : stock.kind
   return <span className="db-badge" data-kind={stock.kind} aria-description={label}>{label}</span>
-}
-
-// SVG 的 y 轴向下。同色线段共用一条路径，断点两侧不连线。
-function colorPolyline(points: ({ x: number; y: number } | null)[]) {
-  const paths = new Map<string, string>()
-  const flat = 'var(--ds-muted)'
-  let endColor = flat
-  for (let i = 1; i < points.length; i++) {
-    const from = points[i - 1], to = points[i]
-    if (!from || !to) {
-      endColor = flat
-      continue
-    }
-    const color = to.y < from.y ? 'var(--ds-up)' : to.y > from.y ? 'var(--ds-down)' : flat
-    paths.set(color, (paths.get(color) ?? '') + `M${from.x},${from.y}L${to.x},${to.y}`)
-    endColor = color
-  }
-  return { paths, endColor }
 }
 
 type ChartProps={stock:Stock;rule:Rule;choose?:(day:string)=>void;selected?:string}
@@ -62,7 +45,7 @@ function plotChart({ stock, rule, choose, selected }:ChartProps) {
       volumePaths[group]+=`M${x(i)-width/2},${h}V${h-h*.29*vol/volume}h${width}V${h}Z`
     })
   }
-  const points = bars.map(([date, v], i) => v == null ? null : { date, x: x(i), y: y(v) })
+  const points = bars.map(([date, v], i) => v == null ? null : { date, close: v, x: x(i), y: y(v) })
   const { paths, endColor } = colorPolyline(points)
   return (
     <span className="db-chart" data-bars={bars.length}>
