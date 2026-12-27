@@ -446,6 +446,15 @@ test('量价榜默认只比较达标窗口最大量比，选择列后按该列�
   assert.equal(indicators.pairMultiple.read(m), 5)
 })
 
+// 假 React 不会自动渲染子组件。把侧栏和主工作区放入同一次 hook 轮次。
+function withNavigation(workspace: BuiltModule['MonitoringWorkspace']) {
+  return (props: Record<string, unknown>) => {
+    const tree = workspace(props)
+    const nav = collectElements(tree).find(n => n.props?.navigate && n.props?.select)!
+    return [tree, (nav.type as BuiltModule['MonitoringWorkspace'])(nav.props!)]
+  }
+}
+
 const monitorProps = { surface: 'main', onSettings() {} }
 const boardProps = { ...monitorProps, options: monitorDefaults }
 
@@ -2008,7 +2017,7 @@ test('首选入口为指标库，在方案目录返回前切到看板仍恢复�
   const workspace = await buildWorkbenchModule(runtime.react)
   const stub = stubFetch(() => ({ plans: [{ id: 'first' }, { id: 'second' }], dates: [] }))
   t.after(stub.restore)
-  const draw = () => collectElements(runtime.render(workspace.MonitoringWorkspace, { ...monitorProps, active: true }))
+  const draw = () => collectElements(runtime.render(withNavigation(workspace.MonitoringWorkspace), { ...monitorProps, active: true }))
   const button = (name: string) => draw().find(el => el.type === 'button' && elementText(el.children).trim() === name)!
   assert.equal(button('指标库').props?.['aria-current'], 'page')
   ;(button('选股监控').props!.onClick as () => void)()
@@ -2022,7 +2031,7 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   t.after(stubBrowserGlobals())
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
-  const nodes = () => collectElements(runtime.render(workspace.MonitoringWorkspace, { ...monitorProps, active: true }))
+  const nodes = () => collectElements(runtime.render(withNavigation(workspace.MonitoringWorkspace), { ...monitorProps, active: true }))
   const board = () => nodes().find(n => n.props?.onCalendar)?.props
   const label = () => nodes().find(n => n.props?.className === 'ds-monitor-date')?.props?.['aria-description']
   function click(text: string) {
@@ -2114,7 +2123,7 @@ test('窄栏保留日历与监控设置图标，快捷区间以选中的截止�
   t.after(stubBrowserGlobals())
   const runtime = createHookRuntime()
   const { MonitoringWorkspace } = await buildWorkbenchModule(runtime.react)
-  const nodes = (narrow = true) => collectElements(runtime.render(MonitoringWorkspace, { ...monitorProps, active: true, narrow }))
+  const nodes = (narrow = true) => collectElements(runtime.render(withNavigation(MonitoringWorkspace), { ...monitorProps, active: true, narrow }))
   const trigger = () => nodes().find(n => n.props?.className === 'ds-monitor-date')!
   const board = () => nodes().find(n => n.props?.onCalendar)!.props!
   const click = (node: ElementLike) => (node.props!.onClick as () => void)()
@@ -2129,7 +2138,7 @@ test('窄栏保留日历与监控设置图标，快捷区间以选中的截止�
   assert.equal(elementText(trigger()), '')
   assert.equal(trigger().props?.['aria-description'], dates[5])
   assert.equal(trigger().props?.['data-highlight'], undefined)
-  assert.deepEqual(nodes().filter(n => n.type === 'button' && n.props?.['aria-current']==='page').map(n=>elementText(n)), ['选股监控','今日关注'])
+  assert.deepEqual(nodes().filter(n => n.type === 'button' && n.props?.['aria-current']==='page').map(n=>elementText(n)), ['今日关注'])
   page('方案看板')
   assert.ok(nodes().some(n => n.props?.['aria-label'] === '投研中枢设置'))
   const menu = shortcuts('2026-12-21').find(n => n.type === 'select')!
@@ -2151,19 +2160,26 @@ test('窄栏保留日历与监控设置图标，快捷区间以选中的截止�
   assert.equal(board().day, '')
 })
 
-test('投研中枢按任务组织四个一级页签', async t => {
+test('投研中枢的工作区、页面与展开按钮分层，展开不触发导航', async t => {
   t.after(stubBrowserGlobals())
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
   const fetchStub = stubFetch(() => ({}))
   try {
-    const tree = runtime.render(workspace.MonitoringWorkspace, { ...monitorProps, active: true, factsToken: 0, onOpenCandidate: () => undefined })
+    const tree = runtime.render(withNavigation(workspace.MonitoringWorkspace), { ...monitorProps, active: true, factsToken: 0, onOpenCandidate: () => undefined })
     const nav = collectElements(tree).find((element) => element.props?.['aria-label'] === '投研中枢页面')
     assert.ok(nav !== undefined, '监控页有主导航')
     const labels = collectElements(nav.children)
-      .filter((element) => element.type === 'button')
-      .map((element) => elementText(element.children).trim())
-    assert.deepEqual(labels, ['选股监控', '策略工坊', '统计复盘', '研究成果'])
+      .filter(element => element.props?.['data-workspace'])
+      .map(element => element.props?.['data-workspace'])
+    assert.deepEqual(labels, ['daily', 'creation', 'business', 'research'])
+    const arrow = collectElements(nav.children).find(el => el.props?.['aria-label'] === '展开策略工坊')!
+    assert.equal(arrow.props?.['aria-expanded'], false)
+    ;(arrow.props!.onClick as () => void)()
+    const next = collectElements(runtime.render(withNavigation(workspace.MonitoringWorkspace), { ...monitorProps, active: true }))
+    assert.ok(next.some(n => n.props?.['data-section'] === 'metrics'))
+    assert.ok(!next.some(n => n.props?.['data-section'] === 'today'))
+    assert.equal(elementText(next.find(n => n.type === 'h2')), '今日关注')
   } finally {
     fetchStub.restore()
   }

@@ -135,7 +135,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   setView: (value: number) => void
   period: number
   start: string
-  onCalendar: (board: Board) => void
+  onCalendar: (board: Board, current?: boolean) => void
   onLatest: () => void
 }) {
   const { day, view, setView, onCalendar, options, surface } = props
@@ -271,7 +271,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           loaded.current = identity
           setCustoms(data.customs ?? {})
           setBoard({key, data})
-          onCalendar(data)
+          onCalendar(data, !adjust && !hub?.route.version && !hub?.route.evaluationId)
         }
       })
       .catch((e) => {

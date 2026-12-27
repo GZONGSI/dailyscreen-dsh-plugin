@@ -563,10 +563,8 @@ export function StudioLibrary({ hub }: { hub: Hub }) {
     <div className="ih-library">
       <header className="ih-head ih-heading">
         <div>
-          <h2>
-            {title}库 <small className="ih-tag">{heads.length} 项</small>
-          </h2>
           <p>
+            <small className="ih-tag">{heads.length} 项</small>{' '}
             {isRule
               ? '查看筛选条件和试算结果，或从现有规则派生。'
               : '按研究问题查找读数，核对计算窗口和候选分布。'}

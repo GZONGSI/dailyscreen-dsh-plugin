@@ -1,39 +1,6 @@
 /* 方案看板的入口、结果范围和选择操作在同一视野内。 */
 .dailyscreen-workbench .ds-monitor-page {
-  & .ih.ih-nav .ih-shortcuts {
-    & button:has(.db-counts) {
-      justify-content: space-between;
-      gap: 4px;
-    }
-    & button strong {
-      font-weight: inherit;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    & .db-counts {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      flex: none;
-      gap: 2px;
-    }
-    & .db-counts :is(b, small) {
-      text-align: center;
-      min-width: 25px;
-      line-height: 1.6;
-      font-size: var(--ds-size-caption);
-      box-sizing: border-box;
-    }
-    & .db-counts b {
-      color: var(--ds-accent);
-      font-weight: 600;
-    }
-    & .db-counts small {
-      color: var(--ds-muted);
-      font-weight: 400;
-    }
-  }
-  & .ih-shell[data-rail='true']:has(.ih-board-tabs) .db-tabs {
+  & .ih-shell[data-rail='true'] .db-tabs {
     display: none;
   }
   & .db-root[data-hub='true'] {

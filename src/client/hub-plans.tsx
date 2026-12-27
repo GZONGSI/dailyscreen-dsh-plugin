@@ -483,7 +483,6 @@ export function PlanLibrary({ hub }: { hub: Hub }) {
     <div className="ih-library">
       <header className="ih-head ih-heading">
         <div>
-          <h2>研究方案库</h2>
           <p>管理每套方案的筛选范围、运行时间和跟踪条件。</p>
         </div>
         <button className="ih-primary" onClick={() => hub.go({ section: 'plans', edit: 'new' })}>

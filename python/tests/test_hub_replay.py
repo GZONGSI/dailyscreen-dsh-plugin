@@ -527,6 +527,9 @@ class HubReplay(unittest.TestCase):
         self.assertEqual({r["current"]["lock"]["date"] for r in data["rows"]}, {"2026-12-23"})
 
     def test_today_one_security_preserves_both_reasons_and_subscriptions_only_filter(self):
+        from dailyscreen_plugin.domain import DomainError
+        from dailyscreen_plugin.monitoring import boards
+
         plan, batch, _ = self.wait_for_shrink(22)
         hidden = self.write(
             "savePlan",
@@ -560,12 +563,11 @@ class HubReplay(unittest.TestCase):
         self.assertEqual({x["kind"] for x in row["reasons"]}, {"plan", "track"})
         reason = next(x for x in row["reasons"] if x["kind"] == "plan")
         self.assertEqual(reason["planId"], plan["id"])
-        # 侧栏计数取当日正式信号，和个人订阅的理由条数分开。回看不能泄露未来批次。
-        links = self.read("shortcuts", targetDate="2026-12-23")
-        self.assertEqual(links["signals"][plan["id"]], 8)
-        self.assertEqual(links["batches"][0]["id"], batch)
-        self.assertEqual(links["batches"][0]["count"], 12)
-        self.assertEqual(self.read("shortcuts", targetDate="2026-12-21")["batches"], [])
+        # 导航共享看板计数，个人订阅不会改变正式信号。
+        with self.assertRaisesRegex(DomainError, "未知投研查询"):
+            self.read("shortcuts", targetDate="2026-12-23")
+        board = dict(ruleKey=plan["id"], targetDate=self.day(23))
+        self.assertEqual(self.core.read(boards.BOARD, board)["counts"][plan["id"]]["changed"], 8)
         sid = row["securityId"]
         chart = self.read("trends", targetDate="2026-12-23", securityIds=[sid])[sid]
         self.assertEqual(chart["digest"], reason["digest"])
@@ -591,7 +593,7 @@ class HubReplay(unittest.TestCase):
         self.assertEqual(self.read("today")["counts"]["tracks"], 0)
         self.assertEqual(self.read("tracking", batchId=batch)["counts"], dict(invalidated=8, waiting=4))
         self.write("preferences", id=plan["id"], events=["waiting", "enteredWaiting"])
-        self.assertEqual(self.read("shortcuts", targetDate="2026-12-23"), links)
+        self.assertEqual(self.core.read(boards.BOARD, board)["counts"][plan["id"]]["changed"], 8)
         self.assertTrue(
             any(
                 a["event"] == "waiting"

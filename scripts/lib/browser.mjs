@@ -437,12 +437,13 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
       .find(el => /投研中枢|Investment Hub/.test(el.getAttribute('aria-label') ?? el.innerText))
     if (!nav?.offsetWidth) return false
     if (nav.getAttribute('aria-current') !== 'page') { nav.click(); return false }
-    const tab = panel.querySelector('.ds-monitor-primary button')
-    if (!tab?.offsetWidth) return false
-    if (tab.getAttribute('aria-current') !== 'page') { tab.click(); return false }
-    const plans=[...panel.querySelectorAll('.ih-nav nav button')].find(b=>b.textContent==='方案看板')
-    if (!plans?.offsetWidth) return false
-    if (plans.getAttribute('aria-current') !== 'page') { plans.click(); return false }
+    const plans = panel.querySelector('.ih-page-link[data-section=board]')
+    if (plans?.getAttribute('aria-current') !== 'page') {
+      if (plans?.offsetWidth) plans.click()
+      else if (panel.querySelector('.ih-nav[hidden]')) panel.querySelector('.ih-drawer-trigger')?.click()
+      else panel.querySelector('.ih-area [aria-label="展开选股监控"]')?.click()
+      return false
+    }
     const board = document.querySelector('${tabs}')
     if (!board?.offsetWidth) return false
     const names = [...board.querySelectorAll('strong')].map(el => el.textContent)
@@ -703,6 +704,7 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
   if (assert(await clickPage('选股监控'), label+' · 从业务统计返回选股监控')) {
     await verifyHub({evaluate,assert,label,capture},'main')
     assert(await clickPage('统计复盘'),label+' · 返回统计复盘')
+    assert(await clickPage('业务统计'),label+' · 从上次访问的页面进入业务统计')
     await evaluate(`document.querySelector('[data-dailyscreen-surface="main"] [aria-label="业务统计分类切换"] button:first-child')?.click()`)
     if (await poll(() => evaluate(`Boolean(document.querySelector('[data-dailyscreen-surface="main"] [aria-label="导入统计"] .ds-monitor-kpis')?.offsetParent)`), 8_000)) {
       await capture('业务统计')
@@ -798,7 +800,16 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
   if (await verifyDailyBoards(evaluate, 'session', assert, label)) {
     await verifyHub({evaluate,assert,label,capture},'session')
     const railRoot = '[data-dailyscreen-surface="session"]'
-    await evaluate(`document.querySelector('${railRoot} .ds-monitor-primary button:last-child').click()`)
+    async function chooseArea(name) {
+      await evaluate(`document.querySelector('${railRoot} .ih-drawer-trigger').click()`)
+      assert(await poll(() => evaluate(`(() => {
+        const button = document.querySelector('${railRoot} .ih-area [aria-label="${name}"]')
+        if (!button?.offsetWidth) return false
+        button.click()
+        return true
+      })()`), 3000), label + ' · 从会话导航抽屉进入' + name)
+    }
+    await chooseArea('研究成果')
     for (const [index, title] of ['成果文件', '研究方法'].entries()) {
       await evaluate(`document.querySelectorAll('${railRoot} .ds-research-toolbar button')[${index}].click()`)
       const ready = await poll(() => evaluate(`(() => {
@@ -815,7 +826,7 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
         await evaluate(`document.querySelector('${railRoot} .ds-research-toolbar > button').click()`)
       }
     }
-    await evaluate(`document.querySelector('${railRoot} .ds-monitor-primary button').click()`)
+    await chooseArea('选股监控')
     await capture('真实右栏')
     const dateTrigger = '[data-dailyscreen-surface="session"] .ds-monitor-date'
     await evaluate(`document.querySelector('${dateTrigger}').click()`)

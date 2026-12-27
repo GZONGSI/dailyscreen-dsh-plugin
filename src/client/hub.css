@@ -187,27 +187,6 @@
     background: var(--ds-selected);
     gap: 8px;
   }
-  &.ih-nav {
-    display: flex;
-    gap: 4px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  &.ih-nav button {
-    background: transparent;
-    border-color: transparent;
-    color: var(--ds-muted);
-  }
-  &.ih-nav button[aria-current='page'] {
-    background: var(--ds-selected);
-    color: var(--ds-accent);
-    font-weight: 600;
-  }
-  & .ih-day {
-    margin-left: auto;
-    color: var(--ds-muted);
-    font-size: var(--ds-size-secondary);
-  }
   &.ih-board-head {
     margin: 4px 0 8px;
   }
@@ -217,9 +196,6 @@
   & select[aria-label='查看方案'] {
     font-weight: 600;
     font-size: var(--ds-size-body);
-  }
-  &.ih-nav nav {
-    gap: 2px;
   }
 }
 @container (max-width:660px) {
@@ -240,9 +216,6 @@
     }
     & button {
       padding: 4px 8px;
-    }
-    &.ih-nav button {
-      padding-inline: 4px;
     }
   }
 }

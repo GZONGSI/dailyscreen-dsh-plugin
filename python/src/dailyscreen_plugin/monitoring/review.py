@@ -8,21 +8,6 @@ from . import boards, daily, parameters as p, tracking, tracking_rules as tr
 from .models import invalid, normalize_date
 
 
-def shortcuts(conn, day):
-    """常用方案看当日信号，最近批次看发起人数。都不跟随个人提醒开关。"""
-    counts = boards.published_counts(conn, day)
-    signals = {k: v["changed"] for k, v in counts.items()}
-    matched = {k: v["matched"] for k, v in counts.items()}
-    batches = [
-        dict(id=bid, start=start, name=goal, count=count, planId=plan)
-        for bid, start, goal, count, plan in conn.execute(
-            """SELECT id, start, json_extract(body, '$.goal'), json_array_length(body, '$.securityIds'), plan_id
-               FROM track_batches WHERE start<=? ORDER BY start DESC, created_at DESC, id LIMIT 6""", (day,)
-        )
-    ]
-    return dict(signals=signals, matched=matched, batches=batches)
-
-
 def trends(conn, days, ids):
     """只为屏内证券读取到判定日为止的价量。前端用同一日线摘要核对发布与跟踪依据。"""
     if not isinstance(ids, list) or len(ids) > 24 or not all(isinstance(s, str) and s for s in ids):

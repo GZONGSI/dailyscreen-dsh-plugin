@@ -893,7 +893,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       <div className="ds-monitor-flow">
         <section className="ds-monitoring-status ds-business-range" aria-label="统计范围">
           <div className="ds-monitor-summary ds-business-range-title">
-            <h2>业务统计</h2>
+            <h2>业务统计范围</h2>
             <div className="ds-monitor-toolbar">
             <button type="button" style={button(false)} disabled={loading} onClick={() => void load()}>
               {loading ? '正在读取…' : '重新读取统计'}

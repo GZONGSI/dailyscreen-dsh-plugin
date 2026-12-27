@@ -1,245 +1,187 @@
 import * as React from 'react'
-import { query, sections, type Hub, type Location, type Section } from './hub-model.ts'
-import { boardChoices, type MonitorPreferences, type PageId } from './monitor-preferences.ts'
-import { keys } from './daily-model.ts'
-import { HubIcon, type HubIconName } from './hub-icons.tsx'
-import { ToolbarPopup } from './toolbar-popup.tsx'
+import { children, sections, type Hub, type Location, type Section } from './hub-model.ts'
+import { boardChoices, monitorPages, type MonitorPreferences, type PageId } from './monitor-preferences.ts'
+import { keys, type Board } from './daily-model.ts'
+import { HubIcon } from './hub-icons.tsx'
+import { GearIcon } from './icons.tsx'
 
-type Links = {
-  signals: Record<string, number>
-  matched: Record<string, number>
-  batches: { id: string; name: string; planId?: string; start: string; count: number }[]
-}
-function Shortcuts({
-  hub,
-  page,
-  options,
-  close,
-}: {
-  hub: Hub
-  page: PageId
-  options: MonitorPreferences
-  close: () => void
-}) {
-  const { catalog, route } = hub
-  const [data, setData] = React.useState<{ day: string; value: Links }>()
-  const [failed, setFailed] = React.useState(false)
-  const monitor = page === 'daily' || page === 'business'
-  React.useEffect(() => {
-    if (!monitor || !hub.date) return
-    let cancelled = false
-    setFailed(false)
-    query<Links>('shortcuts', { targetDate: hub.date })
-      .then((value) => {
-        if (!cancelled) setData({ day: hub.date, value })
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [monitor, hub.date, hub.refresh])
-  const links = !failed && data?.day === hub.date ? data.value : undefined
-  const enter = (next: Location) => {
-    close()
-    hub.go(next)
-  }
-  function link(
-    key: string,
-    icon: HubIconName,
-    title: string,
-    next: Location,
-    active: boolean,
-    count?: number,
-  ) {
-    return (
-      <button
-        key={key}
-        data-active={active}
-        aria-label={title}
-        aria-description={title + (count == null ? '' : ' · ' + count + ' 只')}
-        onClick={() => enter(next)}
-      >
-        <HubIcon name={icon} size={15} />
-        <span>{title}</span>
-        {count != null && <small>{count}</small>}
-      </button>
-    )
-  }
-  if (!monitor) {
-    const rules = catalog.rules.filter((r) => r.kind === 'builtin')
-    return (
-      <div className="ih-shortcuts">
-        <h3>内置规则</h3>
-        {rules.map((r) =>
-          link(
-            r.id,
-            'trend',
-            r.name,
-            { section: 'rules', detail: r.id, version: r.version },
-            route.section === 'rules' && route.detail === r.id,
-          ),
-        )}
-        <h3>常用方案</h3>
-        {catalog.plans
-          .filter((p) => catalog.preferences[p.id]?.favorite !== false)
-          .map((p) =>
-            link(
-              p.id,
-              'plans',
-              p.name,
-              { section: 'plans', planId: p.id, detail: p.id },
-              route.section === 'plans' && route.detail === p.id,
-            ),
-          )}
-      </div>
-    )
-  }
-  const activeBoard = route.section === 'board' || route.section === 'performance'
-  const comparing = route.section === 'performance' && (route.tab === 'compare' || route.tab === 'compared')
-  const choices = boardChoices(
-    {
-      ...options,
-      hidden: [
-        ...options.hidden,
-        ...catalog.plans.filter((p) => catalog.preferences[p.id]?.favorite === false).map((p) => p.id),
-      ],
-    },
-    catalog.plans.map((p) => p.id).filter((id) => !keys.includes(id)),
-  )
-  function planLink(id: string) {
-    const p = catalog.plans.find((p) => p.id === id)
-    if (!p) return null
-    const next: Location = { section: page === 'business' ? 'performance' : 'board', planId: id }
-    const icon = p.ruleId === 'volumeMove' ? 'daily' : p.ruleId === 'drawdownRepair' ? 'chart' : 'trend'
-    if (!activeBoard) return link(id, icon, p.name, next, false, links?.signals[id])
-    const signals = links?.signals[id],
-      matched = links?.matched?.[id]
-    const selected = !comparing && hub.plan.id === id
-    return (
-      <button
-        key={id}
-        data-active={selected}
-        aria-pressed={selected}
-        aria-label={p.name}
-        aria-description={p.name + ' · 已发布信号 ' + (signals ?? '—') + ' · 全部符合 ' + (matched ?? '—')}
-        onClick={() => {
-          close()
-          hub.replace(next)
-        }}
-      >
-        <strong>{p.name}</strong>
-        <span className="db-counts">
-          <b>{signals ?? '—'}</b>
-          <small>{matched ?? '—'}</small>
-        </span>
-      </button>
-    )
-  }
-  return (
-    <div className="ih-shortcuts">
-      <h3>
-        常用方案
-        <small aria-description={activeBoard ? '已发布的当日信号 / 全部符合' : undefined}>
-          {activeBoard ? '发布信号/符合' : '当日信号'}
-        </small>
-      </h3>
-      {activeBoard ? (
-        <div className="ih-board-tabs">{choices.tabs.map(planLink)}</div>
-      ) : (
-        choices.tabs.map(planLink)
-      )}
-      {choices.more.map(planLink)}
-      <button className="ih-all" onClick={() => enter({ section: 'plans' })}>
-        <HubIcon name="next" size={14} />
-        全部方案
-      </button>
-      <h3>
-        最近批次<small>发起只数</small>
-      </h3>
-      {links?.batches.map((b) =>
-        link(
-          b.id,
-          'tracking',
-          b.start.slice(5).replace('-', '/') + ' ' + b.name,
-          {
-            section: page === 'business' ? 'review' : 'tracking',
-            planId: b.planId ?? undefined,
-            batchId: b.id,
-          },
-          route.batchId === b.id,
-          b.count,
-        ),
-      )}
-      {failed ? (
-        <button onClick={hub.reload}>重新读取</button>
-      ) : (
-        (!hub.date || links?.batches.length === 0) && <p>暂无跟踪批次</p>
-      )}
-    </div>
-  )
-}
-
-export function HubNavigation({
-  hub,
-  options,
-  page,
-  section,
-  previous,
-  children,
-  back,
-  rail,
-  active,
-}: {
+type Props = {
   hub?: Hub
   options: MonitorPreferences
   page: PageId
   section: Section
-  previous?: Section
-  children: React.ReactNode
-  back: () => void
-  rail: boolean
-  active: boolean
-}) {
-  const [open, setOpen] = React.useState(false)
-  React.useEffect(() => setOpen(false), [section, page, rail, active])
-  if (page === 'research' && !previous) return null
-  const close = () => setOpen(false)
-  const links = hub && active && <Shortcuts hub={hub} page={page} options={options} close={close} />
-  return (
-    <div className="ih ih-nav" data-rail={rail}>
-      {!rail && hub && (
-        <div className="ih-quick">
-          <button
-            aria-label="快捷访问"
-            aria-description="常用方案与最近批次"
-            aria-haspopup="dialog"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-          >
-            <HubIcon name="panel" />
-          </button>
-          {open && (
-            <ToolbarPopup label="快捷访问" onClose={close}>
-              {links}
-            </ToolbarPopup>
-          )}
-        </div>
-      )}
-      {previous && (
-        <button
-          className="ih-back"
-          onClick={back}
-          aria-label={'‹ 返回' + sections[previous]}
-          aria-description={'返回' + sections[previous]}
-        >
-          <HubIcon name="prev" size={14} />
-          <span>返回{sections[previous]}</span>
+  mode: 'full' | 'icons' | 'drawer'
+  drawer: boolean
+  toggle: () => void
+  navigate: (section: Section, restore?: boolean) => void
+  select: (location: Location) => void
+  onSettings: (trigger: HTMLElement) => void
+  counts?: Board['counts']
+  today?: number
+}
+
+const branches: Section[] = ['board', 'performance', 'plans', 'rules', 'metrics']
+
+// 这里只投影目录和已经加载的看板。展开目录不切路由，也不发查询。
+function Entries({ hub, options, section, select, counts }: Pick<Props, 'hub' | 'options' | 'section' | 'select' | 'counts'>) {
+  if (!hub) return null
+  const { catalog, route } = hub
+  const active = section === route.section
+  function item(name: string, next: Location, selected: boolean, stats?: Board['counts'][string]) {
+    const label = stats ? name + ' · 信号 ' + stats.changed + ' · 符合 ' + stats.matched : name
+    return (
+      <button key={next.detail ?? next.planId} className="ih-object" aria-pressed={active && selected}
+        aria-label={name} aria-description={label} onClick={() => select(next)}>
+        <strong>{name}</strong>
+        {stats && <span className="db-counts"><b>{stats.changed}</b><small>{stats.matched}</small></span>}
+      </button>
+    )
+  }
+  if (section === 'rules' || section === 'metrics') {
+    const entries = section === 'rules' ? catalog.rules : catalog.metrics
+    // 同一规则的历史版本留在详情中，目录只保留最新名称。
+    const latest = new Map<string, typeof entries[number]>()
+    for (const entry of entries) {
+      if (entry.version > (latest.get(entry.id)?.version ?? 0)) latest.set(entry.id, entry)
+    }
+    return <>{Array.from(latest.values(), r =>
+      item(r.name, { section, detail: r.id, version: r.version }, route.detail === r.id),
+    )}</>
+  }
+  const plans = new Map(catalog.plans.map(p => [p.id, p]))
+  const choices = boardChoices({
+    ...options,
+    hidden: [...options.hidden, ...catalog.plans.filter(p => catalog.preferences[p.id]?.favorite === false).map(p => p.id)],
+  }, [...plans.keys()].filter(id => !keys.includes(id)))
+  const library = section === 'plans'
+  const comparison = section === 'performance' && (route.tab === 'compare' || route.tab === 'compared')
+  const showCounts = !library && active && counts && !comparison
+  const plan = (id: string) => {
+    const p = plans.get(id)
+    if (!p) return null
+    return item(p.name, { section, planId: id, detail: library ? id : undefined },
+      library ? route.detail === id : !comparison && hub.plan.id === id, showCounts ? counts[id] : undefined)
+  }
+  return <>
+    {showCounts && <div className="ih-count-label" aria-description="当日发布信号和全部符合的证券数">
+      <span>方案</span><span className="db-counts"><span>信号</span><span>符合</span></span>
+    </div>}
+    <div className={library ? undefined : 'ih-board-tabs'}>{choices.tabs.map(plan)}</div>
+    {choices.more.map(plan)}
+    <button className="ih-library-link" onClick={() => select({ section: 'plans' })}>
+      查看全部方案<HubIcon name={library ? 'next' : 'open'} size={13}/>
+    </button>
+  </>
+}
+
+export function HubNavigation(props: Props) {
+  const { page, section, mode, drawer, toggle, navigate, select } = props
+  const icons = mode === 'icons'
+  const mobile = mode === 'drawer'
+  const [opened, setOpened] = React.useState<PageId | null>(page)
+  const [expanded, setExpanded] = React.useState<Partial<Record<Section, boolean>>>({
+    board: true, performance: true, plans: true, [section]: true,
+  })
+  const panel = React.useRef<HTMLElement>(null)
+  const id = React.useId()
+  const target = props.hub?.route.detail ?? props.hub?.route.planId
+  React.useLayoutEffect(() => {
+    setOpened(page)
+    if (branches.includes(section)) setExpanded(old => old[section] ? old : { ...old, [section]: true })
+  }, [page, section, target])
+  React.useLayoutEffect(() => {
+    const nav = panel.current
+    if (!drawer || !nav) return
+    const trigger = nav.closest('.ih-shell')?.querySelector<HTMLButtonElement>('.ih-drawer-trigger')
+    nav.querySelector<HTMLButtonElement>('.ih-toggle')?.focus({ preventScroll: true })
+    return () => trigger?.focus({ preventScroll: true })
+  }, [drawer])
+  React.useLayoutEffect(() => {
+    if (icons || (mobile && !drawer) || opened !== page) return
+    const nav = panel.current
+    const selected = nav?.querySelector<HTMLElement>('.ih-object[aria-pressed=true]') ??
+      nav?.querySelector<HTMLElement>('.ih-page-link[aria-current=page]')
+    selected?.scrollIntoView({ block: 'nearest' })
+  }, [section, target, mode, drawer, opened, page, !!props.hub])
+  function enter(action: () => void) {
+    if (drawer || icons) toggle()
+    action()
+  }
+  function disclosure(label: string, key: string, open: boolean, change: () => void) {
+    return <button className="ih-disclose" aria-expanded={open} aria-controls={id + key}
+      aria-label={(open ? '收起' : '展开') + label} onClick={change}><HubIcon name="next" size={14}/></button>
+  }
+  function sub(s: Section) {
+    const branch = branches.includes(s)
+    const open = !!expanded[s]
+    return <div key={s}>
+      <div className="ih-node" data-current={section === s}>
+        <button className="ih-page-link" data-section={s} aria-label={s === 'today' ? sections[s] : undefined}
+          aria-description={s === 'today' && props.today != null ? props.today + ' 只股票' : undefined}
+          aria-current={section === s ? 'page' : undefined}
+          onClick={() => {
+            if (branch) setExpanded(old => ({ ...old, [s]: true }))
+            enter(() => navigate(s))
+          }}>
+          <HubIcon name={s} size={16}/>{sections[s]}
+          {s === 'today' && props.today != null && <small aria-hidden="true">{props.today}</small>}
         </button>
-      )}
-      {children}
-      {rail && links}
+        {branch && disclosure(sections[s], s, open, () => setExpanded(old => ({ ...old, [s]: !open })))}
+      </div>
+      {branch && <div id={id + s} className="ih-objects" hidden={!open}>
+        {open && <Entries {...props} section={s} select={next => enter(() => select(next))}/>}
+      </div>}
     </div>
-  )
+  }
+  const toggleLabel = mobile ? '关闭导航' : icons ? '展开侧栏' : '收起侧栏'
+  return <>
+    {drawer && <div className="ih-drawer-shade" onClick={toggle}/>}
+    <aside className="ih-nav" data-mode={mode} ref={panel} hidden={mobile && !drawer}
+      aria-label="投研中枢导航" role={mobile ? 'dialog' : undefined} aria-modal={mobile || undefined}
+      onKeyDown={e => {
+        if (!drawer) return
+        if (e.key === 'Escape') { e.stopPropagation(); toggle() }
+        if (e.key === 'Tab') {
+          const buttons = [...e.currentTarget.querySelectorAll('button')].filter(b => b.offsetWidth)
+          const first = buttons[0], last = buttons.at(-1)
+          if (e.target === (e.shiftKey ? first : last)) {
+            e.preventDefault()
+            ;(e.shiftKey ? last : first)?.focus()
+          }
+        }
+      }}>
+      <div className="ih-nav-head">
+        {!icons && <strong>投研中枢</strong>}
+        <button className="ih-toggle" aria-label={toggleLabel} aria-description={toggleLabel}
+          aria-expanded={!icons} onClick={toggle}><HubIcon name={mobile ? 'close' : 'panel'} size={17}/></button>
+      </div>
+      <nav aria-label="投研中枢页面">
+        {(Object.keys(monitorPages) as PageId[]).map(key => {
+          const label = monitorPages[key]
+          const open = opened === key
+          const group = key !== 'research'
+          return <div className="ih-workspace" key={key} data-workspace={key}>
+            <div className="ih-area" data-current={page === key}>
+              <button aria-label={label} aria-description={icons ? label : undefined}
+                aria-current={page === key ? group ? 'true' : 'page' : undefined}
+                onClick={() => {
+                  setOpened(key)
+                  enter(() => navigate(children[key][0]!, true))
+                }}>
+                <HubIcon name={key} size={18}/>{!icons && label}
+              </button>
+              {group && !icons && disclosure(label, key, open, () => setOpened(open ? null : key))}
+            </div>
+            {group && !icons && <div id={id + key} hidden={!open}>{open && children[key].map(sub)}</div>}
+          </div>
+        })}
+      </nav>
+      <button className="ih-nav-settings" aria-label="投研中枢设置" aria-description="投研中枢设置"
+        onClick={e => {
+          const trigger = drawer ? panel.current?.closest('.ih-shell')?.querySelector<HTMLElement>('.ih-drawer-trigger') : null
+          if (drawer) toggle()
+          props.onSettings(trigger ?? e.currentTarget)
+        }}><GearIcon size={17}/>{!icons && '中枢设置'}</button>
+    </aside>
+  </>
 }

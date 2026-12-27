@@ -142,13 +142,11 @@ def query(core, data):
             return pages.index(core, studio.preview(core, data))
         return studio.preview(core, data)
     with core.storage.transaction(read_only=True) as conn:
-        if data.get("op") in ("trends", "shortcuts"):
+        if data.get("op") == "trends":
             from . import review
 
             day = date.fromisoformat(normalize_date(data.get("targetDate"), "判定日"))
             _, dates = daily.calendar(conn, day, core._clock())
-            if data["op"] == "shortcuts":
-                return review.shortcuts(conn, day.isoformat())
             return review.trends(conn, dates, data.get("securityIds"))
         if data.get("op") == "today":
             from . import review

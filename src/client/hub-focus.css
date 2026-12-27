@@ -512,19 +512,10 @@
 @container hub (max-width:510px) {
   .dailyscreen-workbench .ds-monitor-page .ih {
     & .ih-today .ih-heading {
-      position: relative;
       gap: 4px;
     }
-    & .ih-today .ih-heading > div:first-child {
-      padding-top: 2px;
-    }
-    & .ih-today .ih-heading p {
-      margin-top: 8px;
-    }
     & .ih-today .ih-heading > .ih-actions {
-      position: absolute;
-      top: 0;
-      right: 0;
+      margin-left: auto;
     }
     & .ih-heading .ih-actions > button,
     & .ih-subscriptions > button {

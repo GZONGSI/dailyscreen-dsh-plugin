@@ -936,7 +936,6 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
     <div className="ih-tracking">
       <header className="ih-head ih-heading">
         <div>
-          <h2>{review ? '跟踪复盘' : '持续跟踪'}</h2>
           <p>
             {hub.date} · {subset.length} 轮 · {new Set(subset.map((r) => r.securityId)).size} 只证券 ·{' '}
             {new Set(subset.map((r) => r.batchId)).size} 批

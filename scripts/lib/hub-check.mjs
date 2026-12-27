@@ -47,8 +47,12 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await capture('失败-' + surface)
     throw Error(surface + ' · ' + title + ' · ' + JSON.stringify(detail))
   }
-  const click = async (name) =>
-    check(
+  const click = async (name) => {
+    const navigate = ['今日关注', '选股监控', '策略工坊', '统计复盘', '跟踪复盘', '方案表现', '研究方案库', '规则库', '指标库'].includes(name)
+    if (navigate && await run('return !!find(".ih-drawer-trigger") && find(".ih-nav").hidden')) {
+      await check('find(".ih-drawer-trigger").click();return true', '展开投研导航')
+    }
+    return check(
       'const b=buttons.find(b=>b.textContent.trim()===' +
         JSON.stringify(name) +
         '||b.getAttribute("aria-label")===' +
@@ -56,6 +60,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         '); if(!b)return false; b.click();return true',
       '点击' + name,
     )
+  }
   const has = (s, title = s) => check('return text.includes(' + JSON.stringify(s) + ')', title)
   const fits = () => check('return page.scrollWidth<=page.clientWidth+1', '工作区没有横向溢出')
   const fill = async (selector, value) =>
@@ -84,6 +89,25 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       '收盘和成交量图同时标出固定参照与滚动回踩起点',
     )
     await fits()
+    await check(
+      `const summary=find('.ih-today .ih-heading p').getBoundingClientRect()
+      const actions=find('.ih-today .ih-heading .ih-actions').getBoundingClientRect()
+      return summary.right<=actions.left || summary.bottom<=actions.top || actions.bottom<=summary.top`,
+      '当日摘要和操作按钮互不遮挡',
+    )
+    if (surface === 'main') {
+      await check(
+        `const nav=find('.ih-nav')
+        const positions=['.ih-area button','.ih-page-link','.ih-object strong'].map(q=>{
+          const node=[...nav.querySelector(q).childNodes].find(n=>n.nodeType===3)
+          const range=document.createRange()
+          range.selectNodeContents(node)
+          return range.getBoundingClientRect().left
+        })
+        return positions[1]-positions[0]===16 && positions[2]-positions[1]===16`,
+        '工作区、页面和对象每级缩进 16 像素',
+      )
+    }
     await capture('关注-' + surface)
     const press = (selector, key) =>
       check(
@@ -264,11 +288,9 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     )
     if (surface === 'main') {
       await check(
-        `const head=find('.ih-shortcuts h3')
-        if(!head||!head.innerText.includes('发布信号/符合'))return false
-        const range=document.createRange();range.selectNodeContents(head)
-        return range.getBoundingClientRect().height<=parseFloat(getComputedStyle(head).lineHeight)+2`,
-        '常用方案和信号、符合数量的表头保持一行',
+        `const active=find('.ih-nav .ih-object[aria-pressed=true]')
+        return active?.getAttribute('aria-label')==='候选池回踩' && !active.querySelector('.db-counts')`,
+        '试调保留当前方案标记，试算数不混入正式发布计数',
       )
     }
     await fits()
@@ -367,7 +389,8 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('返回单方案统计')
   }
   await click('策略工坊')
-  await has('研究方案库')
+  await click('研究方案库')
+  await has('新建研究方案')
   await click('规则库')
   await has('新建规则')
   await click('指标库')

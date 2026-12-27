@@ -164,14 +164,6 @@
   border-bottom: 1px solid var(--ds-border);
 }
 
-.dailyscreen-workbench .ds-monitor-topbar > .ds-monitor-primary { flex: 0 1 auto; border-bottom: 0; }
-
-.dailyscreen-workbench .ds-monitor-settings {
-  display: inline-flex; align-items: center; justify-content: center;
-  flex: none; padding: 4px; color: var(--ds-muted); border-radius: 8px;
-}
-.dailyscreen-workbench .ds-monitor-settings:hover { color: var(--ds-ink); background: var(--ds-hover); }
-.dailyscreen-workbench .ds-monitor-primary + .ds-monitor-settings { margin-inline-start: auto; }
 .dailyscreen-workbench .ds-monitor-range {
   margin-inline-start: auto;
   display: flex;
@@ -345,32 +337,6 @@
 }
 .dailyscreen-workbench .ds-monitor-quiet.is-inline { min-height: 24px; margin-inline-start: 6px; padding: 2px 8px; font-size: var(--ds-size-caption); }
 
-.dailyscreen-workbench .ds-monitor-primary {
-  display: flex;
-  gap: 4px;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.dailyscreen-workbench .ds-monitor-primary::-webkit-scrollbar { display: none; }
-.dailyscreen-workbench .ds-monitor-primary button {
-  flex: none;
-  min-height: 36px;
-  padding: 4px 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--ds-muted);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.dailyscreen-workbench .ds-monitor-primary button:hover { color: var(--ds-ink); background: var(--ds-hover); }
-.dailyscreen-workbench .ds-monitor-primary button[aria-current='page'] {
-  color: var(--ds-accent);
-  border-bottom-color: var(--ds-accent);
-}
 .dailyscreen-workbench .ds-monitor-board-head h2:not(.ds-work-area-title) { font-size: var(--ds-size-section); font-weight: 600; }
 .dailyscreen-workbench .ds-monitor-security-name,
 .dailyscreen-workbench .ds-monitor-subject {
@@ -428,7 +394,6 @@
   .dailyscreen-workbench .ds-monitor-range .ds-monitor-run > summary { min-height: 30px; padding-inline: 4px; font-size: var(--ds-size-secondary); }
   .dailyscreen-workbench .ds-monitor-range .ds-monitor-primary-action { padding-inline: 8px; }
   .dailyscreen-workbench .ds-monitor-seg button { padding-inline: 8px; }
-  .dailyscreen-workbench .ds-monitor-primary button { flex: 1 1 0; padding-inline: 4px; font-size: var(--ds-size-secondary); }
 }
 
 .dailyscreen-workbench .ds-sort-options[aria-label="在应用中打开"]:popover-open {

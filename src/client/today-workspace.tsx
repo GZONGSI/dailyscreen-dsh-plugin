@@ -240,7 +240,7 @@ function ReasonCard({ hub, reason: r, sid }: { hub: Hub; reason: Reason; sid: st
   )
 }
 
-export function TodayWorkspace({ hub }: { hub: Hub }) {
+export function TodayWorkspace({ hub, onCount }: { hub: Hub; onCount: (value: { day: string; refresh: number; count: number }) => void }) {
   const { route } = hub
   const [data, setData] = React.useState<Today>()
   const [problem, setProblem] = React.useState('')
@@ -250,7 +250,9 @@ export function TodayWorkspace({ hub }: { hub: Hub }) {
     setProblem('')
     query<Today>('today', { targetDate: hub.date, brief: true })
       .then((t) => {
-        if (!ignore) setData(t)
+        if (ignore) return
+        setData(t)
+        onCount({ day: t.targetDate ?? '', refresh: hub.refresh, count: t.counts.securities })
       })
       .catch((e) => {
         if (!ignore) setProblem(messageOf(e))
@@ -302,7 +304,6 @@ export function TodayWorkspace({ hub }: { hub: Hub }) {
     <div className="ih-today">
       <header className="ih-head ih-heading">
         <div>
-          <h2>今日关注</h2>
           <p>
             {hub.date || '暂无已收盘行情'}
             {result && (
