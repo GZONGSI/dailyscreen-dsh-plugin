@@ -6,7 +6,7 @@
 
 本插件不提供任何投资建议，股市有风险，投资需谨慎。
 
-[源码版本 `0.9.0-core.210`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.4.0-rc.1`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[源码版本 `0.9.0-core.211`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.4.0-rc.1`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -87,7 +87,7 @@ Get-Content .\SHA256SUMS.txt
 
 ## 投研中枢
 
-本节适用于本地候选包 `0.9.0-core.210`，需要 DSH `0.4.0-rc.1` 或更高版本。下方较早的公开发布包不包含这些功能。
+本节适用于本地候选包 `0.9.0-core.211`，需要 DSH `0.4.0-rc.1` 或更高版本。下方较早的公开发布包不包含这些功能。
 
 主工作台和会话右栏都能打开投研中枢。宽屏用左侧栏，窄栏点「打开投研导航」。点分组名称可回到上次浏览的子页，点箭头可单独展开或收起目录。主区与右栏分别记住浏览位置，界面和图表跟随宿主明暗主题。
 
