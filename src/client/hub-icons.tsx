@@ -2,6 +2,7 @@ import * as React from 'react'
 
 // 和工作台工具栏共用 24 像素网格，选中、禁用和明暗色均继承控件。
 const lines = {
+  more: 'M4 12h1m6.5 0h1m6.5 0h1',
   daily: 'M2 12h5l3-9 4 18 3-9h5',
   creation: 'M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5',
   business: 'M4 20V9m6 11V4m6 16v-7m5 7H2',

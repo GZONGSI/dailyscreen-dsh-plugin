@@ -504,37 +504,57 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
   await click('策略工坊')
   await click('研究方案库')
   await has('新建研究方案')
+  await capture('研究方案库-' + surface)
+  const follow = (selector, title) => check(
+    `const b=find('${selector}');if(!b?.offsetWidth)return false;b.click();return true`, title)
+  await follow('.ih-plan-menu > button', '展开方案操作')
+  await has('派生方案')
+  await capture('方案操作-' + surface)
+  await follow('.ih-plan-menu > button', '收起方案操作')
+  await follow('.ih-plans-row .ih-catalog-name button', '打开研究方案')
+  await has('方案详情 · 只读')
+  await has('试算结果')
+  await capture('方案详情-' + surface)
+  await follow('.ih-plan-basis button', '按方案引用版本联动规则')
+  await check(`const a=[...page.querySelectorAll('.ih-library-links button')]
+    if(!find('.ih-rule-desk')||a.length!==2||!a[0].innerText.startsWith('回到')||a[1].innerText.trim()!=='查看全部规则')return false
+    return a[0].offsetHeight>0 && a[0].offsetHeight===a[1].offsetHeight &&
+      ['color','backgroundColor','borderColor','fontWeight'].every(k=>getComputedStyle(a[0])[k]===getComputedStyle(a[1])[k])`,
+    '返回来源方案和查看全部规则同等可见')
+  await capture('联动规则-' + surface)
+  await follow('.ih-rule-metrics button', '从规则查阅指标')
+  await check('return !!find(".ih-metric-view")', '进入联动指标档案')
+  await follow('.ih-library-links button:first-child', '回到原规则')
+  await check('return !!find(".ih-rule-desk")', '恢复原规则')
+  await follow('.ih-library-links button:first-child', '回到原方案')
+  await has('方案详情 · 只读')
+  await follow('.ih-library-links button:last-child', '回到研究方案库')
+  await has('新建研究方案')
   await click('规则库')
+  if (await run('return !!find(".ih-rule-desk")')) await click('查看全部规则')
   await has('新建规则')
-  if (surface === 'main') {
-    // 前面的原规则回放可能已展开规则库。先明确设置起始状态，再验证从另一页切换不会收起它。
-    await run(`find('.ih-node [aria-label="展开规则库"]')?.click()
-      find('.ih-node [aria-label="收起指标库"]')?.click()
-      return true`)
-    await check('return find(".ih-page-link[data-section=rules]").ariaExpanded==="true" && find(".ih-page-link[data-section=metrics]").ariaExpanded==="false"', '先展开规则库并收起指标库')
-  }
+  await follow('.ih-rules-row [aria-expanded]', '展开规则引用的方案')
+  await check('return !!find(".ih-plan-links button")?.offsetWidth', '规则行列出实际引用方案')
+  await capture('规则库-' + surface)
   await click('指标库')
   await has('创造指标')
   if (surface === 'main') {
-    const branches = [
-      '.ih-area [aria-label="策略工坊"]', '.ih-area [aria-label="选股监控"]',
-      '.ih-page-link[data-section=rules]', '.ih-page-link[data-section=metrics]',
-    ]
-    const expanded = branches.map(s => `find('${s}')?.ariaExpanded==="true"`).join(' && ')
-    await check('return ' + expanded, '切换到指标库时保留选股监控和规则库')
+    await check(`return ['plans','rules','metrics'].every(s=>find('.ih-page-link[data-section='+s+']')?.ariaExpanded===null)`,
+      '三库为二级入口，资源留在内容区')
+    const expanded = `['策略工坊','选股监控'].every(s=>find('.ih-area [aria-label="'+s+'"]')?.ariaExpanded==='true')`
+    await click('选股监控')
+    await check(`return ${expanded} && find('.ih-area [aria-label="选股监控"]').ariaCurrent==='true'`, '进入已展开的选股监控')
     await click('策略工坊')
-    await check('return find(\'.ih-area [aria-label="策略工坊"]\').ariaExpanded==="false"', '单击当前工作区标题关闭目录')
+    await check(`return ${expanded} && find('.ih-page-link[data-section=metrics]').ariaCurrent==='page'`, '进入已展开的策略工坊并恢复指标库')
+    await click('策略工坊')
+    await check(`return find('.ih-area [aria-label="策略工坊"]').ariaExpanded==="false"`, '单击当前工作区标题关闭目录')
     await click('策略工坊')
     await check('return ' + expanded, '再点标题恢复原有下级目录')
-    await click('指标库')
-    await check('return find(".ih-page-link[data-section=metrics]").ariaExpanded==="false" && find(".ih-page-link[data-section=rules]").ariaExpanded==="true"', '单击当前页只收起自身')
-    await click('指标库')
-    await check('return ' + expanded, '再点页面标题恢复目录')
   }
   await fits()
   await capture('指标库-' + surface)
   if (surface === 'main') {
-    await check('const el=find(".ih-viewport");el.scrollTop=90;return el.scrollTop>=89', '滚动指标库')
+    await check('const el=find(".ih-metric-directory");el.scrollTop=30;return el.scrollTop>=29', '滚动指标库')
     await click('研究方案库')
     await has('新建研究方案')
     await click('新建研究方案')
@@ -547,13 +567,13 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('放弃修改并离开')
     await has('新建研究方案')
     await click('指标库')
-    await check('return find(".ih-viewport").scrollTop>=89', '切页后恢复指标库阅读位置')
-    await run('find(".ih-viewport").scrollTop=0;return true')
+    await check('return find(".ih-metric-directory").scrollTop>=29', '切页后恢复指标库阅读位置')
+    await run('find(".ih-metric-directory").scrollTop=0;return true')
   }
   await click('趋势稳不稳')
   await check(
     `const topics=find('.ih-questions'),input=find('[aria-label="查找指标"]')
-    return input?.value==='趋势稳不稳'&&text.includes('趋势拟合')
+    return input?.value===''&&topics.querySelector('[aria-pressed=true]')?.textContent==='趋势稳不稳'&&text.includes('趋势拟合')
       && (topics.parentElement.clientWidth<940
         ||new Set([...topics.querySelectorAll('button')].map(el=>el.offsetTop)).size===1)`,
     '按问题筛选指标，宽屏单行显示各个问题',
@@ -562,7 +582,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
   await check('return find(\'[aria-label="查找指标"]\')?.value===""', '再点已选问题恢复全部指标')
   if (process.env.DAILYSCREEN_REPLAY_HUB === '1') {
     await fill('[aria-label="查找指标"]', '趋势拟合')
-    await click('指标档案')
+    await check('const b=find(".ih-metric-pane .ih-inline-link");const target=b?.offsetWidth?b:find(".ih-metric-directory button");if(!target?.offsetWidth)return false;target.click();return true','进入指标档案')
     await check(
       'return text.includes("残差波动率")&&text.includes("窗口首尾涨幅")&&text.includes("最少 20 根")&&text.includes("中位")',
       '同一拟合多读数、有效分母和样本窗口',
@@ -581,6 +601,12 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     if (surface === 'main') {
       await fill('[aria-label="观察周期"]', '30')
       await has('最少 30 根')
+      await click('用此指标建规则')
+      await click('读数')
+      await has('可用读数 · 4', '引用趋势拟合全部四个读数')
+      await click('放弃规则编辑')
+      await check(`return find('[aria-label="核对证券"]')?.value==='300695.SZ' && text.includes('最少 30 根')`,
+        '放弃建规则后仍在原指标试调状态')
       await verifyStudio({ check, checkList, fill, click, has, fits, capture })
     }
   }
@@ -753,7 +779,7 @@ async function verifyStudio({ check, checkList, fill, click, has, fits, capture 
   }
   await click('规则库')
   await fill('[aria-label="查找规则"]', '稳步上升')
-  await click('规则详情')
+  await check('const b=find(".ih-rules-row .ih-catalog-name button");if(!b?.offsetWidth)return false;b.click();return true','打开规则详情')
   await count(45)
   await checkList('试算证券')
   await click('派生规则')
@@ -869,20 +895,18 @@ async function verifyNested({ check, fill, click, has, fits, capture }) {
     `return find('[aria-label="核对证券"]')?.value==='300695.SZ' && text.includes('最少 30 根')`,
     '回到指标档案保留核对证券和试调窗口',
   )
-  await check('find(\'.ih-node [aria-label="展开指标库"]\')?.click();return true', '展开指标目录')
   await click('查看全部指标')
   await check(`return find('[aria-label="查找指标"]')?.value==='趋势拟合'`, '指标列表保留原搜索')
   await fill('[aria-label="查找指标"]', '仅此规则的收盘')
   await has('没有找到匹配的指标')
   await click('规则库')
   await check(`return find('[aria-label="查找试算证券"]')?.value==='300'`, '回到规则详情保留试算搜索')
-  await check('find(\'.ih-node [aria-label="展开规则库"]\')?.click();return true', '展开规则目录')
   await click('查看全部规则')
   await check(`return find('[aria-label="查找规则"]')?.value==='稳步上升'`, '规则列表保留原搜索')
   await fill('[aria-label="查找规则"]', '放弃整条规则')
   await has('没有找到匹配的规则')
   await fill('[aria-label="查找规则"]', '回踩与临时读数')
-  await click('规则详情')
+  await check('const b=find(".ih-rules-row .ih-catalog-name button");if(!b?.offsetWidth)return false;b.click();return true','打开规则详情')
   await has('重点组回踩 · 联调')
   await has('试算结果')
   await click('读数')

@@ -2022,6 +2022,7 @@ test('首选入口为指标库，在方案目录返回前切到看板仍恢复�
   const draw = () => collectElements(runtime.render(withNavigation(workspace.MonitoringWorkspace), { ...monitorProps, active: true }))
   const button = (name: string) => draw().find(el => el.type === 'button' && elementText(el.children).trim() === name)!
   assert.equal(button('指标库').props?.['aria-current'], 'page')
+  ;(draw().find(n => n.props?.['aria-label'] === '展开选股监控')!.props!.onClick as () => void)()
   ;(button('选股监控').props!.onClick as () => void)()
   ;(button('方案看板').props!.onClick as () => void)()
   await new Promise(resolve => setImmediate(resolve))
@@ -2058,7 +2059,7 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   select('2026-12-18', '2026-12-22')
   assert.equal(board()?.view, 2)
   assert.equal(board()?.start, days[0])
-  click('统计复盘')
+  click('展开统计复盘')
   click('业务统计')
   select('2026-10-01', '2026-10-31')
   click('研究成果')
@@ -2146,7 +2147,7 @@ test('窄栏保留日历与监控设置图标，快捷区间以选中的截止�
   assert.equal(board().view, 2)
   assert.equal(trigger().props?.['aria-description'], '2026-12-15 至 2026-12-21')
   assert.equal(trigger().props?.['data-highlight'], true)
-  page('统计复盘')
+  click(nodes().find(n => n.props?.['aria-label'] === '展开统计复盘')!)
   page('业务统计')
   assert.equal(trigger().props?.['data-highlight'], undefined)
   page('研究成果')
@@ -2197,9 +2198,13 @@ test('投研侧栏各层标题单击开合，互不收起，折叠再打开保�
   }
   const click = (name: string) => (button(name).onClick as () => void)()
   const open = (name: string) => button(name)['aria-expanded']
-  for (const name of ['选股监控', '策略工坊', '统计复盘', '方案看板', '研究方案库', '规则库', '指标库', '方案表现']) {
-    const before = open(name)
-    if (before === false) click(name)
+  // 此渲染器不执行布局效果，先用箭头打开两个未选中的分组。
+  click('展开策略工坊')
+  click('展开统计复盘')
+  assert.equal(button('选股监控')['aria-current'], 'true')
+  for (const name of ['策略工坊', '选股监控', '策略工坊', '统计复盘', '方案看板', '方案表现', '方案看板']) {
+    click(name)
+    assert.equal(button(name)['aria-current'], name.startsWith('方案') ? 'page' : 'true', name)
     assert.equal(open(name), true, name)
     click(name)
     assert.equal(open(name), false, name)
@@ -2207,17 +2212,16 @@ test('投研侧栏各层标题单击开合，互不收起，折叠再打开保�
     assert.equal(open(name), true, name)
   }
   click('规则库')
+  click('规则库')
+  assert.equal(button('规则库')['aria-current'], 'page')
+  click('收起选股监控')
+  assert.equal(button('规则库')['aria-current'], 'page')
+  click('展开选股监控')
+  click('统计复盘')
   click('策略工坊')
-  assert.equal(open('策略工坊'), false)
-  click('策略工坊')
-  assert.equal(open('指标库'), true)
-  assert.equal(open('规则库'), false)
-  assert.equal(open('方案看板'), true)
-  assert.equal(open('方案表现'), true)
-  click('研究成果')
-  for (const name of ['选股监控', '策略工坊', '统计复盘']) assert.equal(open(name), true)
-  assert.equal(open('研究成果'), undefined)
-  assert.equal(open('持续跟踪'), undefined)
+  assert.equal(button('规则库')['aria-current'], 'page')
+  for (const name of ['研究方案库', '规则库', '指标库', '研究成果', '持续跟踪']) assert.equal(open(name), undefined)
+  for (const name of ['选股监控', '策略工坊', '统计复盘', '方案看板', '方案表现']) assert.equal(open(name), true)
 })
 
 test('问财工作区：桌面主区卸载再进入保留已登录的原页，停用才释放', async () => {

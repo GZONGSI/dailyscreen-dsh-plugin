@@ -38,7 +38,7 @@ type RangeMode = 'day' | 'week' | 'month' | 'custom' | number
 type Selection = { anchor: string; mode: RangeMode; start?: string }
 type ScrollPosition = { selector: string; top: number; left: number }
 type Visit = { route: Location; date: Selection; view: number; scroll: ScrollPosition[] }
-const scrollAreas = ['', '.ih-samples', '.ih-details', '.db-quotes', '.db-wall', '.db-split aside', '.db-split article']
+const scrollAreas = ['', '.ih-metric-directory', '.ih-samples', '.ih-details', '.db-quotes', '.db-wall', '.db-split aside', '.db-split article']
 type Range = { start: string; end: string }
 const periods = { day: '日', week: '周', month: '月', custom: '自定义' } as const
 const naturalDefault: Selection = { anchor: '', mode: 'day' }
@@ -298,7 +298,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       const current = snapshot()
       rememberPage(current)
       // 只为业务下钻和编辑保留来源，普通页面切换不产生返回入口。
-      const drill = next.edit || next.track || next.detail || next.batchId || next.securityId || next.evaluationId || next.filter
+      const drill = (section === 'plans' && next.section === 'board') || next.edit || next.track || next.detail || next.batchId || next.securityId || next.evaluationId || next.filter
       setStack(drill ? [...stack.slice(-19), { ...current, date: { ...dates.daily, anchor: cutoff } }] : [])
       replace(next, date)
       if (next.section === 'board' && view === 2) setView(1)
@@ -343,6 +343,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       go,
       back,
       origin: previous,
+      showList: () => selectObject({ section }),
       replace,
       reload,
       date: cutoff,
