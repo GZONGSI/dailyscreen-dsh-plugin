@@ -563,7 +563,7 @@ test('评估入口区分首次与零命中重评，窄栏操作保留图标和�
   } finally { stub.restore(); restore() }
 })
 
-test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只恢复未被改选的分栏', async () => {
+test('榜单布局不注册数字快捷键，不足 760px 时退回行情表，拉宽只恢复未被改选的分栏', async () => {
   const hooks = createHookRuntime()
   hooks.react.useReducer = () => [0, () => undefined]
   const { DailyBoards } = await buildWorkbenchModule(hooks.react, [
@@ -580,7 +580,7 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
     }],
   }))
   let resize: (width: number) => void
-  let press: (event: { key: string }) => void
+  let listensForKeys = false
   Object.assign(window, {
     ResizeObserver: class {
       constructor(notify: (entries: unknown[]) => void) {
@@ -588,7 +588,7 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
       }
       observe() {}
     },
-    addEventListener(type: string, handler: typeof press) { if (type === 'keydown') press = handler },
+    addEventListener(type: string) { if (type === 'keydown') listensForKeys = true },
   })
   Object.assign(document, { querySelector: () => null })
   try {
@@ -600,8 +600,8 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
     const button = (label: string) => render().find(n => n.props?.['aria-label'] === label)!.props!
     const split = () => button('左右分栏')
     resize!(760)
-    for (const [index, label] of ['行情表', '走势墙', '左右分栏'].entries()) {
-      assert.equal(button(label)['aria-description'], label + '（' + (index + 1) + '）')
+    for (const label of ['行情表', '走势墙', '左右分栏']) {
+      assert.equal(button(label)['aria-description'], label)
       assert.equal(button(label).title, undefined, '避免同时弹出桌面端原生提示')
     }
     assert.equal(split().disabled, false)
@@ -609,6 +609,8 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
     assert.equal(split()['aria-pressed'], true)
     const list = render().find(n => n.props?.['aria-label'] === '榜单股票')!
     const card = collectElements(list).find(n => n.type === 'button')!
+    assert.equal(card.props?.onKeyDown, undefined)
+    assert.equal(card.props?.tabIndex, undefined)
     assert.equal(card.children.length, 2)
     const [heading, meta] = card.children as ElementLike[]
     const signal = heading!.children[1] as ElementLike
@@ -625,7 +627,7 @@ test('榜单不足 760px 暂退行情表，禁用分栏及快捷键，拉宽只�
     assert.equal(split()['aria-pressed'], true)
     resize!(360)
     ;(button('走势墙').onClick as () => void)()
-    press!({ key: '3' })
+    assert.equal(listensForKeys, false)
     resize!(960)
     assert.equal(button('走势墙')['aria-pressed'], true)
   } finally { stub.restore(); restore() }

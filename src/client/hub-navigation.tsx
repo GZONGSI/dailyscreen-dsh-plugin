@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { children, sections, type Hub, type Location, type Section } from './hub-model.ts'
 import { boardChoices, monitorPages, type MonitorPreferences, type PageId } from './monitor-preferences.ts'
-import { keys, type Board } from './daily-model.ts'
+import { keys } from './daily-model.ts'
 import { HubIcon } from './hub-icons.tsx'
 import { GearIcon } from './icons.tsx'
 
@@ -16,24 +16,21 @@ type Props = {
   navigate: (section: Section, restore?: boolean) => void
   select: (location: Location) => void
   onSettings: (trigger: HTMLElement) => void
-  counts?: Board['counts']
   today?: number
 }
 
 const branches: Section[] = ['board', 'performance', 'plans', 'rules', 'metrics']
 
-// 这里只投影目录和已经加载的看板。展开目录不切路由，也不发查询。
-function Entries({ hub, options, section, select, counts }: Pick<Props, 'hub' | 'options' | 'section' | 'select' | 'counts'>) {
+// 这里只展示目录。展开目录不切路由，也不发查询。
+function Entries({ hub, options, section, select }: Pick<Props, 'hub' | 'options' | 'section' | 'select'>) {
   if (!hub) return null
   const { catalog, route } = hub
   const active = section === route.section
-  function item(name: string, next: Location, selected: boolean, stats?: Board['counts'][string]) {
-    const label = stats ? name + ' · 信号 ' + stats.changed + ' · 符合 ' + stats.matched : name
+  function item(name: string, next: Location, selected: boolean) {
     return (
       <button key={next.detail ?? next.planId} className="ih-object" aria-pressed={active && selected}
-        aria-label={name} aria-description={label} onClick={() => select(next)}>
+        aria-label={name} aria-description={name} onClick={() => select(next)}>
         <strong>{name}</strong>
-        {stats && <span className="db-counts"><b>{stats.changed}</b><small>{stats.matched}</small></span>}
       </button>
     )
   }
@@ -62,17 +59,13 @@ function Entries({ hub, options, section, select, counts }: Pick<Props, 'hub' | 
   }, [...plans.keys()].filter(id => !keys.includes(id)))
   const library = section === 'plans'
   const comparison = section === 'performance' && (route.tab === 'compare' || route.tab === 'compared')
-  const showCounts = !library && active && counts && !comparison
   const plan = (id: string) => {
     const p = plans.get(id)
     if (!p) return null
     return item(p.name, { section, planId: id, detail: library ? id : undefined },
-      library ? route.detail === id : !comparison && hub.plan.id === id, showCounts ? counts[id] : undefined)
+      library ? route.detail === id : !comparison && hub.plan.id === id)
   }
   return <>
-    {showCounts && <div className="ih-count-label" aria-description="当日发布信号和全部符合的证券数">
-      <span>方案</span><span className="db-counts"><span>信号</span><span>符合</span></span>
-    </div>}
     <div className={library ? undefined : 'ih-board-tabs'}>{choices.tabs.map(plan)}</div>
     {choices.more.map(plan)}
     <button className="ih-library-link" onClick={() => select({ section: 'plans' })}>

@@ -27,7 +27,7 @@ import { preferenceKey, remember, saveSurfacePreference, type PreferenceSurface 
 import type { MonitoringWorkspaceProps } from './monitoring-workspace.tsx'
 import { planSummary, query, ruleFor, type Hub, type Params } from './hub-model.ts'
 import { pageSize, useResultPage } from './hub-page.ts'
-import { moveInList, PageControls } from './hub-list.tsx'
+import { PageControls } from './hub-list.tsx'
 import { HubIcon } from './hub-icons.tsx'
 import { Parameters } from './hub-fields.tsx'
 import { boardTrack, BoardSettings, BoardHistory, SlicePicker, Slices, Tune } from './board-tools.tsx'
@@ -135,7 +135,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   setView: (value: number) => void
   period: number
   start: string
-  onCalendar: (board: Board, current?: boolean) => void
+  onCalendar: (board: Board) => void
   onLatest: () => void
 }) {
   const { day, view, setView, onCalendar, options, surface } = props
@@ -271,7 +271,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           loaded.current = identity
           setCustoms(data.customs ?? {})
           setBoard({key, data})
-          onCalendar(data, !adjust && !hub?.route.version && !hub?.route.evaluationId)
+          onCalendar(data)
         }
       })
       .catch((e) => {
@@ -287,35 +287,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
       ignore = true
     }
   }, [day, key, options.chartDays, revision, props.active, comparing, props.factsToken, onCalendar, inspecting,hub?.refresh,hub?.route.evaluationId,hub?.route.version,slice,adjust])
-  React.useEffect(() => {
-    if (!props.active) return
-    const handle = (e: KeyboardEvent) => {
-      if (
-        !root.current?.getClientRects().length ||
-        e.altKey ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.shiftKey ||
-        view === 2 ||
-        !/^[123]$/.test(e.key)
-      )
-        return
-      if (
-        (e.target as HTMLElement)?.closest?.('input,select,textarea,[contenteditable=true],dialog') ||
-        document.querySelector('dialog[open],[role=dialog]')
-      )
-        return
-      if (
-        !root.current.contains(e.target as Node) &&
-        document.querySelectorAll('.db-root').length > 1 &&
-        !root.current.matches(':hover')
-      )
-        return
-      chooseLayout(+e.key - 1)
-    }
-    window.addEventListener('keydown', handle)
-    return () => window.removeEventListener('keydown', handle)
-  }, [props.active, key, view, canSplit, prefKey])
   const date = board?.targetDate ?? ''
   const count = board?.counts[key]
   const evaluateLabel = busy ? '评估中…' : count ? '重新评估' : '评估'
@@ -354,7 +325,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const sliceRows=board?.cursor ? rows.slice(page*pageSize,(page+1)*pageSize) : rows
   const detail=useResultPage(loading ? undefined:board?.cursor,sliceRows)
   const current=detail.items[position-page*pageSize]
-  const keyFocus = React.useRef(false)
   React.useEffect(()=>{
     const list=root.current?.querySelector('.db-quotes, .db-wall, .db-split aside')
     if(list)list.scrollTop=0
@@ -370,16 +340,6 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     const node=root.current?.querySelector('[data-selected="true"], .db-split aside [aria-pressed="true"]')
     node?.scrollIntoView?.({block:'nearest',inline:'nearest'})
   },[focus,selected,layout,loading,detail.loading])
-  React.useLayoutEffect(() => {
-    if(!keyFocus.current||detail.loading)return
-    keyFocus.current=false
-    const list=root.current?.querySelector('.db-split aside')
-    const active=document.activeElement
-    if(!list || (active!==document.body&&!list.contains(active)))return
-    const button=list.querySelector<HTMLButtonElement>('[aria-pressed=true]')
-    button?.focus({preventScroll:true})
-    button?.scrollIntoView({block:'nearest'})
-  },[current,detail.loading])
   function selectStock(s: Stock) {
     if (hub?.route.securityId && s.securityId!==hub.route.securityId) hub.replace({...hub.route,securityId:undefined})
     update({ selected: s.securityId })
@@ -576,7 +536,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                 type="button"
                 aria-label={label}
                 disabled={i === 2 && !canSplit}
-                aria-description={i === 2 && !canSplit ? `左右分栏需要至少 ${splitMinWidth} 像素的榜单宽度` : label + '（' + (i + 1) + '）'}
+                aria-description={i === 2 && !canSplit ? `左右分栏需要至少 ${splitMinWidth} 像素的榜单宽度` : label}
                 aria-pressed={layout === i}
                 onClick={() => chooseLayout(i)}
               >
@@ -768,10 +728,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
                             {indicators[f]!.label}
                             {sort === f ? (asc ? ' ↑' : ' ↓') : ''}
                           </button>
-                          {hub&&<span role="separator" className="ih-resize" tabIndex={0} aria-orientation="vertical"
-                            aria-label={'调整'+indicators[f]!.label+'列宽'} aria-valuenow={widths[f]??100}
-                            aria-valuemin={72} aria-valuemax={460}
-                            onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();resize(f,(widths[f]??100)+(e.key==='ArrowLeft'?-10:10))}}}
+                          {hub&&<span className="ih-resize" aria-hidden="true"
                             onPointerDown={e=>{
                               e.preventDefault()
                               const handle=e.currentTarget,x=e.clientX,w=handle.parentElement!.offsetWidth
@@ -834,18 +791,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ) : (
               <div className="db-split">
                 <aside aria-label="榜单股票">
-                  {detail.items.map((s,i) => (
-                    <button key={s.securityId} aria-pressed={s === current} tabIndex={s === current?0:-1}
-                      onKeyDown={e=>{
-                        if(e.altKey||e.metaKey||e.ctrlKey||e.shiftKey)return
-                        const next=moveInList(e.key,page*pageSize+i,pageSize,rows.length)
-                        if(next==null)return
-                        e.preventDefault()
-                        if(next!==position){
-                          keyFocus.current=true
-                          selectStock(rows[next]!)
-                        }
-                      }} onClick={() => selectStock(s)}>
+                  {detail.items.map((s) => (
+                    <button key={s.securityId} aria-pressed={s === current} onClick={() => selectStock(s)}>
                       <span className="db-stock-heading">
                         <strong aria-description={s.name}>{s.name}</strong>
                         <Signal rule={ruleId} stock={s} />

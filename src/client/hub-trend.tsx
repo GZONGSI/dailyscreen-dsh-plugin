@@ -209,14 +209,8 @@ export function StockTrend({
             className="ih-price-chart"
             height={height}
             viewBox={`0 0 ${width} ${height}`}
-            tabIndex={0}
-            role="slider"
-            aria-label={name + '前复权收盘与成交量'}
-            aria-valuemin={1}
-            aria-valuemax={n}
-            aria-valuenow={active + 1}
-            aria-valuetext={today + '，收盘' + (close ?? '暂无') + '，成交量' + (volume ?? '暂无') + '手'}
-            aria-description="移动指针或按左右方向键逐日查看，Home 和 End 跳至首尾"
+            role="img"
+            aria-label={name + '前复权收盘与成交量，' + today + '，收盘' + (close ?? '暂无') + '，成交量' + (volume ?? '暂无') + '手'}
             onPointerMove={(e) =>
               setCursor(indexAt(e.clientX - e.currentTarget.getBoundingClientRect().left))
             }
@@ -224,21 +218,6 @@ export function StockTrend({
               setCursor(indexAt(e.clientX - e.currentTarget.getBoundingClientRect().left))
             }
             onPointerLeave={() => setCursor(undefined)}
-            onBlur={() => setCursor(undefined)}
-            onKeyDown={(e) => {
-              const next: Record<string, number> = {
-                ArrowLeft: active - 1,
-                ArrowRight: active + 1,
-                Home: 0,
-                End: end,
-                Escape: end,
-              }
-              if (e.key in next) {
-                e.preventDefault()
-                e.stopPropagation()
-                setCursor(Math.min(end, Math.max(0, next[e.key]!)))
-              }
-            }}
           >
             <defs>
               <linearGradient id={gradient} x2="0" y2="1">

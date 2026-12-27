@@ -198,7 +198,8 @@
       color: var(--ds-muted);
     }
     & button.ih-stock-row:focus-visible {
-      outline-offset: -2px;
+      outline: revert;
+      outline-offset: revert;
     }
     & button.ih-stock-row:hover {
       background: var(--ih-tint);
@@ -358,11 +359,7 @@
       width: 100%;
       border-radius: 8px;
       cursor: crosshair;
-      outline-offset: 2px;
       touch-action: pan-y;
-    }
-    & .ih-price-chart:focus-visible {
-      outline: 2px solid var(--ds-accent);
     }
     & .ih-price-chart line {
       stroke: color-mix(in srgb, var(--ds-muted) 32%, transparent);

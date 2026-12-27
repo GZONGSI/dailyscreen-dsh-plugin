@@ -87,6 +87,22 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await capture('失败-' + surface)
     throw Error(surface + ' · ' + title + ' · ' + JSON.stringify(detail))
   }
+  const checkList = async (name) => {
+    const selector = '.ih-samples[aria-label="' + name + '"] .ih-sample'
+    await check(`const row=find('${selector}')
+      return row?.offsetWidth && !row.closest('[aria-description]') &&
+        ['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].every(key=>
+          row.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true})))`,
+      name + '列表不接管方向键和键盘翻页')
+    const noHint = await run(`const row=find('${selector}')
+      row.dispatchEvent(new PointerEvent('pointerover',{pointerType:'mouse',bubbles:true}))
+      return new Promise(resolve=>setTimeout(()=>{
+        const hint=page.closest('.dailyscreen-workbench').querySelector('.ds-tooltip')
+        row.dispatchEvent(new PointerEvent('pointerout',{pointerType:'mouse',bubbles:true}))
+        resolve(!hint?.textContent.includes('Page Up'))
+      },500))`)
+    assert(noHint, label + ' · ' + surface + ' · ' + name + '悬停股票不显示键盘说明')
+  }
   const click = async (name) => {
     const navigate = ['今日关注', '选股监控', '策略工坊', '统计复盘', '跟踪复盘', '方案表现', '研究方案库', '规则库', '指标库'].includes(name)
     if (navigate && await run('return !!find(".ih-drawer-trigger") && find(".ih-nav").hidden')) {
@@ -129,7 +145,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     )
     await check(
       `const chart=find('.ih-quote[data-security="300695.SZ"] .ih-price-chart')
-      return chart?.getAttribute('aria-valuenow')==='24' && chart.querySelectorAll('rect').length>0
+      return chart?.getAttribute('aria-label')?.includes('2026-12-23') && chart.querySelectorAll('rect').length>1
         && chart.querySelector('[data-marker="2026-12-17"][data-fixed=true]')!==null
         && chart.querySelector('[data-marker="2026-12-18"]')!==null && text.includes('67.87')`,
       '收盘和成交量图同时标出固定参照与滚动回踩起点',
@@ -155,37 +171,37 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       )
       await verifyHubSidebarMotion(evaluate, assert, label)
     }
+    await checkList('当日证券')
     await capture('关注-' + surface)
-    const press = (selector, key) =>
-      check(
-        `const el=find('${selector}');if(!el?.getClientRects().length)return false
-        el.focus({preventScroll:true})
-        el.dispatchEvent(new KeyboardEvent('keydown',{key:'${key}',bubbles:true,cancelable:true}));return true`,
-        '键盘浏览 ' + key,
-      )
-    await press('.ih-price-chart', 'ArrowLeft')
     await check(
-      'return find(".ih-price-chart")?.getAttribute("aria-valuetext")?.startsWith("2026-12-22")',
+      `const chart=find('.ih-price-chart')
+      const bars=chart.querySelectorAll('rect')
+      const prev=bars[bars.length-2].getBoundingClientRect()
+      chart.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:prev.left+prev.width/2}))
+      return !chart.hasAttribute('aria-description') && !chart.hasAttribute('tabindex')`,
+      '走势图支持指针查看且无键盘提示',
+    )
+    await check(
+      'return find(".ih-price-chart")?.getAttribute("aria-label")?.includes("2026-12-22")',
       '查看前一日收盘，保留判定日',
     )
-    await press('.ih-price-chart', 'End')
-    await check('return find(".ih-price-chart")?.getAttribute("aria-valuenow")==="24"', '回到判定日')
-    await press('.ih-samples [aria-pressed=true]', 'ArrowDown')
-    await check('return find(".ih-quote")?.dataset.security==="301446.SZ"', '向下切到福事特')
-    await press('.ih-samples [aria-pressed=true]', 'Home')
-    await check('return find(".ih-quote")?.dataset.security==="300695.SZ"', '返回首只股票')
-    await press('.ih-samples [aria-pressed=true]', 'PageDown')
+    await run('find(".ih-price-chart").dispatchEvent(new PointerEvent("pointerout",{bubbles:true}));return true')
+    await check('return find(".ih-price-chart")?.getAttribute("aria-label")?.includes("2026-12-23")', '回到判定日')
     await check(
-      'return text.includes("2 / 3")&&document.activeElement===find(".ih-samples [aria-pressed=true]")&&find(".ih-quote")?.dataset.security==="002086.SZ"',
-      '按页移动，焦点和证券依据一起进入下一页',
+      'find(".ih-today .ih-sample:nth-child(2)").click();return true',
+      '点击第二只股票',
     )
-    await press('.ih-samples [aria-pressed=true]', 'ArrowUp')
+    await check('return find(".ih-quote")?.dataset.security==="301446.SZ"', '切到福事特')
+    await click('下一页')
     await check(
-      'return text.includes("1 / 3")&&document.activeElement===find(".ih-samples [aria-pressed=true]")&&find(".ih-quote")?.dataset.security==="002045.SZ"',
-      '用上箭头回到上一页末行',
+      'return text.includes("2 / 3")&&find(".ih-quote")?.dataset.security==="002086.SZ"&&!find(".ih-samples").contains(document.activeElement)',
+      '点击翻页切到下一页首只股票，不移动焦点到列表',
     )
-    await press('.ih-samples [aria-pressed=true]', 'Home')
-    await has('300695.SZ')
+    await click('上一页')
+    await check(
+      'return text.includes("1 / 3")&&find(".ih-quote")?.dataset.security==="300695.SZ"',
+      '点击返回第一页首只股票',
+    )
     const search = '[aria-label="查找当日证券"]'
     await fill(search, '兆丰')
     await fill('[aria-label="关注排序"]', 'name')
@@ -295,6 +311,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       '固定批次发起日、失效与价格参照',
     )
     await fits()
+    await checkList('逐股进度')
     await capture('跟踪-' + surface)
     await click('保存为研究方案')
     await has('新建研究方案')
@@ -320,6 +337,18 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       '按方案保留布局',
     )
     await click('查看当前结果')
+    if (surface === 'main') {
+      await check(
+        `const nav=find('.ih-nav')
+        const path=['.ih-area[data-current=true] > button','.ih-page-link[aria-current=page]','.ih-object[aria-pressed=true]']
+          .map(q=>nav.querySelector(q))
+        return path.every(el=>el?.offsetWidth) && new Set(path.map(el=>getComputedStyle(el).color)).size===3
+          && !nav.querySelector('.ih-count-label, .db-counts')
+          && [...nav.querySelectorAll('.ih-object')].every(b=>b.textContent===b.ariaLabel &&
+            (!b.ariaDescription || b.ariaDescription===b.ariaLabel))`,
+        '侧栏三级选中色不同，方案只显示名称，提示不含信号或符合计数',
+      )
+    }
     await click('试调参数')
     await fill('[aria-label="缩量上限"]', '0.8')
     await click('试算变化')
@@ -337,7 +366,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       await check(
         `const active=find('.ih-nav .ih-object[aria-pressed=true]')
         return active?.getAttribute('aria-label')==='候选池回踩' && !active.querySelector('.db-counts')`,
-        '试调保留当前方案标记，试算数不混入正式发布计数',
+        '试调保留当前方案标记，不在侧栏添加计数',
       )
     }
     await fits()
@@ -388,6 +417,12 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await has('查看本轮')
     await click('方案表现')
     if (surface === 'main') await run('find(\'.ih-node [aria-label="展开方案表现"]\')?.click();return true')
+    if (surface === 'main') {
+      await check(
+        'return !!find(".ih-node[data-current=true] + .ih-objects .ih-object[aria-pressed=true]") && !find(".ih-nav .db-counts, .ih-nav .ih-count-label")',
+        '方案表现侧栏保留当前方案选中标记，不展示计数',
+      )
+    }
     await click('按每日名额比较方案')
     await check(
       `const plans=[...page.querySelectorAll('.ih-comparison-plans input')];
@@ -496,7 +531,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         && !!find('.ih-histogram [data-active=true]')`,
       '核对证券与分布区间同步切换',
     )
-    if (surface === 'main') await verifyStudio({ check, fill, click, has, fits, capture })
+    if (surface === 'main') await verifyStudio({ check, checkList, fill, click, has, fits, capture })
   }
   await click('选股监控')
   if (process.env.DAILYSCREEN_REPLAY_HUB === '1') {
@@ -646,7 +681,7 @@ async function verifyManual({ check, click, has, fill, capture }) {
   await has('20 轮', '原来的 12 轮与新开的 8 轮同时可查')
 }
 
-async function verifyStudio({ check, fill, click, has, fits, capture }) {
+async function verifyStudio({ check, checkList, fill, click, has, fits, capture }) {
   const expand = (title) =>
     check(
       'const el=[...page.querySelectorAll("summary")].find(e=>e.offsetWidth&&e.innerText.startsWith(' +
@@ -669,6 +704,7 @@ async function verifyStudio({ check, fill, click, has, fits, capture }) {
   await fill('[aria-label="查找规则"]', '稳步上升')
   await click('规则详情')
   await count(45)
+  await checkList('试算证券')
   await click('派生规则')
   await expand('量缩')
   await fill('[aria-label="量缩用作入选条件"]', 'trend')

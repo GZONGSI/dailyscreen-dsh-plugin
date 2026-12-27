@@ -290,7 +290,6 @@ export function TrialView({
                 className="ih-sample ih-stock-row"
                 key={r.securityId}
                 aria-pressed={selected === r}
-                tabIndex={selected === r ? 0 : -1}
                 onClick={() => select(r.securityId)}
               >
                 <span className="ih-stock-name">

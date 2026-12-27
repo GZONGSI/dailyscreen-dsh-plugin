@@ -26,24 +26,6 @@ export function HubSearch({
   )
 }
 
-// 在筛选后的整份名单上定位，换页后继续用方向键，不让焦点落到宿主。
-export function moveInList(key: string, at: number, size: number, total: number) {
-  switch (key) {
-    case 'Home':
-      return 0
-    case 'End':
-      return total - 1
-    case 'ArrowDown':
-      return Math.min(total - 1, at + 1)
-    case 'ArrowUp':
-      return Math.max(0, at - 1)
-    case 'PageDown':
-      return Math.min(total - 1, at + size)
-    case 'PageUp':
-      return Math.max(0, at - size)
-  }
-}
-
 export function SampleList({
   children,
   selected,
@@ -64,12 +46,9 @@ export function SampleList({
   pick: (i: number) => void
 }) {
   const ref = React.useRef<HTMLDivElement>(null)
-  const keyboard = React.useRef(false)
   React.useLayoutEffect(() => {
     const list = ref.current!
     const row = list.querySelector<HTMLElement>('button.ih-sample[aria-pressed=true]')
-    if (keyboard.current) row?.focus({ preventScroll: true })
-    keyboard.current = false
     // 仅移动列表自身，避免选到页尾时整个工作台跟着跳。
     const reveal = () => {
       if (!row || !list.clientHeight) return
@@ -85,28 +64,7 @@ export function SampleList({
   }, [selected, index])
   return (
     <>
-      <div
-        className="ih-samples"
-        ref={ref}
-        role="group"
-        aria-label={label}
-        aria-description="上下键逐项查看，Page Up 和 Page Down 翻页，Home 和 End 到首末项。"
-        onKeyDown={(e) => {
-          if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return
-          const i = Array.from(e.currentTarget.querySelectorAll('button.ih-sample')).indexOf(
-            e.target as HTMLElement,
-          )
-          if (i < 0) return
-          const at = index * pageSize + i
-          const next = moveInList(e.key, at, pageSize, total)
-          if (next == null) return
-          e.preventDefault()
-          if (next !== at) {
-            keyboard.current = true
-            pick(next)
-          }
-        }}
-      >
+      <div className="ih-samples" ref={ref} role="group" aria-label={label}>
         {children}
       </div>
       <PageControls

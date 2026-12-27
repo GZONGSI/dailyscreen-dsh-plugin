@@ -1071,7 +1071,6 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
                     key={id}
                     className="ih-sample ih-stock-row ih-round-row"
                     aria-pressed={selected === r}
-                    tabIndex={selected === r ? 0 : -1}
                     onClick={() => hub.replace({ ...route, selectedId: id, page: n })}
                   >
                     <span className="ih-stock-name">

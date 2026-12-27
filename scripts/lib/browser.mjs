@@ -428,7 +428,7 @@ async function openClassification(evaluate, assert, label) {
 async function verifyDailyBoards(evaluate, surface, assert, label) {
   const root = `[data-dailyscreen-surface="${surface}"]`
   const activeBoard = `${root} .db-root[data-active="true"]`
-  // 宽屏复用左栏的常用方案，收起左栏和会话右栏仍在看板上方显示快捷榜单。
+  // 宽屏从左栏切换方案，抽屉模式使用看板快捷入口。读数始终取自看板。
   const tabs = `${root} .ih-shell[data-rail=true] .ih-workspace[data-workspace=daily] .ih-board-tabs, ${root} .ih-shell[data-rail=false] .db-root[data-active="true"] .db-tabs`
   const tabSelector = `:is(${tabs})`
   const ready = await poll(() => evaluate(`(() => {
@@ -452,14 +452,14 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
     const board = document.querySelector('${tabs}')
     if (!board?.offsetWidth) return false
     const names = [...board.querySelectorAll('strong')].map(el => el.textContent)
-    const signals = [...board.querySelectorAll('.db-counts b')].map(el => el.textContent)
+    const signals = [...panel.querySelectorAll('.db-root[data-active=true] .db-tabs .db-counts b')].map(el => el.textContent)
     if (signals.length !== 3 || signals.some(n => !/^[0-9]+$/.test(n))) return false
     return { names, signals, width: panel.clientWidth, overflow: panel.scrollWidth - panel.clientWidth,
       tabOverflow: board.scrollWidth - board.clientWidth }
   })()`), 15_000)
   if (!assert(ready && ready.names.join('|') === '量价异动|稳步上升|回撤修复' &&
     ready.overflow <= 1 && ready.tabOverflow <= 1,
-    `${label}：${surface} 三榜读数可见且没有横向溢出（${JSON.stringify(ready)}）`)) return false
+    `${label}：${surface} 三榜入口可见、看板读数就绪且没有横向溢出（${JSON.stringify(ready)}）`)) return false
   for (const name of ['稳步上升', '回撤修复', '量价异动']) {
     await evaluate(`[...document.querySelectorAll('${tabSelector} button')].find(el => el.querySelector('strong')?.textContent === '${name}')?.click()`)
     assert(await poll(() => evaluate(`document.querySelector('${tabSelector} [aria-pressed=true] strong')?.textContent === '${name}'`), 5_000),

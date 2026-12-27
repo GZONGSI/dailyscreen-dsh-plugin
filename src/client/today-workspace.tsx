@@ -414,7 +414,6 @@ export function TodayWorkspace({ hub, onCount }: { hub: Hub; onCount: (value: { 
                   key={item.securityId}
                   className="ih-sample ih-stock-row"
                   aria-pressed={item === selected}
-                  tabIndex={item === selected ? 0 : -1}
                   onClick={() => browse({ page: index, securityId: item.securityId })}
                 >
                   <span className="ih-stock-name">

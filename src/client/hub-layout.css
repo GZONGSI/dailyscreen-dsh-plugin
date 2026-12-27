@@ -189,8 +189,15 @@
       min-height: 40px;
       gap: 8px;
     }
-    & .ih-area[data-current=true] > button:first-child { color: var(--ds-accent); }
-    & .ih-workspace[data-workspace=creation] .ih-area[data-current=true] svg { color: var(--ds-rule); }
+    /* 工作区、页面和具体对象各有选中色，保留竖线和圆点作为非颜色提示。 */
+    & .ih-area[data-current=true] {
+      & > button { color: var(--ds-subject); }
+      &:has([aria-current=page]) {
+        background: var(--ds-subject-bg);
+        box-shadow: inset 3px 0 var(--ds-subject-bar);
+        & > button:hover { background: transparent; }
+      }
+    }
     & .ih-node {
       margin: 2px 0 2px 14px;
       & .ih-page-link {
@@ -214,7 +221,7 @@
         padding: 0 4px;
       }
     }
-    & :is(.ih-node, .ih-area:has([aria-current=page]))[data-current=true] {
+    & .ih-node[data-current=true] {
       background: var(--ds-selection);
       box-shadow: inset 3px 0 var(--ds-blue);
       & button, & .ih-page-link svg { color: var(--ds-accent); font-weight: 650; }
@@ -239,7 +246,7 @@
         text-overflow: ellipsis;
       }
       & .ih-object[aria-pressed=true] {
-        color: var(--ds-accent);
+        color: var(--ds-star);
         font-weight: 650;
         position: relative;
         &::before {
@@ -250,33 +257,13 @@
           width: 7px;
           height: 7px;
           border-radius: 50%;
-          background: var(--ds-blue);
+          background: var(--ds-gold);
         }
       }
       & .ih-library-link {
         color: var(--ds-accent);
         font-size: var(--ds-size-caption);
         gap: 8px;
-      }
-      & .ih-count-label {
-        padding: 0 4px 0 16px;
-        display: flex;
-        font-weight: 500;
-        color: var(--ds-muted);
-        font-size: var(--ds-size-caption);
-        line-height: 24px;
-      }
-      & .db-counts {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(26px, 1fr));
-        flex: none;
-        margin-left: auto;
-        gap: 2px;
-        align-items: center;
-        text-align: center;
-        font-size: var(--ds-size-caption);
-        & b { color: var(--ds-accent); font-weight: 600; }
-        & small { font: inherit; color: var(--ds-muted); font-weight: 400; }
       }
     }
     & .ih-nav-settings {
@@ -287,7 +274,7 @@
     }
     &[data-mode=icons] {
       & .ih-nav-head, & .ih-area > button:first-child, & .ih-nav-settings { justify-content: center; padding: 0; }
-      & .ih-area[data-current=true] { background: var(--ds-selection); }
+      & .ih-area[data-current=true] { background: var(--ds-subject-bg); }
     }
   }
 }

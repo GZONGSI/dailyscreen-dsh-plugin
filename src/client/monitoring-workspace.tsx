@@ -216,13 +216,13 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   React.useEffect(() => {
     setDates((prev) => ({ ...prev, daily: { anchor: prev.daily.anchor, mode: options.period } }))
   }, [options.period])
-  const [calendar, setCalendar] = React.useState<Pick<Board, 'latest' | 'dates' | 'publishedDates' | 'targetDate'> & { counts?: Board['counts'] }>({
+  const [calendar, setCalendar] = React.useState<Pick<Board, 'latest' | 'dates' | 'publishedDates'>>({
     latest: null,
     dates: [],
     publishedDates: [],
   })
-  const receiveCalendar = React.useCallback(({ latest, dates, publishedDates, targetDate, counts }: Board, current = true) => {
-    setCalendar({ latest, dates, publishedDates, targetDate, counts: current ? counts : undefined })
+  const receiveCalendar = React.useCallback(({ latest, dates, publishedDates }: Board) => {
+    setCalendar({ latest, dates, publishedDates })
   }, [])
   React.useEffect(() => {
     if (!props.active) return
@@ -415,7 +415,6 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     <div ref={root} className="ds-monitor-page" role="region" aria-label="投研中枢" hidden={!props.active}>
       <div className="ih-shell" data-rail={rail} data-mode={modeNav}>
         <HubNavigation hub={hub} page={page} section={section} options={options}
-          counts={calendar.targetDate === cutoff && activeBoard ? calendar.counts : undefined}
           today={today && today.day === cutoff && today.refresh === hub?.refresh ? today.count : undefined}
           mode={modeNav} drawer={props.active && !wide && drawer}
           toggle={() => wide ? setFolded(!folded) : setDrawer(!drawer)}
