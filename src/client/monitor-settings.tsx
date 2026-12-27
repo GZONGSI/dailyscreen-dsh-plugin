@@ -67,7 +67,7 @@ export function MonitorDisplay({side,save}:{side:PreferenceSurface; save:(action
     <h3>方案看板 · {surface === 'main' ? '主工作台' : '会话右栏'}</h3>
     <div className="ds-settings-group ds-board-manager">
       <label>
-        <span>常用入口数<small>按勾选顺序显示已设为常用的方案。所有方案均可从看板左上角切换。</small></span>
+        <span>常用入口数<small>窄屏快捷栏按下方顺序显示常用方案。可在侧栏点击“查看全部方案”。</small></span>
         <select aria-label="最多显示" value={pref.limit} onChange={e=>change({limit:+e.target.value})}>
           <option value={3}>3 个</option>
           <option value={4}>4 个</option>

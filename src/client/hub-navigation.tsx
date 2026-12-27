@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { children, parent, sections, type Hub, type Location, type Section } from './hub-model.ts'
+import { children, parent, sections, type Hub, type Location, type Plan, type Section } from './hub-model.ts'
 import { boardChoices, monitorPages, type MonitorPreferences, type PageId } from './monitor-preferences.ts'
 import { keys } from './daily-model.ts'
 import { HubIcon } from './hub-icons.tsx'
@@ -21,27 +21,45 @@ type Props = {
 
 const branches: Section[] = ['board', 'performance']
 
+// 侧栏只列方案，窄屏快捷栏在同一按钮内补充统计。
+export function planButton({ plan, selected, onSelect, counts, hint }: {
+  plan: Pick<Plan, 'id' | 'ruleId' | 'name' | 'enabled'>
+  selected: boolean
+  onSelect: () => void
+  counts?: React.ReactNode
+  hint?: string
+}) {
+  const { id, ruleId, name, enabled } = plan
+  const label = enabled ? name : name + '（暂停）'
+  const icon = !enabled ? 'pause'
+    : ruleId === 'volumeMove' ? 'candles'
+    : ruleId === 'steadyRise' ? 'trend'
+    : ruleId === 'drawdownRepair' ? 'recovery' : 'creation'
+  return (
+    <button
+      type="button"
+      key={id}
+      className={counts ? 'ih-plan-choice' : 'ih-plan-choice ih-object'}
+      aria-pressed={selected}
+      aria-label={counts ? undefined : label}
+      aria-description={hint ?? label}
+      onClick={() => { if (!selected) onSelect() }}
+    >
+      <span className="ih-plan-name">
+        <HubIcon name={icon} />
+        <strong>{name}</strong>
+        {!enabled && <span className="ds-monitor-sr-only">（暂停）</span>}
+      </span>
+      {counts}
+    </button>
+  )
+}
+
 // 这里只展示目录。展开目录不切路由，也不发查询。
 function Entries({ hub, options, section, select }: Pick<Props, 'hub' | 'options' | 'section' | 'select'>) {
   if (!hub) return null
   const { catalog, route } = hub
   const active = section === route.section
-  function item(name: string, next: Location, selected: boolean) {
-    return (
-      <button
-        key={next.detail ?? next.planId}
-        className="ih-object"
-        aria-pressed={active && selected}
-        aria-label={name}
-        aria-description={name}
-        onClick={() => {
-          if (!active || !selected) select(next)
-        }}
-      >
-        <strong>{name}</strong>
-      </button>
-    )
-  }
   const plans = new Map(catalog.plans.map((p) => [p.id, p]))
   const choices = boardChoices(
     {
@@ -57,7 +75,11 @@ function Entries({ hub, options, section, select }: Pick<Props, 'hub' | 'options
   const plan = (id: string) => {
     const p = plans.get(id)
     if (!p) return null
-    return item(p.name, { section, planId: id }, !comparison && hub.plan.id === id)
+    return planButton({
+      plan: p,
+      selected: active && !comparison && hub.plan.id === id,
+      onSelect: () => select({ section, planId: id }),
+    })
   }
   return (
     <>

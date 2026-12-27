@@ -29,7 +29,7 @@ import { planSummary, query, ruleFor, type Hub, type Params } from './hub-model.
 import { pageSize, useResultPage } from './hub-page.ts'
 import { PageControls } from './hub-list.tsx'
 import { HubIcon } from './hub-icons.tsx'
-import { OriginLink } from './hub-navigation.tsx'
+import { OriginLink, planButton } from './hub-navigation.tsx'
 import { Parameters } from './hub-fields.tsx'
 import { boardTrack, BoardSettings, BoardHistory, SlicePicker, Slices, Tune } from './board-tools.tsx'
 
@@ -171,9 +171,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const { columns, defaultSort, indicators, metric } = model
   const custom = !keys.includes(ruleId)
   const boardName = hub?.plan.name ?? (custom ? customs?.[key]?.name ?? key : rules[key])
-  const tabName = (id:string) => {
-    const entry = hub?.catalog.plans.find(p=>p.id===id) ?? customs?.[id]
-    return entry ? entry.name + (entry.enabled ? '' : '（停用）') : rules[id]
+  const tabPlan = (id:string) => available?.find(p=>p.id===id) ?? {
+    id, ruleId: id, name: customs?.[id]?.name ?? rules[id] ?? id, enabled: customs?.[id]?.enabled ?? true,
   }
   const inMore = choices.more.includes(key)
   const prefKey = custom && !hub ? key + ':' + board?.meta?.version : key
@@ -485,25 +484,21 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         </div>}
       </div>}
       {!!choices.tabs.length && <div className="db-tabs" data-count={choices.tabs.length} style={{'--db-count': choices.tabs.length} as React.CSSProperties}>
-        {choices.tabs.map(k => (
-          <button
-            key={k}
-            aria-description={customs?.[k] ? tabName(k) + ' · v' + customs[k]!.version : signalHints[k]}
-            aria-pressed={key === k}
-            onClick={() => {
-              if (k !== key) {
-                setLoading(true)
-                setKey(k)
-              }
-            }}
-          >
-            <strong>{tabName(k)}</strong>
+        {choices.tabs.map(k => planButton({
+          plan: tabPlan(k),
+          selected: key === k,
+          hint: customs?.[k] ? customs[k]!.name + ' · v' + customs[k]!.version : signalHints[k],
+          onSelect: () => {
+            setLoading(true)
+            setKey(k)
+          },
+          counts: (
             <span className="db-counts">
               <span>{signalLabel} <b>{board?.counts[k]?.changed ?? '—'}</b></span>
               <span aria-description={allMatchesHint}>全部符合 {board?.counts[k]?.matched ?? '—'}</span>
             </span>
-          </button>
-        ))}
+          ),
+        }))}
       </div>}
       <div className={'db-tools db-bar' + (more ? ' db-expanded' : '')}>
         {!hub && choices.more.length>0 && (
@@ -513,7 +508,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             onChange={e=>{ setLoading(true); setKey(e.target.value) }}>
             <option value="" disabled>更多榜单（{choices.more.length}）</option>
             {choices.more.map(id=><option key={id} value={id}>
-              {tabName(id)}{customs?.[id] && ' · v'+customs[id]!.version}
+              {customs?.[id] ? customs[id]!.name + (customs[id]!.enabled ? '' : '（停用）') + ' · v'+customs[id]!.version : rules[id]}
             </option>)}
           </select>
         )}

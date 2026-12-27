@@ -523,7 +523,12 @@ test('方案看板和方案表现的方案名只作标题，保留暂停状态�
     assert.equal(elementText(collectElements(title).find(n => n.type === 'h3')), '量价异动（暂停）')
     assert.match(elementText(title), /方案 v3/)
     assert.ok(!collectElements(title).some(n => n.type === 'select'))
-    assert.ok(nodes.some(n => n.props?.className === 'db-tabs'))
+    const tabs = collectElements(nodes.find(n => n.props?.className === 'db-tabs')).filter(n => n.type === 'button')
+    assert.equal(tabs.filter(n => n.props?.['aria-pressed']).length, 1)
+    const current = tabs.find(n => n.props?.['aria-pressed'])
+    assert.match(elementText(current), /量价异动（暂停）/)
+    assert.ok(collectElements(current).some(n => n.props?.name === 'pause'))
+    assert.ok(collectElements(tabs[1]).some(n => n.props?.name === 'trend'))
   }
 })
 

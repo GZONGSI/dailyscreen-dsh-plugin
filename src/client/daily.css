@@ -72,23 +72,6 @@
     border-color: var(--ds-accent);
     background: var(--ds-selected);
   }
-  & .db-tabs button {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 4px;
-    padding: 12px 16px;
-    flex-wrap: wrap;
-    text-align: left;
-  }
-  & .db-tabs strong {
-    min-width: 0;
-    max-width: 100%;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    font-size: var(--ds-size-body);
-  }
   & .db-counts {
     display: flex;
     align-items: baseline;
@@ -100,7 +83,7 @@
     white-space: nowrap;
   }
   & .db-tabs b {
-    font-size: var(--ds-size-section);
+    font-size: var(--ds-size-body);
   }
   & .db-tools,
   & .db-extras,
@@ -839,18 +822,6 @@
     }
     & .db-tabs {
       gap: 4px;
-    }
-    & .db-tabs button {
-      padding: 8px 4px;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      justify-items: center;
-      text-align: center;
-      font-size: var(--ds-size-caption);
-    }
-    & .db-counts {
-      flex-direction: column;
-      align-items: center;
     }
     & .db-bar {
       gap: 4px;

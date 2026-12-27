@@ -3,6 +3,54 @@
   & .ih-shell:not([data-mode='drawer']) .db-tabs {
     display: none;
   }
+  & :is(.ih-objects, .db-tabs) button.ih-plan-choice {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 36px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 8px;
+    box-shadow: inset 0 0 0 1px var(--ds-border);
+    background: var(--ds-surface);
+    color: var(--ds-ink);
+    font-size: var(--ds-size-secondary);
+    line-height: 1.4;
+    & .ih-plan-name {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      min-width: 0;
+      max-width: 100%;
+    }
+    & .ih-icon, & .db-counts { color: var(--ds-muted); }
+    & strong {
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    &:hover {
+      background: var(--ds-hover);
+      box-shadow: inset 0 0 0 1px var(--ds-control-border);
+    }
+    &[aria-pressed='true'] {
+      background: var(--ds-highlight);
+      box-shadow: inset 3px 0 var(--ds-gold), inset 0 0 0 1px var(--ds-gold-edge);
+      color: var(--ds-star);
+      & .ih-icon, & .db-counts { color: inherit; }
+      & strong { font-weight: 650; }
+      &:hover { background: var(--ds-gold-bg); }
+    }
+    &:focus-visible { outline: 2px solid var(--ds-blue); outline-offset: -2px; }
+  }
+  & .db-tabs button.ih-plan-choice {
+    flex-direction: column;
+    justify-content: center;
+    padding: 8px 4px;
+    & .ih-plan-name { gap: 4px; }
+    & .db-counts { justify-content: center; }
+  }
   & .db-root[data-hub='true'] {
     & .ih-board-head {
       margin: 0 0 12px;
@@ -118,13 +166,7 @@
       padding-top: 12px;
     }
     & .db-tabs {
-      gap: 4px;
       margin-bottom: 8px;
-    }
-    & .db-tabs button {
-      padding: 4px 8px;
-      flex-wrap: nowrap;
-      align-items: center;
     }
     & .db-tools.db-bar {
       margin: 0;
@@ -365,12 +407,6 @@
 }
 @container daily (max-width: 800px) {
   .dailyscreen-workbench .ds-monitor-page .db-root[data-hub='true'] {
-    & .db-tabs button {
-      padding: 8px 8px;
-      align-items: center;
-      justify-content: center;
-      gap: 4px 12px;
-    }
     & .db-counts > span + span {
       display: none;
     }
@@ -440,22 +476,6 @@
     & .db-bar :is(button.db-more, .db-open-stats, .db-evaluate) {
       padding: 4px;
     }
-    & .db-tabs button {
-      display: flex;
-      flex-wrap: wrap;
-      padding: 4px 4px;
-      gap: 2px 8px;
-    }
-    & .db-tabs strong {
-      font-size: var(--ds-size-secondary);
-    }
-    & .db-tabs .db-counts {
-      flex-direction: row;
-      gap: 2px;
-    }
-    & .db-tabs .db-counts b {
-      font-size: var(--ds-size-secondary);
-    }
     & :is(.ih-slices, .db-summary) {
       padding: 4px 8px;
     }
@@ -494,9 +514,6 @@
     & .db-bar .db-slices {
       min-width: 97px;
       font-size: var(--ds-size-caption);
-    }
-    & .db-tabs {
-      gap: 4px;
     }
     & :is(.ih-history, .ih-board-settings) > button {
       padding: 4px;

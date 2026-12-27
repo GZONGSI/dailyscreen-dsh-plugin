@@ -185,7 +185,7 @@
       }
       & .ih-disclose[aria-expanded=true] svg { transform: rotate(90deg); }
     }
-    /* 文字起点依次为 38、54、70px。前两级计入图标，末级沿父级文字列画引导线。 */
+    /* 文字起点依次为 38、54、70px。各级均计入图标和间隔。 */
     & .ih-area > button:first-child {
       padding-inline: 4px;
       font-size: var(--ds-size-section);
@@ -194,7 +194,7 @@
       min-height: 40px;
       gap: 8px;
     }
-    /* 工作区、页面和具体对象各有选中色，保留竖线和圆点作为非颜色提示。 */
+    /* 工作区、页面和具体对象各有选中色，保留竖线作为非颜色提示。 */
     & .ih-area[data-current=true] {
       & > button { color: var(--ds-subject); }
       &:has([aria-current=page]) {
@@ -233,42 +233,15 @@
       & button:first-child:hover { background: transparent; }
     }
     & .ih-objects {
-      margin: 4px 0 8px 45px;
-      position: relative;
-      border-left: 1px solid var(--ds-border);
-      & button {
+      margin: 4px 0 8px 30px;
+      & .ih-object {
         width: 100%;
-        font-size: var(--ds-size-secondary);
-        padding: 0 4px 0 16px;
-        text-align: left;
-        gap: 4px;
-        min-height: 34px;
-      }
-      & .ih-object strong {
-        font-weight: inherit;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      & .ih-object[aria-pressed=true] {
-        color: var(--ds-star);
-        font-weight: 650;
-        position: relative;
-        &::before {
-          content: '';
-          position: absolute;
-          left: -4px;
-          top: calc(50% - 3.5px);
-          width: 7px;
-          height: 7px;
-          border-radius: 50%;
-          background: var(--ds-gold);
-        }
+        margin-bottom: 4px;
       }
       & .ih-library-link {
         color: var(--ds-accent);
         font-size: var(--ds-size-caption);
-        gap: 8px;
+        margin-inline: auto;
       }
     }
     & .ih-nav-settings {
