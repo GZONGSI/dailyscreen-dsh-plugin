@@ -460,19 +460,30 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
   if (!assert(ready && ready.names.join('|') === '量价异动|稳步上升|回撤修复' &&
     ready.overflow <= 1 && ready.tabOverflow <= 1,
     `${label}：${surface} 三榜入口可见、看板读数就绪且没有横向溢出（${JSON.stringify(ready)}）`)) return false
+  const layoutOffset = () => evaluate(`(() => {
+    const bar = document.querySelector('${activeBoard} .db-bar')
+    return bar.querySelector('.db-layout').getBoundingClientRect().left - bar.getBoundingClientRect().left
+  })()`)
+  const offset = await layoutOffset()
   for (const name of ['稳步上升', '回撤修复', '量价异动']) {
     await evaluate(`[...document.querySelectorAll('${tabSelector} button')].find(el => el.querySelector('strong')?.textContent === '${name}')?.click()`)
-    assert(await poll(() => evaluate(`document.querySelector('${tabSelector} [aria-pressed=true] strong')?.textContent === '${name}'`), 5_000),
+    assert(await poll(() => evaluate(`document.querySelector('${tabSelector} [aria-pressed=true] strong')?.textContent === '${name}'
+      && document.querySelector('${activeBoard} .db-counts b')?.textContent !== '—'`), 5_000),
       `${label}：${surface} 可切换到${name}`)
+    assert(Math.abs(await layoutOffset() - offset) <= 1, `${label}：${surface} 切换到${name}后布局按钮不随读数移动`)
   }
   const filters = await evaluate(`(async () => {
     const board = document.querySelector('${activeBoard}')
-    const state = board.querySelector('select[aria-label="归类"]')
-    const group = board.querySelector('select[aria-label="观察组"]')
-    const more = board.querySelector('.db-more')
-    const expand = !group.offsetWidth && more.offsetWidth
+    const bar = board.querySelector('.db-bar')
+    const height = bar.offsetHeight
+    const filter = bar.querySelector('button[aria-label="筛选"]')
     const tick = () => new Promise(resolve => setTimeout(resolve, 0))
-    if (expand) { more.click(); await tick() }
+    filter.click()
+    await tick()
+    const popup = bar.querySelector('.db-filter :popover-open')
+    if (!popup || height !== bar.offsetHeight || bar.scrollWidth > bar.clientWidth + 1) return false
+    const state = popup.querySelector('select[aria-label="归类"]')
+    const group = popup.querySelector('select[aria-label="观察组"]')
     const select = async (field, value) => {
       field.value = value
       field.dispatchEvent(new Event('change', { bubbles: true }))
@@ -488,10 +499,10 @@ async function verifyDailyBoards(evaluate, surface, assert, label) {
     await select(state, 'dismissed')
     const dismissed = state.value === 'dismissed' && !group.value
     await select(state, '')
-    if (expand) more.click()
+    filter.click()
     return visible && ungrouped && retained && dismissed
   })()`)
-  assert(filters, `${label}：${surface} 归类和观察组双向解除互斥条件，待决定与在组可并选`)
+  assert(filters, `${label}：${surface} 筛选弹层不撑高工具栏，归类和观察组双向解除互斥条件，待决定与在组可并选`)
   return true
 }
 

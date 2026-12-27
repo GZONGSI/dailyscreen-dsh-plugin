@@ -778,6 +778,12 @@ test('三榜按判定日筛选，归类和观察组互斥时以最后选择为�
       change({ target: { value: option.props!.value } })
     }
     render()
+    const filterButton = () => selector('筛选').props!
+    assert.equal(filterButton()['aria-expanded'], false)
+    assert.equal(selector('观察组'), undefined)
+    ;(filterButton().onClick as () => void)()
+    assert.equal(filterButton()['aria-expanded'], true)
+    assert.ok(render().some(n => n.props?.label === '看板筛选'))
     for (const rule of ['量价异动', '稳步上升', '回撤修复']) {
       if (rule !== '量价异动') {
         const tab = render().find(n => n.type === 'button' && elementText(n).startsWith(rule))!
@@ -836,11 +842,11 @@ test('三榜按判定日筛选，归类和观察组互斥时以最后选择为�
       const search = selector('名称或代码').props!
       ;(search.onChange as (event: unknown) => void)({ target: { value: '股票1' } })
       assert.equal(selector('名称或代码').props!['data-filtered'], true)
-      assert.equal(render().find(n => n.props?.className === 'db-more')!.props!['data-filtered'], true)
+      assert.equal(filterButton()['data-filtered'], true)
       choose('全部归类', '归类')
       ;(selector('名称或代码').props!.onChange as (event: unknown) => void)({ target: { value: '' } })
       assert.equal(selector('名称或代码').props!['data-filtered'], false)
-      assert.equal(render().find(n => n.props?.className === 'db-more')!.props!['data-filtered'], false)
+      assert.equal(filterButton()['data-filtered'], false)
       view = 0
     }
   } finally { stub.restore(); restore() }

@@ -211,7 +211,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const [revision, bump] = React.useReducer((n: number) => n + 1, 0)
   const [busy, setBusy] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
-  const [more, setMore] = React.useState(false)
+  const [filtersOpen, setFiltersOpen] = React.useState(false)
+  const [compactSearch, setCompactSearch] = React.useState(false)
   const [inspecting, setInspecting] = React.useState(false)
   const loaded = React.useRef('')
   const root = React.useRef<HTMLDivElement>(null)
@@ -223,7 +224,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     if (!element) return
     const observer = new window.ResizeObserver(([entry]) => {
       const width = entry?.contentRect.width ?? 0
-      if (width > 0) setCanSplit(width >= splitMinWidth)
+      if (!width) return
+      setCanSplit(width >= splitMinWidth)
+      setCompactSearch(width < 540)
     })
     observer.observe(element)
     return () => observer.disconnect()
@@ -399,6 +402,16 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const shortSeries = gaps.filter(g => g.status === 'insufficient')
   const missing = gaps.filter(g => g.status === 'missing')
   const filtered = Object.values(filters).some(Boolean)
+  const search = (
+    <input
+      type="search"
+      aria-label="名称或代码"
+      placeholder="名称/代码"
+      data-filtered={!!filters.query}
+      value={filters.query}
+      onChange={(e) => filter({ query: e.target.value })}
+    />
+  )
   const empty = !board?.latest
     ? calendar ? '正在等待交易日历，暂时无法确定收盘日。' : '尚无已收盘行情，请先更新行情。'
     : !count
@@ -500,7 +513,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           ),
         }))}
       </div>}
-      <div className={'db-tools db-bar' + (more ? ' db-expanded' : '')}>
+      <div className="db-tools db-bar">
         {!hub && choices.more.length>0 && (
           <select className="db-board-picker" aria-label="更多榜单"
             data-active={inMore} value={inMore ? key : ''}
@@ -512,7 +525,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             </option>)}
           </select>
         )}
-        {hub&&board&&view!==2&&board.meta?.plan?
+        {hub&&view!==2?
           <SlicePicker hub={hub} board={board} slice={slice} choose={chooseSlice} wide={canSplit}/>:
           <div className="db-segment">
           {views.map(({ label, hint }, i) => (
@@ -521,7 +534,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             </button>
           ))}
         </div>}
-        {hub&&board?.meta?.plan&&view!==2&&<button type="button" className="db-open-stats" aria-label="统计"
+        {hub&&view!==2&&<button type="button" className="db-open-stats" aria-label="统计"
           aria-description="查看当前方案的区间统计" onClick={()=>setView(2)}><HubIcon name="chart" size={15}/><span>统计</span></button>}
         {view !== 2 && (
           <div className="db-segment db-layout" role="group" aria-label="布局">
@@ -540,60 +553,69 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
             ))}
           </div>
         )}
-        <button className="db-more" aria-label={more?'收起':'更多'} aria-description={more?'收起筛选':'更多筛选和走势窗口'} aria-expanded={more} data-filtered={filtered} onClick={() => setMore(!more)}>
-          <HubIcon name="filter" size={15}/><span>{more ? '收起' : '更多'}</span>
-        </button>
-        <div className="db-extras">
-          <select aria-label={custom ? '命中类型' : typeHeaders[ruleId]} data-filtered={!!filters.kind}
-            className={custom ? 'db-wide-filter' : undefined} aria-description={custom && filters.kind || undefined}
-            value={filters.kind} onChange={(e) => filter({ kind: e.target.value })}>
-            <option value="">{ruleId === 'volumeMove' ? '全部方向' : ruleId === 'steadyRise' ? '全部量能' : custom ? '全部类型' : '全部阶段'}</option>
-            {(custom ? Array.from(new Set(board?.items.map(r=>r.kind)??[])) : kinds[ruleId]!).map((k) => (
-              <option key={k} value={k}>{custom ? k : kindLabel(k)}</option>
-            ))}
-          </select>
-          <select aria-label="归类" aria-description="按判定日的归类状态筛选" data-filtered={!!filters.state}
-            value={filters.state} onChange={(e) => filter({ state: e.target.value })}>
-            <option value="">全部归类</option>
-            {Object.entries(states).map(([k, n]) => (
-              <option key={k} value={k}>
-                {n}
-              </option>
-            ))}
-          </select>
-          <select aria-label="观察组" className="db-wide-filter" data-filtered={!!filters.group}
-            aria-description={board?.groups[filters.group] ? '判定日观察组 · ' + board.groups[filters.group] : '按判定日所属的观察组筛选'}
-            value={filters.group} onChange={(e) => filter({ group: e.target.value })}>
-            <option value="">不限观察组</option>
-            {Object.entries(observationFilters).map(([value, label]) => (
-              <option key={value} value={value}>{label}</option>
-            ))}
-            {board && Object.keys(board.groups).length > 0 && <hr />}
-            {Object.entries(board?.groups ?? {}).map(([k, n]) => (
-              <option key={k} value={k}>
-                {n}
-              </option>
-            ))}
-          </select>
-          {view !== 2 && props.active && (
-            <select aria-label="走势图窗口" aria-description="走势图窗口" value={options.chartDays}
-              onChange={e=>props.rememberDisplay({chartDays:+e.target.value})}>
-              <option value={0}>跟随规则</option>
-              {[20,60,120,250].map(n=><option key={n} value={n}>近 {n} 日</option>)}
-            </select>
-          )}
-          <input
-            type="search"
-            aria-label="名称或代码"
-            placeholder="名称/代码"
-            data-filtered={!!filters.query}
-            value={filters.query}
-            onChange={(e) => filter({ query: e.target.value })}
-          />
-          {view !== 2 && props.active && (
-            <BoardSort key={key} model={model} sort={sort} asc={asc} onChange={update} />
+        <div className="db-filter">
+          <button type="button" aria-label="筛选" aria-haspopup="dialog" aria-expanded={filtersOpen}
+            data-filtered={filtered} onClick={() => setFiltersOpen(!filtersOpen)}>
+            <HubIcon name="filter" size={15}/><span>筛选</span>
+          </button>
+          {filtersOpen && (
+            <ToolbarPopup label="看板筛选" onClose={() => setFiltersOpen(false)}>
+              <div className="db-sort-heading">
+                <strong>筛选</strong>
+                <button type="button" disabled={!filtered} onClick={() => filter(clearFilters)}>清除筛选</button>
+              </div>
+              {compactSearch && <label><span>搜索</span>{search}</label>}
+              <label><span>{custom ? '命中类型' : typeHeaders[ruleId]}</span>
+                <select aria-label={custom ? '命中类型' : typeHeaders[ruleId]} data-filtered={!!filters.kind}
+                  aria-description={custom && filters.kind || undefined}
+                  value={filters.kind} onChange={(e) => filter({ kind: e.target.value })}>
+                  <option value="">{ruleId === 'volumeMove' ? '全部方向' : ruleId === 'steadyRise' ? '全部量能' : custom ? '全部类型' : '全部阶段'}</option>
+                  {(custom ? Array.from(new Set(board?.items.map(r=>r.kind)??[])) : kinds[ruleId]!).map((k) => (
+                    <option key={k} value={k}>{custom ? k : kindLabel(k)}</option>
+                  ))}
+                </select>
+              </label>
+              <label><span>归类</span>
+                <select aria-label="归类" aria-description="按判定日的归类状态筛选" data-filtered={!!filters.state}
+                  value={filters.state} onChange={(e) => filter({ state: e.target.value })}>
+                  <option value="">全部归类</option>
+                  {Object.entries(states).map(([k, n]) => (
+                    <option key={k} value={k}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label><span>观察组</span>
+                <select aria-label="观察组" data-filtered={!!filters.group}
+                  aria-description={board?.groups[filters.group] ? '判定日观察组 · ' + board.groups[filters.group] : '按判定日所属的观察组筛选'}
+                  value={filters.group} onChange={(e) => filter({ group: e.target.value })}>
+                  <option value="">不限观察组</option>
+                  {Object.entries(observationFilters).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                  {board && Object.keys(board.groups).length > 0 && <hr />}
+                  {Object.entries(board?.groups ?? {}).map(([k, n]) => (
+                    <option key={k} value={k}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {view !== 2 && props.active && (
+                <label><span>走势窗口</span>
+                  <select aria-label="走势图窗口" aria-description="走势图窗口" value={options.chartDays}
+                    onChange={e=>props.rememberDisplay({chartDays:+e.target.value})}>
+                    <option value={0}>跟随规则</option>
+                    {[20,60,120,250].map(n=><option key={n} value={n}>近 {n} 日</option>)}
+                  </select>
+                </label>
+              )}
+            </ToolbarPopup>
           )}
         </div>
+        {!compactSearch && search}
+        {view !== 2 && <BoardSort key={key} model={model} sort={sort} asc={asc} onChange={update} />}
         <div className="db-actions">
           <button type="button" className="db-evaluate" aria-label={evaluateLabel}
             aria-description={evaluateLabel + ' · ' + boardName + (date ? ' · ' + date : '')}

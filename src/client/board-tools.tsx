@@ -340,22 +340,27 @@ export function SlicePicker({
   wide,
 }: {
   hub: Hub
-  board: Board
+  board?: Board
   slice: string
   choose: (s: string) => void
   wide: boolean
 }) {
-  const funnel = board.funnel ?? []
-  const count = board.counts[hub.plan.id]
-  if (!count || !board.meta?.plan) return null
-  const options = [
-    ['matched', '全部符合', count.matched],
-    ['changed', '当日信号', count.changed],
+  const funnel = board?.funnel ?? []
+  const count = board?.counts[hub.plan.id]
+  // 切换方案时保留名单控件的位置，不沿用上个方案的数字。
+  const changed = count?.changed ?? '—'
+  const matched = count?.matched ?? '—'
+  const extra = count && board?.meta?.plan ? [
     ...funnel.map((t) => ['near:' + t.id, '仅差' + t.name, t.near]),
     ...(board.public ?? []).map((t) => ['public:' + t.id, t.name, t.count]),
     ['unknown', '资料缺口', count.subjects - count.evaluated],
     ['scope', '全部范围', count.subjects],
-  ] as const
+  ] : []
+  const options = [
+    ['matched', '全部符合', matched],
+    ['changed', '当日信号', changed],
+    ...extra,
+  ]
 
   const common = slice === 'changed' || slice === 'matched'
   return (
@@ -363,20 +368,21 @@ export function SlicePicker({
       {wide && (
         <div className="db-segment db-common" role="group" aria-label="常用名单">
           <button aria-pressed={slice === 'changed'} onClick={() => choose('changed')}>
-            当日信号 <b>{count.changed}</b>
+            当日信号 <b>{changed}</b>
           </button>
           <button aria-pressed={slice === 'matched'} onClick={() => choose('matched')}>
-            全部符合 <b>{count.matched}</b>
+            全部符合 <b>{matched}</b>
           </button>
         </div>
       )}
       <select
         className="db-slices"
+        disabled={wide && !extra.length}
         data-near={slice.startsWith('near:') || undefined}
         value={wide && common ? '' : slice}
         onChange={(e) => choose(e.target.value)}
         aria-label="查看名单"
-        aria-description={'查看名单 · ' + sliceTitle(board, slice)}
+        aria-description={board ? '查看名单 · ' + sliceTitle(board, slice) : '查看名单'}
       >
         {wide && (
           <option value="" disabled>

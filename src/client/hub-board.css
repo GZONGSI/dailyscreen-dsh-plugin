@@ -169,6 +169,7 @@
       margin-bottom: 8px;
     }
     & .db-tools.db-bar {
+      flex-wrap: nowrap;
       margin: 0;
       padding: 8px 12px;
       gap: 4px;
@@ -178,10 +179,9 @@
       font-size: var(--ds-size-secondary);
     }
     & .db-bar .db-slices {
-      width: auto;
-      max-width: 19%;
-      field-sizing: content;
-      min-width: 100px;
+      width: clamp(124px, 15cqi, 168px);
+      flex-shrink: 0;
+      text-overflow: ellipsis;
       font-weight: 600;
       color: var(--ds-accent);
       cursor: pointer;
@@ -202,20 +202,23 @@
     & .db-bar .db-slices:has(option:disabled:checked) {
       font-weight: 400;
       color: var(--ds-ink);
-      min-width: 88px;
+      width: 92px;
     }
     & .db-common button {
       font-weight: 500;
     }
+    /* 预留四位计数，信号和符合数变化时不挤动后续按钮。 */
     & .db-common button b {
-      margin-left: 4px;
+      display: inline-block;
+      min-width: 4ch;
+      text-align: right;
       font-weight: 600;
     }
     & .db-common button[aria-pressed='true'] {
       background: var(--ds-selected);
       color: var(--ds-accent);
     }
-    & .db-bar .db-more,
+    & .db-filter > button,
     & .db-open-stats {
       white-space: nowrap;
     }
@@ -230,6 +233,7 @@
       background: var(--ds-selected);
       border-color: transparent;
     }
+    & .db-evaluate span { min-width: 4em; }
     & .db-bar .db-evaluate:enabled:hover {
       color: var(--ds-on-accent);
       background: var(--ds-accent);
@@ -393,15 +397,14 @@
     }
   }
 }
-@container daily (max-width: 1200px) {
+@container daily (max-width: 900px) {
   .dailyscreen-workbench .ds-monitor-page .db-root[data-hub='true'] {
-    & .db-bar .db-extras input[type='search'] {
-      display: block;
-      order: 0;
-      width: clamp(106px, 13cqi, 176px);
+    & .db-open-stats span,
+    & .db-evaluate span {
+      display: none;
     }
-    & .db-bar .db-extras .db-sort {
-      order: 0;
+    & .db-bar :is(.db-open-stats, .db-evaluate) {
+      padding: 4px;
     }
   }
 }
@@ -409,13 +412,6 @@
   .dailyscreen-workbench .ds-monitor-page .db-root[data-hub='true'] {
     & .db-counts > span + span {
       display: none;
-    }
-    & .db-bar .db-extras input[type='search'] {
-      display: none;
-    }
-    & .db-bar.db-expanded .db-extras input[type='search'] {
-      display: block;
-      order: 1;
     }
     & .ih-funnel > button span {
       display: none;
@@ -464,16 +460,7 @@
       gap: 4px;
     }
     & .db-bar .db-slices {
-      max-width: 30%;
       font-size: var(--ds-size-caption);
-      padding: 4px;
-    }
-    & .db-bar .db-more span,
-    & .db-open-stats span,
-    & .db-evaluate span {
-      display: none;
-    }
-    & .db-bar :is(button.db-more, .db-open-stats, .db-evaluate) {
       padding: 4px;
     }
     & :is(.ih-slices, .db-summary) {
@@ -503,6 +490,9 @@
     }
   }
 }
+@container daily (max-width: 570px) {
+  .dailyscreen-workbench .ds-monitor-page .db-root .db-filter > button span { display: none; }
+}
 @container daily (max-width: 404px) {
   .dailyscreen-workbench .ds-monitor-page .db-root[data-hub='true'] {
     & .db-bar .db-segment button {
@@ -512,7 +502,7 @@
       display: none;
     }
     & .db-bar .db-slices {
-      min-width: 97px;
+      width: 116px;
       font-size: var(--ds-size-caption);
     }
     & :is(.ih-history, .ih-board-settings) > button {

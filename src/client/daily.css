@@ -86,7 +86,6 @@
     font-size: var(--ds-size-body);
   }
   & .db-tools,
-  & .db-extras,
   & .db-line,
   & .db-summary,
   & .db-values {
@@ -104,39 +103,46 @@
     padding-bottom: 8px;
     border-bottom: var(--line);
   }
-  & .db-extras {
-    flex: 1;
-    flex-wrap: nowrap;
+  & .db-filter {
+    margin-left: auto;
   }
-  & .db-extras select {
+  & .db-filter .ds-sort-options:popover-open {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px;
+    gap: 8px;
+    border-radius: 12px;
+  }
+  & .db-filter label {
+    display: grid;
+    grid-template-columns: 4em minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    padding-inline: 8px;
+    color: var(--ds-muted);
+  }
+  & .db-filter label :is(select, input) {
+    width: 100%;
+    color: var(--ds-ink);
+  }
+  & .db-filter select {
     appearance: none;
-    flex: none;
-    max-width: min(13em, 100%);
     padding: 4px 24px 4px 12px;
     border-radius: 12px;
     text-overflow: ellipsis;
     background: var(--ds-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%23787e85' fill='none' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 8px center;
   }
-  /* 筛选框按字段预留宽度，切换选项时不挤动相邻控件。 */
-  & .db-extras select[data-filtered] {
-    width: calc(4em + 40px);
-    flex-shrink: 1;
-  }
-  & .db-extras select.db-wide-filter {
-    width: calc(7em + 40px);
-  }
-  & .db-extras select:hover {
+  & .db-filter select:hover {
     background-color: var(--ds-hover);
   }
   @supports (appearance: base-select) and selector(::picker(select)) {
-    & .db-extras select,
-    & .db-extras select::picker(select) {
+    & .db-filter select,
+    & .db-filter select::picker(select) {
       appearance: base-select;
     }
-    & .db-extras select::picker-icon {
+    & .db-filter select::picker-icon {
       display: none;
     }
-    & .db-extras select::picker(select) {
+    & .db-filter select::picker(select) {
       margin-block: 4px;
       min-width: max(144px, anchor-size(width));
       max-width: calc(100vw - 16px);
@@ -149,31 +155,30 @@
       box-shadow: var(--ds-floating);
       font: inherit;
     }
-    & .db-extras option {
+    & .db-filter option {
       padding: 4px 12px;
       min-height: 32px;
       border-radius: 8px;
       cursor: pointer;
       overflow-wrap: anywhere;
     }
-    & .db-extras option:checked {
+    & .db-filter option:checked {
       color: var(--ds-accent);
       background: var(--ds-selected);
     }
-    & .db-extras option:is(:hover, :focus-visible) {
+    & .db-filter option:is(:hover, :focus-visible) {
       background: var(--ds-hover);
     }
   }
-  & .db-extras input[type='search'] {
-    flex: 1;
-    width: 105px;
-    min-width: 80px;
+  & .db-bar > input[type='search'] {
+    flex: 0 1 160px;
+    min-width: 88px;
   }
   & .db-tools button {
     white-space: nowrap;
   }
-  & .db-extras [data-filtered='true'],
-  & .db-more[data-filtered='true'][aria-expanded='false'] {
+  & .db-bar [data-filtered='true'],
+  & .db-filter > button[aria-expanded='true'] {
     color: var(--ds-accent);
     border-color: var(--ds-accent);
     background-color: var(--ds-selected);
@@ -272,9 +277,6 @@
   & .db-layout button:disabled {
     opacity: .4;
     cursor: not-allowed;
-  }
-  & .db-more {
-    display: none;
   }
   & .db-line,
   & .db-summary {
@@ -741,27 +743,6 @@
     padding: 24px 4px;
   }
 }
-@container daily (max-width:1200px) {
-  .dailyscreen-workbench .db-root {
-    & .db-more {
-      display: inline-block;
-      margin-left: auto;
-    }
-    & .db-extras {
-      display: contents;
-    }
-    & .db-extras > :not(.db-sort) {
-      order: 1;
-    }
-    & .db-bar:not(.db-expanded) .db-extras > :not(.db-sort) {
-      display: none;
-    }
-    & .db-expanded::after {
-      content: '';
-      flex-basis: 100%;
-    }
-  }
-}
 @container daily (max-width:800px) {
   .dailyscreen-workbench .db-root {
     & .db-quotes thead {
@@ -829,7 +810,7 @@
     & .db-tools button {
       padding: 4px;
     }
-    & .db-extras input[type='search'] {
+    & .db-bar > input[type='search'] {
       padding-inline: 4px;
     }
   }
@@ -841,7 +822,7 @@
       gap: 2px;
     }
     & .db-bar :is(.db-segment, .db-actions, .db-sort) > button,
-    & .db-bar .db-more {
+    & .db-bar .db-filter > button {
       padding-inline: 2px;
     }
   }
