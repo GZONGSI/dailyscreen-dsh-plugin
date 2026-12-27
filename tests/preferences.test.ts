@@ -9,6 +9,8 @@ import { test } from 'node:test'
 
 import {
   initialChoice,
+  readGroupColors,
+  saveGroupColor,
   preferenceKey,
   readSurfacePreference,
   saveSurfacePreference,
@@ -53,6 +55,29 @@ function withLocalStorage<T>(storage: MemoryStorage, run: () => T): T {
     else Object.defineProperty(globalThis, 'localStorage', descriptor)
   }
 }
+
+test('观察组颜色按组 ID 独立保存、恢复默认，最后一组重置时清除偏好', () => {
+  const { storage, values } = memoryStorage()
+  withLocalStorage(storage, () => {
+    assert.ok(saveGroupColor('a', '#3078db'))
+    assert.ok(saveGroupColor('b', '#a36399'))
+    assert.deepEqual(readGroupColors(), { a: '#3078db', b: '#a36399' })
+    assert.ok(saveGroupColor('a', ''))
+    assert.deepEqual(readGroupColors(), { b: '#a36399' })
+    assert.ok(saveGroupColor('b', ''))
+    assert.equal(values.size, 0)
+  })
+})
+
+test('观察组忽略无效颜色，本地存储不可写时返回失败而不抛出', () => {
+  const { storage } = memoryStorage({ [preferenceKey('observation-colors')]: '{"a":"#187db6","b":"bad"}' })
+  withLocalStorage(storage, () => {
+    assert.deepEqual(readGroupColors(), { a: '#187db6' })
+    storage.setItem = () => { throw new Error('不可写') }
+    assert.equal(saveGroupColor('b', '#3078db'), false)
+    assert.deepEqual(readGroupColors(), { a: '#187db6' })
+  })
+})
 
 test('偏好键按挂载面分隔：会话面带 .session 后缀，主区沿用旧键', () => {
   assert.equal(preferenceKey(MODE_KEY, 'main'), MAIN_MODE_KEY)

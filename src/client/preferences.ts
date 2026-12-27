@@ -104,3 +104,29 @@ export function saveSurfacePreference(key: string, value: string, surface: Prefe
     // 存储不可用时当前面板照常工作。
   }
 }
+
+// 颜色只跟组 ID 走，不改变观察关系或组版本。主区和右栏共享一份偏好。
+const groupColorKey = preferenceKey('observation-colors')
+export function readGroupColors(): Record<string, string> {
+  try {
+    const saved: Record<string, string> = JSON.parse(localStorage.getItem(groupColorKey) ?? '{}')
+    return Object.fromEntries(Object.entries(saved).filter(([, value]) =>
+      typeof value === 'string' && /^#[\da-f]{6}$/i.test(value)))
+  } catch {
+    return {}
+  }
+}
+
+// 创建、删除的业务回执不能因本地偏好写入失败而变成「结果未知」。
+export function saveGroupColor(id: string, value: string): boolean {
+  const colors = readGroupColors()
+  if (value) colors[id] = value
+  else if (colors[id]) delete colors[id]
+  else return true
+  try {
+    writePreference(groupColorKey, Object.keys(colors).length ? JSON.stringify(colors) : null)
+    return true
+  } catch {
+    return false
+  }
+}

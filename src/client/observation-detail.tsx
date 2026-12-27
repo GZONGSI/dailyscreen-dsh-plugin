@@ -10,6 +10,7 @@
 
 import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
+import { GroupMark } from './group-colors.tsx'
 
 import type { ObservationClosingQuote, ObservationGroup, ObservationSecurityDetail } from '../contracts/api.ts'
 import type { ScopeFilters } from '../contracts/collaboration.ts'
@@ -68,7 +69,7 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
           <div className="ds-observation-identity-meta">
             <span>{candidate.code} · {market}</span>
             {props.signalDate || membership === null ? null : (
-              <span className="ds-observation-membership" style={badge('idle')} aria-description={membership}>{membership}</span>
+              <span className="ds-observation-membership" style={badge('idle')} aria-description={membership}>{group && <GroupMark id={group.groupId} />}{membership}</span>
             )}
           </div>
           {props.signalDate && (

@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { GroupMark } from './group-colors.tsx'
 
 import type { ObservationGroup, ObservationSecurity } from '../contracts/api.ts'
 import { setObservationStar } from './api.ts'
@@ -87,7 +88,7 @@ export function GroupStarSection(props: GroupStarSectionProps): React.ReactEleme
                   <path d="M12 2.5l3 6.1 6.8 1-4.9 4.8 1.2 6.7-6.1-3.2-6.1 3.2 1.2-6.7-4.9-4.8 6.8-1z" />
                 </svg>
               </button>
-              <span>{group.name}</span>
+              <span><GroupMark id={group.groupId} />{group.name}</span>
               {group.joinedAt && <time style={note}>加入本组日期 {formatTime(group.joinedAt).slice(0, 10)}</time>}
             </li>
           })}

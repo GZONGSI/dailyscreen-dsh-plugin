@@ -483,13 +483,17 @@
     font-weight: 600;
   }
   & [data-kind='上涨'],
-  & [data-kind='量增'],
   & [data-kind='收复前高'] {
     color: var(--ds-up);
   }
-  & [data-kind='下跌'],
-  & [data-kind='量缩'] {
+  & [data-kind='下跌'] {
     color: var(--ds-down);
+  }
+  & [data-kind='量增'] {
+    color: var(--ds-subject);
+  }
+  & [data-kind='量缩'] {
+    color: var(--ds-rule);
   }
   & [data-kind='方向变化'],
   & [data-kind='初步反弹'] {

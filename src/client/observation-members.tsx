@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { GroupMark, GroupColors } from './group-colors.tsx'
 
 import type { ObservationGroup, ObservationSort, ObservationStock } from '../contracts/api.ts'
 import { SortArrow } from './icons.tsx'
@@ -53,6 +54,7 @@ export function ObservationMembers(props: Props): React.ReactElement {
   const [basis, setBasis] = React.useState<ObservationStock | null>(null)
   const dialog = React.useRef<HTMLDialogElement>(null)
   const title = React.useId()
+  const groupColors = React.useContext(GroupColors)
   const groups = new Map(props.groups.map((group) => [group.groupId, group]))
 
   React.useEffect(() => {
@@ -82,13 +84,14 @@ export function ObservationMembers(props: Props): React.ReactElement {
         return group === undefined
           ? <span key={id}>未知组</span>
           : <button key={id} type="button"
+            style={{ '--ds-group-color': groupColors[id] } as React.CSSProperties}
             aria-description={group.name}
             aria-label={`转到观察组 ${group.name}${star ? '（已加星）' : ''}`}
             disabled={props.disabled} onClick={(event) => {
               event.stopPropagation()
               props.onGroup(group, stock.securityId)
             }}>
-            {star && <span aria-hidden="true">★ </span>}{group.name}
+            <GroupMark id={id} />{star && <span aria-hidden="true">★ </span>}{group.name}
           </button>
       })}
     </span>

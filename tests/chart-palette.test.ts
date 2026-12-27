@@ -132,7 +132,7 @@ test('配色从主题计算样式解析，亮暗切换后读到新值', () => {
       border: 'rgb(226, 232, 240)',
       rise: 'rgb(191, 32, 32)',
       fall: 'rgb(4, 120, 87)',
-      blue: '#2864db', gold: '#af700b', 'rule-line': '#8054d3', 'subject-bar': '#0b829a',
+      blue: '#2864db', gold: '#af700b', 'rule-line': '#8054d3', 'subject-bar': '#187db6',
     })
     fixture.theme = 'dark'
     const dark = chartColors(fixture.parent)

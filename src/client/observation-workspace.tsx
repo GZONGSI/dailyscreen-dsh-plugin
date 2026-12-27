@@ -11,6 +11,7 @@
 
 import { renderPager } from './pagination.tsx'
 import * as React from 'react'
+import { GroupColors, GroupMark, GroupPalette } from './group-colors.tsx'
 import { TrackingLink } from './tracking-link.ts'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 
@@ -35,7 +36,7 @@ import { recoverCommand, recoverCommandOutcome, rejected, type PendingCommand } 
 import { attachReference, useReferenceAttachment } from './reference.tsx'
 import { DeliverToSessionDialog, researchTarget, observationGroupScope, securitiesScope } from './collaboration.tsx'
 import { ApiFailure } from './api.ts'
-import { remember, type PreferenceSurface } from './preferences.ts'
+import { remember, saveGroupColor, type PreferenceSurface } from './preferences.ts'
 import { messageOf } from './error.ts'
 import { DetailIcon, GearIcon } from './icons.tsx'
 import { useChartPreview } from './market-chart.tsx'
@@ -100,6 +101,8 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const [expanded, setExpanded] = React.useState(false)
   const [groupActionsId, setGroupActionsId] = React.useState<string | null>(null)
   const [creatingGroup, setCreatingGroup] = React.useState(false)
+  const groupColors = React.useContext(GroupColors)
+  const [newColor, setNewColor] = React.useState('')
   const [newName, setNewName] = React.useState('')
   const [editing, setEditing] = React.useState<ObservationGroup | null>(null)
   const [editName, setEditName] = React.useState('')
@@ -506,16 +509,22 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       )
       ++readSeq.current
       setPendingGroup(null)
+      let colorSaved = true
       if (operation.name === 'observation.group.create') {
+        const group = outcome.result.group as { groupId: string }
+        if (newColor) colorSaved = saveGroupColor(group.groupId, newColor)
+        setNewColor('')
         setNewName('')
         setCreatingGroup(false)
       }
       if (operation.name === 'observation.group.rename') setEditing(null)
       if (operation.name === 'observation.group.delete') {
         if (!outcome.replayed) applyPosition(outcome.result)
+        saveGroupColor(String(operation.input.groupId), '')
         setDeleting(null)
       }
-      await load({ spinner: false })
+      if (!colorSaved) setError('观察组已创建，颜色未能保存在本机。')
+      await load({ spinner: false, keepError: !colorSaved })
     } catch (cause) {
       if (rejected(cause)) {
         setPendingGroup(null)
@@ -753,9 +762,11 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 const actionsOpen = groupActionsId === group.groupId
                 return (
                   <li key={group.groupId} className="ds-observation-group-option"
+                    style={{ '--ds-group-color': groupColors[group.groupId] } as React.CSSProperties}
                     data-selected={selected ? '' : undefined}>
                     <button type="button" className="ds-observation-group-select" aria-current={selected}
                       disabled={selectionBusy} aria-description={group.name} onClick={() => void selectGroup(group)}>
+                      <GroupMark id={group.groupId} />
                       <span className="ds-observation-group-name">{group.name}</span>
                       <span className="ds-observation-count">{group.memberCount}</span>
                     </button>
@@ -796,12 +807,16 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                 autoFocus value={newName} maxLength={MAX_GROUP_NAME} disabled={groupBusy}
                 onChange={(event) => setNewName(event.target.value)} />
               <button type="submit" style={button(true)} disabled={groupBusy || !newName.trim()}>创建</button>
-              <button type="button" style={button(false)} disabled={busy} onClick={() => setCreatingGroup(false)}>取消</button>
+              <button type="button" style={button(false)} disabled={groupBusy} onClick={() => {
+                setCreatingGroup(false)
+                setNewColor('')
+                setNewName('')
+              }}>取消</button>
+              <GroupPalette value={newColor} disabled={groupBusy} onChange={setNewColor} />
             </form>
           ) : null}
           {groupActions === undefined ? null : (
             <div id={groupActionsPanelId} className="ds-observation-group-actions"
-              data-icons={narrow && !editing ? '' : undefined}
               {...{ popover: 'auto' }}
               ref={groupActionsRef} role="group" aria-label={`管理观察组 ${groupActions.name}`} tabIndex={-1}
               onKeyDown={(event) => {
@@ -826,24 +841,30 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   }}>取消</button>
                 </form>
               ) : (
-                <div className="ds-group-action-grid">
-                  <button type="button" style={{ ...button(false), paddingInline: 4 }} disabled={groupBusy}
-                    aria-description="重命名" aria-label={`重命名 ${groupActions.name}`}
-                    onClick={() => {
-                      setEditing(groupActions)
-                      setEditName(groupActions.name)
-                    }}>
-                    {narrow ? <DetailIcon name="rename" /> : '重命名'}
-                  </button>
-                  <button type="button" style={{ ...button(false, true), paddingInline: 4 }} disabled={groupBusy}
-                    aria-description="删除" aria-label={`删除 ${groupActions.name}`}
-                    onClick={() => {
-                      setGroupActionsId(null)
-                      groupActionsTrigger.current?.focus({ preventScroll: true })
-                      void openDelete(groupActions)
-                    }}>
-                    {narrow ? <DetailIcon name="trash" /> : '删除'}
-                  </button>
+                <div>
+                  <div className="ds-group-action-grid">
+                    <button type="button" style={{ ...button(false), paddingInline: 4 }} disabled={groupBusy}
+                      aria-description="重命名" aria-label={`重命名 ${groupActions.name}`}
+                      onClick={() => {
+                        setEditing(groupActions)
+                        setEditName(groupActions.name)
+                      }}>
+                      重命名
+                    </button>
+                    <button type="button" style={{ ...button(false, true), paddingInline: 4 }} disabled={groupBusy}
+                      aria-description="删除" aria-label={`删除 ${groupActions.name}`}
+                      onClick={() => {
+                        setGroupActionsId(null)
+                        groupActionsTrigger.current?.focus({ preventScroll: true })
+                        void openDelete(groupActions)
+                      }}>
+                      删除
+                    </button>
+                  </div>
+                  <GroupPalette value={groupColors[groupActions.groupId] ?? ''} disabled={groupBusy}
+                    onChange={value => {
+                      if (!saveGroupColor(groupActions.groupId, value)) setError('颜色未能保存在本机。')
+                    }} />
                 </div>
               )}
             </div>
@@ -876,7 +897,9 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
               <section className="ds-observation-stock-card" style={{ ...card, padding: '12px 8px' }} aria-label="观察证券">
                 <header className="ds-observation-stock-tools">
                   <div className="ds-observation-stock-title">
-                    <h3 aria-description={selectedGroup?.name}>{selectedGroup?.name ?? '全部观察证券'}</h3>
+                    <h3 aria-description={selectedGroup?.name}>
+                      {selectedGroup && <GroupMark id={selectedGroup.groupId} />}{selectedGroup?.name ?? '全部观察证券'}
+                    </h3>
                     <span className="ds-observation-count">{count} 只</span>
                   </div>
                   <div className="ds-observation-sort">

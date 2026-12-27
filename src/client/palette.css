@@ -33,15 +33,16 @@
   --ds-warn: light-dark(#994207, #ffb47a);
   --ds-warn-value: var(--ds-warn);
   --ds-error: light-dark(#ad1733, #ff96a4);
+  /* 绿色仅用于成功完成与行情下跌。 */
   --ds-success: light-dark(#00654c, #6bdcb3);
   --ds-rise: light-dark(#bc263f, #ff8594);
   --ds-fall: light-dark(#00705a, #58d9b0);
 
-  --ds-subject: light-dark(#066178, #73dbed);
+  --ds-subject: light-dark(#11598e, #8acbff);
   --ds-rule: light-dark(#653ab8, #c6aaff);
   --ds-subject-value: var(--ds-subject);
   --ds-rule-value: var(--ds-rule);
-  --ds-subject-bar: light-dark(#0b829a, #54c6de);
+  --ds-subject-bar: light-dark(#187db6, #58bfff);
   --ds-rule-line: light-dark(#8054d3, #b794ff);
   --ds-subject-bg: color-mix(in srgb, var(--ds-subject-bar) 10%, var(--ds-surface));
   --ds-rule-bg: color-mix(in srgb, var(--ds-rule-line) 11%, var(--ds-surface));

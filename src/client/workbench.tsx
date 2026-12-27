@@ -41,6 +41,7 @@ import { candidateStateLabel, candidateStateTone } from './labels.ts'
 import { ChartScope, ChartViews } from './market-chart.tsx'
 import { ChartPages } from './chart-pages.ts'
 import { MarketWatch } from './market-watch.ts'
+import { GroupColorProvider } from './group-colors.tsx'
 import { ChartSettingsProvider } from './chart-settings.tsx'
 import { MarketWorkspace, phaseLabel, settledRunLabel } from './market-workspace.tsx'
 import { TrackingLink } from './tracking-link.ts'
@@ -1094,7 +1095,9 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
     && corePhase !== 'failed'
     && statusError === null
     && runtime?.problem == null
-  const conclusionBadge = statusRefreshing || (status === null && statusError === null)
+  const checking = statusRefreshing || (status === null && statusError === null)
+  const conclusionTone = checking ? 'idle' : !operational ? 'warn' : corePhase === 'ready' ? 'ok' : 'subject'
+  const conclusionBadge = checking
     ? '正在检查'
     : operational
       ? corePhase === 'ready' ? '运行准备就绪' : `Core ${workerPhaseLabel(corePhase ?? 'stopped')}`
@@ -1324,6 +1327,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         setSecurityDetail(null)
         setTab('monitoring')
       }}>
+      <GroupColorProvider>
       <ChartSettingsProvider surface={surface}>
       <div
         className="dailyscreen-workbench"
@@ -1453,7 +1457,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
             <section className="ds-diagnostics-section" aria-label="结论" tabIndex={-1}>
               <div style={cardHeader}>
                 <h3 className="ds-diag-heading">结论</h3>
-                <span style={badge(operational ? 'ok' : 'warn')}>{conclusionBadge}</span>
+                <span style={badge(conclusionTone)}>{conclusionBadge}</span>
               </div>
               <p className="ds-diag-conclusion" role="status">{conclusionText}</p>
               {attentionStep === undefined ? null : <span style={note}>下一步：{attentionStep}</span>}
@@ -1727,6 +1731,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
         />
       </div>
       </ChartSettingsProvider>
+      </GroupColorProvider>
       </TrackingLink.Provider>
       </BannerContext.Provider>
       </ChartViews.Provider>

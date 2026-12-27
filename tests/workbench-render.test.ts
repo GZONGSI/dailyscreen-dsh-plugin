@@ -56,6 +56,7 @@ interface BuiltModule {
   PolicyEditor: (props: Record<string, unknown>) => unknown
   MonitoringWorkspace: (props: Record<string, unknown>) => unknown
   ResearchWorkspace: (props: Record<string, unknown>) => unknown
+  GroupColors: { _current: Record<string, string> }
   BusinessStats: (props: Record<string, unknown>) => unknown
   MatrixView: (props: Record<string, unknown>) => unknown
   BriefView: (props: Record<string, unknown>) => unknown
@@ -198,6 +199,7 @@ async function buildWorkbenchModule(
     "export { GroupStarSection } from './src/client/observation-stars.tsx'",
     "export { MonitoringWorkspace } from './src/client/monitoring-workspace.tsx'",
     "export { ResearchWorkspace } from './src/client/research-workspace.tsx'",
+    "export { GroupColors } from './src/client/group-colors.tsx'",
     "export { BusinessStats } from './src/client/business-stats.tsx'",
     "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
     "export { CandidateDetailCard } from './src/client/candidate-detail.tsx'",
@@ -1755,9 +1757,9 @@ test('业务统计：图表与数字打开同口径明细，观察期末可追�
   }
 })
 
-test('业务统计：长范围按所选期末补查观察组饼图', async () => {
+test('业务统计：长范围按所选期末补查观察组饼图，保留默认色或应用组颜色', async () => {
   const runtime = createHookRuntime()
-  const { BusinessStats } = await buildWorkbenchModule(runtime.react)
+  const { BusinessStats, GroupColors } = await buildWorkbenchModule(runtime.react)
   const fetchStub = stubFetch((url) => {
     if (url.includes('start=2026-11-17') && url.includes('end=2026-11-17')) return BUSINESS_STATS
     return {
@@ -1782,6 +1784,10 @@ test('业务统计：长范围按所选期末补查观察组饼图', async () =>
     const pie = collectElements(runtime.render(BusinessStats, props, { runEffects: false }))
       .find((element) => element.props?.ariaLabel === '观察组期末成员占比饼图')
     assert.deepEqual(pie?.props?.slices, [{ key: 'group-a', label: '观察组A', value: 2 }])
+    GroupColors._current = { 'group-a': '#9853ce' }
+    const colored = collectElements(runtime.render(BusinessStats, props, { runEffects: false }))
+      .find((element) => element.props?.ariaLabel === '观察组期末成员占比饼图')
+    assert.deepEqual(colored?.props?.slices, [{ key: 'group-a', label: '观察组A', value: 2, color: '#9853ce' }])
   } finally {
     fetchStub.restore()
   }

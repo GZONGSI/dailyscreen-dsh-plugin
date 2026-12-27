@@ -9,6 +9,7 @@
 
 import { renderPager } from './pagination.tsx'
 import * as React from 'react'
+import { GroupColors, GroupMark } from './group-colors.tsx'
 
 import { candidateStateName } from './labels.ts'
 import { formatTime } from './time.ts'
@@ -198,6 +199,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const [granularity, setGranularity] = React.useState<StatsGranularity>('day')
   const [domain, setDomain] = React.useState<Domain>('import')
   const [observationView, setObservationView] = React.useState<'operations' | 'market'>('operations')
+  const groupColors = React.useContext(GroupColors)
   const [groupId, setGroupId] = React.useState('')
   const [summary, setSummary] = React.useState<{ key: string; view: BusinessStatsView } | null>(null)
   const summaryKey = JSON.stringify([startDate, endDate, granularity, groupId])
@@ -538,6 +540,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       .map((group) => ({
         key: group.groupId,
         label: group.name,
+        ...(groupColors[group.groupId] && { color: groupColors[group.groupId] }),
         value: group.endMembers ?? 0,
       }))
   })()
@@ -1196,7 +1199,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                               <td style={td}>
                                 <button type="button" style={button(false)} aria-pressed={groupId === group.groupId}
                                   onClick={() => { setGroupId(group.groupId === groupId ? '' : group.groupId); closeDetail() }}>
-                                  {group.name}
+                                  <GroupMark id={group.groupId} />{group.name}
                                 </button>
                                 {group.deleted ? <span style={{ ...badge('idle'), marginLeft: 6 }}>已删除</span> : null}
                               </td>

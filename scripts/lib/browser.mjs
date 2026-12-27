@@ -1146,7 +1146,7 @@ async function verifyObservationAverages({ origin, cookie, assert, evaluate, cli
   try {
     for (const scheme of ['dark', 'light']) {
       await evaluate(`document.documentElement.style.colorScheme = '${scheme}'`)
-      const expected = scheme === 'dark' ? ['#f3be60', '#b794ff', '#54c6de'] : ['#af700b', '#8054d3', '#0b829a']
+      const expected = scheme === 'dark' ? ['#f3be60', '#b794ff', '#58bfff'] : ['#af700b', '#8054d3', '#187db6']
       const painted = await poll(() => evaluate(`(() => {
         const frame = ${activeWorkbench}?.querySelector('.ds-observation-security [data-ds-market-chart="${securityId}"]')
         const canvas = frame?.querySelector('tr td:nth-child(2) canvas')

@@ -11,11 +11,11 @@ function periodKey(day: string, period: MarketPeriod): string {
 }
 
 export function chartJoins(
-  groups: ReadonlyArray<Pick<ObservationGroup, 'name' | 'joinedAt' | 'performanceStartDate'>>,
+  groups: ReadonlyArray<Pick<ObservationGroup, 'groupId' | 'name' | 'joinedAt' | 'performanceStartDate'>>,
   bars: ReadonlyArray<{ date: string }>,
   series: Pick<MarketSeriesView, 'firstDate' | 'period'> | null,
 ) {
-  const markers = new Map<string, Array<{ group: string; date: string; startDate: string }>>()
+  const markers = new Map<string, Array<{ groupId: string; group: string; date: string; startDate: string }>>()
   if (!series || !bars.length) return markers
   for (const group of groups) {
     const startDate = group.performanceStartDate
@@ -25,7 +25,7 @@ export function chartJoins(
     const candle = bars.find(bar => bar.date >= startDate)
     if (!candle || periodKey(candle.date, series.period) !== periodKey(startDate, series.period)) continue
     const entries = markers.get(candle.date) ?? []
-    entries.push({ date, startDate, group: group.name })
+    entries.push({ date, startDate, groupId: group.groupId, group: group.name })
     markers.set(candle.date, entries)
   }
   return new Map([...markers].sort(([a], [b]) => a.localeCompare(b)))

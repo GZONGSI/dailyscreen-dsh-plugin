@@ -77,11 +77,11 @@ export interface StatsPieInput {
   selectedKey?: string
 }
 
-// 统计图的分类色不借用行情红绿。柱形与监控统计共用青色和紫色。
+// 统计图的分类色不借用行情红绿。柱形与监控统计共用天蓝和紫色。
 export function resolveStatsPalette(): StatsPalette {
   const palette = resolveThemeColors({
     ink: '#18263c', muted: '#506079', border: '#dce3ee', surface: '#ffffff', accent: '#194fc1',
-    'subject-bar': '#0b829a', 'rule-line': '#8054d3', warn: '#994207', gold: '#af700b',
+    'subject-bar': '#187db6', 'rule-line': '#8054d3', warn: '#994207', gold: '#af700b',
   })
   return {
     text: palette.ink,

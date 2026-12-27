@@ -1432,6 +1432,21 @@
   background: var(--ds-selected);
   border-color: transparent;
 }
+.dailyscreen-workbench .ds-group-mark {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  vertical-align: 1px;
+  margin-inline-end: 4px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ds-ink) 24%, transparent);
+}
+.dailyscreen-workbench .ds-observation-group-select .ds-group-mark { margin: 0; }
+.dailyscreen-workbench .ds-observation-group-option[data-selected]:has(.ds-group-mark) {
+  background: color-mix(in srgb, var(--ds-group-color) 14%, var(--ds-surface));
+  border-color: color-mix(in srgb, var(--ds-group-color) 65%, var(--ds-control-border));
+}
 .dailyscreen-workbench .ds-observation-group-select {
   display: inline-flex;
   align-items: center;
@@ -1504,21 +1519,68 @@
   overflow-wrap: anywhere;
 }
 
-.dailyscreen-workbench .ds-observation-group-actions[data-icons] {
-  width: min(148px, calc(100% - 16px));
-}
-.dailyscreen-workbench [data-icons] .ds-group-action-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.dailyscreen-workbench [data-icons] .ds-group-action-grid button {
-  display: grid;
-  place-items: center;
-}
 .dailyscreen-workbench .ds-group-action-grid {
   display: grid;
-  grid-template-columns: repeat(3, auto);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   white-space: nowrap;
+}
+.dailyscreen-workbench .ds-group-palette {
+  flex: 0 1 252px;
+  min-width: 0;
+  font-size: var(--ds-size-secondary);
+}
+.dailyscreen-workbench .ds-group-action-grid + .ds-group-palette {
+  margin-top: 8px;
+  border-top: 1px solid var(--ds-border);
+  padding-top: 8px;
+}
+.dailyscreen-workbench .ds-group-palette > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.dailyscreen-workbench .ds-group-palette button {
+  background: transparent;
+  color: var(--ds-accent);
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.dailyscreen-workbench .ds-group-palette button:disabled { color: var(--ds-muted); cursor: default; }
+.dailyscreen-workbench .ds-group-palette > div:last-child { margin-top: 4px; }
+.dailyscreen-workbench .ds-group-palette :is(button[aria-pressed], label) {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+}
+.dailyscreen-workbench .ds-group-palette :is(button, label):hover { background: var(--ds-hover); }
+.dailyscreen-workbench .ds-group-palette :is([aria-pressed=true], [data-custom]) {
+  box-shadow: inset 0 0 0 2px var(--ds-ink);
+}
+.dailyscreen-workbench .ds-group-palette i {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ds-ink) 18%, transparent);
+}
+.dailyscreen-workbench .ds-group-palette label:not([data-custom]) i {
+  background: conic-gradient(#3078db, #9853ce, #d34b86, #e46c24, #c99412, #3078db);
+}
+.dailyscreen-workbench .ds-group-palette label:focus-within { outline: 2px solid var(--ds-accent); }
+.dailyscreen-workbench .ds-group-palette input[type=color] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
 }
 
 .dailyscreen-workbench .ds-observation-group-input {
@@ -1686,6 +1748,10 @@
   cursor: pointer;
 }
 .dailyscreen-workbench .ds-observation-tags button span { color: var(--ds-star); }
+.dailyscreen-workbench .ds-observation-tags button:has(.ds-group-mark) {
+  color: var(--ds-ink);
+  background: color-mix(in srgb, var(--ds-group-color) 12%, var(--ds-surface));
+}
 .dailyscreen-workbench .ds-observation-tags button:hover { border-color: var(--ds-accent); }
 .dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='rise'] { color: var(--ds-rise); }
 .dailyscreen-workbench :is(.ds-observation-members, .ds-observation-dialog, .ds-observation-closing) [data-tone='fall'] { color: var(--ds-fall); }
@@ -1704,6 +1770,18 @@
   .dailyscreen-workbench .ds-observation-members th.ds-member-price { width: 52px; }
   .dailyscreen-workbench .ds-observation-members th.ds-member-change { width: 56px; }
   .dailyscreen-workbench .ds-observation-members th.ds-member-return { width: 72px; }
+  /* 窄栏用侧边色条给星标与组名让位。 */
+  .dailyscreen-workbench .ds-observation-tags button:has(.ds-group-mark) {
+    box-shadow: inset 3px 0 var(--ds-group-color);
+  }
+  .dailyscreen-workbench .ds-observation-tags button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .dailyscreen-workbench .ds-observation-tags .ds-group-mark { display: none; }
 }
 .dailyscreen-workbench .ds-observation-dialog {
   box-sizing: border-box;
@@ -2948,7 +3026,7 @@
   overflow: auto;
 }
 .ds-group-popup legend { margin-bottom: 4px; }
-.ds-group-popup label {
+.ds-group-popup fieldset label {
   padding: 8px 8px;
   border-radius: 8px;
   cursor: pointer;

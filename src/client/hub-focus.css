@@ -36,7 +36,11 @@
       color: var(--ds-star);
       background: var(--ds-gold-bg);
     }
-    & .ih-tag:is([data-status='confirmed'], [data-status='advanced']) {
+    & .ih-tag[data-status='advanced'] {
+      color: var(--ds-subject);
+      background: var(--ds-subject-bg);
+    }
+    & .ih-tag[data-status='confirmed'] {
       color: var(--ds-success);
       background: color-mix(in srgb, var(--ds-success) 9%, var(--ds-surface));
     }

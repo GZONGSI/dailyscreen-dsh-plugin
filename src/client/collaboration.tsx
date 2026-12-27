@@ -383,12 +383,12 @@ function conflictHoldSummary(sessions: CollaborationSession[], outcomes: Collabo
   return first === undefined ? '未返回会话状态' : holdText(first)
 }
 
-function conflictStateLabel(state: ConflictState): { label: string; tone: 'ok' | 'warn' | 'error' | 'idle' } {
+function conflictStateLabel(state: ConflictState): { label: string; tone: 'ok' | 'warn' | 'error' | 'idle' | 'rule' } {
   switch (state) {
     case 'pending':
       return { label: '待裁决', tone: 'warn' }
     case 'agent-wins':
-      return { label: 'Agent 优先', tone: 'ok' }
+      return { label: 'Agent 优先', tone: 'rule' }
     case 'awaiting-agent':
       return { label: '收尾中', tone: 'warn' }
     case 'human-wins':
@@ -909,7 +909,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
                       <span className="ds-collab-target-title">{item.title ?? item.sessionId}</span>
                       <span className="ds-collab-target-meta">
                         <span style={mono}>{item.sessionId}</span>
-                        {item.live ? <span style={badge('ok')}>运行中</span> : null}
+                        {item.live ? <span style={badge('subject')}>运行中</span> : null}
                         {item.linked ? <span style={badge('idle')}>已关联</span> : null}
                         {item.held ? <span style={badge('warn')}>已挂起</span> : null}
                         {item.updatedAt === null ? null : <span style={note}>{formatTime(item.updatedAt)}</span>}
@@ -955,7 +955,7 @@ export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): Reac
           <section style={{ ...card, gap: 8 }}>
             <div style={cardHeader}>
               <span style={cardTitle}>已固定研究范围</span>
-              <span style={badge('ok')}>待发送</span>
+              <span style={badge('subject')}>待发送</span>
             </div>
             <span style={note}>
               目标会话：{targetLabel}
@@ -1406,7 +1406,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
       if (state.stage === 'agent-decided') {
         return (
           <div style={stack}>
-            <span style={badge('ok')}>已选择：Agent 优先，继续任务</span>
+            <span style={badge('rule')}>已选择：Agent 优先，继续任务</span>
             <span style={note}>这次人工请求已撤销；Agent 按原任务继续，已提交的事实不回滚。</span>
           </div>
         )
@@ -1565,7 +1565,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
             <section style={card} aria-label="已关联会话">
               <div style={cardHeader}>
                 <span style={cardTitle}>已关联会话</span>
-                <span style={badge(sessions.length === 0 ? 'idle' : 'ok')}>{sessions.length} 个</span>
+                <span style={badge(sessions.length === 0 ? 'idle' : 'subject')}>{sessions.length} 个</span>
               </div>
               {openAvailable ? null : <span style={note}>宿主会话导航不可用，面板内不能自动打开会话。</span>}
               {sessions.length === 0 ? (

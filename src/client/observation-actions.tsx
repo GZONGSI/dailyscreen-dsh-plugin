@@ -6,8 +6,10 @@
  * @module client/observation-actions
  */
 
+import { saveGroupColor } from './preferences.ts'
 import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
+import { GroupMark, GroupPalette } from './group-colors.tsx'
 
 import type {
   ObservationSecurity,
@@ -130,6 +132,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
   const [loading, setLoading] = React.useState(initial === null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [newColor, setNewColor] = React.useState('')
   const [newName, setNewName] = React.useState('')
   const [creating, setCreating] = React.useState(false)
   const [pending, setPending] = React.useState<PendingCommand | null>(null)
@@ -185,6 +188,8 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
       setPendingCreate(null)
       setGroups((values) => [...values, result.group])
       setSelected((values) => [...values, result.group.groupId])
+      if (newColor && !saveGroupColor(result.group.groupId, newColor)) setError('观察组已创建，颜色未能保存在本机。')
+      setNewColor('')
       setNewName('')
       // 新建已单独保存，即使取消调整，工作表也要能看到新组。
       if (props.availableGroups) void props.onChanged?.()
@@ -322,11 +327,12 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
             maxLength={MAX_GROUP_NAME}
             disabled={locked || loading}
             onChange={(event) => setNewName(event.target.value)}
-            style={{ flex: 1, minWidth: 0, padding: '4px', borderRadius: 8, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
+            style={{ flex: '1 1 100px', minWidth: 0, padding: '4px', borderRadius: 8, border: `1px solid ${color.borderStrong}`, background: 'transparent', color: 'inherit' }}
           />
           <button type="submit" style={button(false)} disabled={locked || loading || !newName.trim()}>
             {creating ? '正在新建…' : '新建观察组'}
           </button>
+          {newName.trim() && <GroupPalette value={newColor} disabled={locked || loading} onChange={setNewColor} />}
         </form>
       ) : null}
       <fieldset disabled={locked || loading} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -342,7 +348,7 @@ export function GroupPickerDialog(props: PickerProps): React.ReactElement {
                   : values.filter((id) => id !== group.groupId))
               }}
             />
-            <span>{group.name}{group.isDefault ? '（默认）' : ''}</span>
+            <span><GroupMark id={group.groupId} />{group.name}{group.isDefault ? '（默认）' : ''}</span>
             <span style={note}>{group.memberCount} 只</span>
           </label>
         ))}

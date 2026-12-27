@@ -1,6 +1,7 @@
 import * as React from 'react'
 import type { IChartApi } from 'lightweight-charts'
 
+import { GroupMark } from './group-colors.tsx'
 import type { chartJoins } from './chart-joins.ts'
 
 type Joins = ReturnType<typeof chartJoins>
@@ -68,9 +69,9 @@ export function ChartJoinLane({ chart, joins }: { chart: IChartApi; joins: Joins
       {active === undefined || entries === undefined ? null : (
         <div className="ds-chart-event-tooltip" id={tooltip} role="tooltip"
           style={{ left: `clamp(min(115px, 50%), ${active.x}px, max(calc(100% - 115px), 50%))` }}>
-          {entries.map(({ date, group, startDate }) => (
+          {entries.map(({ date, groupId, group, startDate }) => (
             <div key={`${date}:${group}`}>
-              <strong>{group}</strong>
+              <strong><GroupMark id={groupId} />{group}</strong>
               <div>加入本组日期：{date}</div>
               <div>对应交易日：{startDate}</div>
             </div>

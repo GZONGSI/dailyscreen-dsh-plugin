@@ -34,7 +34,7 @@ export function chartColors(element: HTMLElement): ChartPalette {
     border: style.borderTopColor,
     ...resolveThemeColors({
       rise: '#bf2020', fall: '#047857', blue: '#2864db', gold: '#af700b',
-      'rule-line': '#8054d3', 'subject-bar': '#0b829a',
+      'rule-line': '#8054d3', 'subject-bar': '#187db6',
     }, element),
   }
 }

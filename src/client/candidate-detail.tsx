@@ -9,6 +9,7 @@
 
 import { DetailIcon } from './icons.tsx'
 import * as React from 'react'
+import { GroupMark } from './group-colors.tsx'
 
 import type {
   CandidateDetail, CandidateRoundBrief, CandidateTail,
@@ -184,7 +185,7 @@ function CandidateDetailLayout({ label, candidate, nearby, busy, quote: quoteFal
           <h3>{candidate.name}</h3>
           <span style={numeric}>{candidate.code}</span>
           <span style={badge('idle')}>{candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange}</span>
-          {groups.map((group) => <span key={group.groupId} style={{ ...badge('subject'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{group.name}</span>)}
+          {groups.map((group) => <span key={group.groupId} style={{ ...badge('subject'), whiteSpace: 'normal', overflowWrap: 'anywhere' }}><GroupMark id={group.groupId} />{group.name}</span>)}
           <span className="ds-security-quote" aria-description={quoteTitle(quote?.quoteTradeDate)}>
             {quote === null || quote.close === null || quote.close === undefined ? (
               <span className="ds-security-no-quote">行情未取得</span>
