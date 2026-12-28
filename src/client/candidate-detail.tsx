@@ -89,7 +89,7 @@ export function CandidateDetailCard(props: CandidateDetailCardProps): React.Reac
       onReload={props.onReload}
       reference={{ source: 'candidate-list', filters: props.deliverFilters ?? null }}
       menu={<>
-        <DeliverToSessionButton source="security-detail" scope={securityScope(candidate, props.deliverFilters ?? null)}
+        <DeliverToSessionButton otherOnly source="security-detail" scope={securityScope(candidate, props.deliverFilters ?? null)}
           disabled={disabled} onDelivered={props.onDelivered} />
         {canClassify(candidate) ? null : <button type="button" data-close-stock-menu style={button(false)}
           disabled={disabled} onClick={props.onReclassify}>重新归类</button>}

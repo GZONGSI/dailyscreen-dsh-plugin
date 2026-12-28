@@ -72,6 +72,7 @@ interface BuiltModule {
   viewedLabel: (hit: { isNew: boolean; viewedAt: string | null }) => string | null
   CandidateWorkspace: (props: Record<string, unknown>) => unknown
   CandidateDetailCard: (props: Record<string, unknown>) => unknown
+  DeliverToSessionButton: (props: Record<string, unknown>) => unknown
   ObservationWorkspace: (props: Record<string, unknown>) => unknown
   ChartScope: { _current?: unknown }
   ChartPages: new (read: (id: string, period: string, limit: number, before: undefined, adjust: string) => Promise<unknown>) => {
@@ -209,6 +210,7 @@ async function buildWorkbenchModule(
     "export { BusinessStats } from './src/client/business-stats.tsx'",
     "export { CandidateWorkspace } from './src/client/candidate-workspace.tsx'",
     "export { CandidateDetailCard } from './src/client/candidate-detail.tsx'",
+    "export { DeliverToSessionButton } from './src/client/collaboration.tsx'",
     "export { ChartScope } from './src/client/market-chart.tsx'",
     "export { ChartPages } from './src/client/chart-pages.ts'",
     "export { ObservationWorkspace } from './src/client/observation-workspace.tsx'",
@@ -1603,6 +1605,19 @@ test('工作台把外部证券引用接成独立证券详情：不切页签，�
     assert.equal(fetchStub.calls.length, 0, '打开浮层本身不调用接口，更不会写业务位置')
   } finally {
     fetchStub.restore()
+  }
+})
+
+test('候选名单到 500 只仍可添加，超出上限先提示且不截取前 500 只', async () => {
+  const { DeliverToSessionButton } = await buildWorkbenchModule()
+  for (const count of [1, 3, 100, 500, 501]) {
+    const securities = Array.from({ length: count }, (_, i) => ({ securityId: String(i) }))
+    const view = DeliverToSessionButton({ source: 'candidate-list', scope: { kind: 'securities', securities } })
+    const button = collectElements(view).find(element => element.type === 'button')
+    assert.equal(elementText(button), '添加到会话…')
+    assert.equal(!!button?.props?.disabled, count > 500)
+    assert.equal(elementText(view).includes('最多添加 500 只'), count > 500)
+    assert.equal(securities.length, count)
   }
 })
 

@@ -21,7 +21,6 @@ import { MarketChart } from './market-chart.tsx'
 import { NoteSection } from './notes.tsx'
 import { ObservationGroupEditor } from './observation-actions.tsx'
 import { ObservationClosingSummary } from './observation-quote.tsx'
-import { AttachReferenceButton } from './reference.tsx'
 import { GroupStarSection } from './observation-stars.tsx'
 import { SecurityRecordsView } from './security-evidence.tsx'
 import { badge, button, card, stack } from './theme.ts'
@@ -104,9 +103,7 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
           <ObservationGroupEditor candidate={candidate} availableGroups={props.availableGroups} disabled={props.busy}
             onChanged={props.onReload} onFeedback={props.onFeedback} />
           <StockDetailMenu>
-            <AttachReferenceButton securityId={candidate.securityId} code={candidate.code} name={candidate.name}
-              source="observation-list" filters={props.deliverFilters ?? null} hideUnavailable />
-            <DeliverToSessionButton source="security-detail"
+            <DeliverToSessionButton source="observation-list"
               scope={securityScope(candidate, props.deliverFilters ?? null)}
               disabled={props.busy} onDelivered={props.onDelivered} />
           </StockDetailMenu>

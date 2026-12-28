@@ -128,7 +128,7 @@ interface FakeAgent extends CollaborationAgent {
 }
 
 function fakeAgent(id = 'session-1', cwd = 'C:\\workspace'): FakeAgent {
-  return { id, status: 'idle', session: { header: { cwd } }, ctx: {} }
+  return { id, status: 'idle', session: { header: { cwd } } }
 }
 
 // --- 引用与交付夹具 -----------------------------------------------------

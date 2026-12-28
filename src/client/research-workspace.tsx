@@ -10,7 +10,7 @@ import {
 import { messageOf } from './error.ts'
 import { insertNativeReference, useReferenceAttachment } from './reference.tsx'
 import {
-  isBuiltinMethod, listResearchFiles, openResearchFile,
+  listResearchFiles, openResearchFile,
   type ResearchFile,
 } from './research-host.ts'
 import { beijingStamp, formatTime, readFailure } from './time.ts'
@@ -364,15 +364,15 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
         {methodsPage.pager}
         <ul className="ds-research-list">{methodsPage.items.map((method) => {
           return <li key={method.name} className="ds-research-row">
-            <strong><span className="ds-research-kind">{isBuiltinMethod(method.name) ? '内置' : '项目'}</span>/{method.name}</strong><p>{method.description}</p>
+            <strong><span className="ds-research-kind">{method.path === undefined ? '内置' : '项目'}</span>/{method.name}</strong><p>{method.description}</p>
             <div className="ds-research-actions">
               {method.path === undefined ? null : <button type="button" className="ds-monitor-quiet" onClick={() => open(method.path!)}>打开 Skill</button>}
-              {sessionId && method.path && !isBuiltinMethod(method.name) && <button type="button" className="ds-monitor-quiet" disabled={busy}
+              {sessionId && method.path && <button type="button" className="ds-monitor-quiet" disabled={busy}
                 onClick={() => void collect({ sessionId, name: method.name })}>收录到本地</button>}
-              {sessionId !== null && method.path !== undefined && !isBuiltinMethod(method.name) ? <button type="button"
+              {sessionId !== null && method.path !== undefined ? <button type="button"
                 className="ds-monitor-quiet" disabled={busy}
                 onClick={() => void edit({ action: 'read-method', sessionId, name: method.name })}>编辑 Skill</button> : null}
-              {sessionId !== null && isBuiltinMethod(method.name) ? <button type="button" className="ds-monitor-quiet" disabled={busy}
+              {sessionId !== null && method.path === undefined ? <button type="button" className="ds-monitor-quiet" disabled={busy}
                 onClick={() => void edit({ action: 'copy-method', sessionId, name: method.name })}>复制为项目 Skill</button> : null}
             </div>
           </li>

@@ -1001,7 +1001,7 @@ async function verifyExternal({ evaluate, click, check, has, capture }) {
   await inspect('候选列表', ids)
   await nav('自选观察')
   await act(
-    (w) => !!w.querySelector('button[aria-label="把当前观察范围发送到会话"]:enabled')?.offsetWidth,
+    (w) => !!w.querySelector('.ds-observation-stock-tools button[aria-label="添加到会话…"]:enabled, .ds-observation-stock-tools button[aria-label="添加到当前会话"]:enabled')?.offsetWidth,
     '观察列表',
   )
   const observed = await evaluate(

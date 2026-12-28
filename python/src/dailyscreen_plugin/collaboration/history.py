@@ -81,8 +81,9 @@ def original(conn, key, pid, now):
     return plan
 
 
-def preview(core, plan, allowed=None):
+def preview(core, conn, plan, allowed=None):
     rows = []
+    checked = set()
     for r in reversed(plan["changes"]):
         if not eligible(r):
             continue
@@ -92,6 +93,20 @@ def preview(core, plan, allowed=None):
             raise invalid("撤销对象超出本条指令范围")
         action = item["action"]
         effect = {"restore": True}
+        # 同批操作倒序恢复。同一对象只对照最后一次提交，真正恢复时仍逐项校验。
+        after = r["after"]
+        if action.startswith("note."):
+            identity = ("note", after.get("noteId") or after["note_id"])
+            current = notes.get(conn, identity[1])
+        elif action.startswith("group."):
+            identity = ("group", after.get("groupId") or after["group_id"])
+            current = groups.group(conn, identity[1])
+        else:
+            identity = ("candidate", sid)
+            current = conn.execute("SELECT revision FROM candidates WHERE security_id=?", (sid,)).fetchone()
+        if identity not in checked and (not current or current["revision"] != after["revision"]):
+            effect["changedSince"] = True
+        checked.add(identity)
         if action == "group.create":
             effect["deleteGroup"] = True
             try:

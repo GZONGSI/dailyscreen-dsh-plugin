@@ -10,7 +10,7 @@ import { researchMarketEnabled } from './research-market.ts'
 import { listLocalResearch, readLocalResearch, storeLocalResearch } from './local-research.ts'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { BUILTIN_RESEARCH_METHODS, LOCAL_RESEARCH_LIMIT } from '../contracts/research.ts'
+import { LOCAL_RESEARCH_LIMIT } from '../contracts/research.ts'
 import { RESEARCH_TEXT_LIMIT } from './research-files.ts'
 
 import { API_PREFIX, DAILY_QUERIES, isDailyCommand, MARKET_PERIODS, MARKET_SERIES_MAX, MARKET_SERIES_PAGE, MARKET_STATUS_STOCK_MAX, MARKET_STATUS_STOCK_PAGE, MARKET_UPDATE_ITEM_MAX, MARKET_UPDATE_ITEM_PAGE, MAX_SOURCE_BYTES, MAX_SEARCH_ROWS, OBSERVATION_GROUP_PAGE, OBSERVATION_STOCK_PAGE, SOURCE_KINDS, type CoreRecoverRequest, type SourceKind } from '../contracts/api.ts'
@@ -293,7 +293,7 @@ async function dispatch(
     const id = url.searchParams.get('id')
     if (!id) {
       if (kind === 'methods') {
-        for (const name of BUILTIN_RESEARCH_METHODS) {
+        for (const { name } of collaboration?.builtinMethods ?? []) {
           const bytes = await readFile(join(runtime.pluginRoot, 'skills', name, 'SKILL.md'))
           await storeLocalResearch(dataDir, name + '.md', bytes, kind)
         }

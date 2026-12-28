@@ -341,20 +341,20 @@ export async function verifyOutcome(options) {
         const visible = (el) => el.getBoundingClientRect().width > 0 && el.getClientRects().length > 0
         const text = root.innerText ?? ''
         return text.includes(${JSON.stringify(code)})
-          && [...root.querySelectorAll('button')].some((el) => visible(el) && ((el.innerText ?? '').trim()) === '附上引用')
+          && [...root.querySelectorAll('button')].some((el) => visible(el) && ((el.innerText ?? '').trim()) === '添加到当前会话')
       })()`), 20_000)
       return { state: detail === true ? 'opened' : 'no-detail' }
     }
     const firstOpened = await openCandidateByCode(GAP.securityId)
     check(firstOpened.state === 'opened', `${label}：右栏临时打开 ${GAP.securityId} 详情（${firstOpened.state}）`)
     const firstChip = await ui.attachReference()
-    check(typeof firstChip === 'string', `${label}：第一次「附上引用」插入 composer chip（${typeof firstChip === 'string' ? 'ok' : firstChip}）`)
+    check(typeof firstChip === 'string', `${label}：第一次「添加到当前会话」插入 composer chip（${typeof firstChip === 'string' ? 'ok' : firstChip}）`)
     const back = await ui.clickWorkbenchBack()
     check(back === 'clicked', `${label}：详情可返回原列表（${back}）`)
     const secondOpened = await openCandidateByCode('000001.SZ')
     check(secondOpened.state === 'opened', `${label}：右栏临时打开 000001.SZ 详情（${secondOpened.state}）`)
     const secondChip = await ui.attachReference()
-    check(typeof secondChip === 'string', `${label}：第二次「附上引用」插入第二个 chip`)
+    check(typeof secondChip === 'string', `${label}：第二次「添加到当前会话」插入第二个 chip`)
     const composerText = await ui.composerText()
     const chipIds = [...String(composerText ?? '').matchAll(/dsref_[0-9a-f]{12}/g)].map((match) => match[0])
     const distinctChips = [...new Set(chipIds)]

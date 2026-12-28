@@ -2,7 +2,6 @@ import type { Receipt } from './protocol.ts'
 import type { OutcomeStamp } from './outcome.ts'
 export { OUTCOME_DEFAULT_DIRECTORY as RESEARCH_DIRECTORY } from './outcome.ts'
 
-export const BUILTIN_RESEARCH_METHODS = ['dailyscreen-method-selection-review'] as const
 export const PROJECT_SKILL_DIRECTORY = '.agents/skills'
 
 export interface ResearchReceipt extends Receipt {
@@ -49,5 +48,6 @@ export interface ResearchMethod {
   name: string
   description: string
   whenToUse?: string
+  /** 仅工作区项目方法带文件路径。 */
   path?: string
 }

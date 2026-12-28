@@ -1,29 +1,16 @@
-/**
- * 工单 05 的浏览器协作入口：对象交付、手动挂起/显式继续与冲突裁决。
- *
- * 发送只固定只读引用并生成草稿正文；把正文填进原生输入区靠宿主
- * 公开的会话输入服务（`ctx.sessions.retain` → `requestDraftInitialization` →
- * `ctx.uiWorkspace.openSession`），最终发送仍由用户在原生输入区完成。三个宿主服务
- * 都按可选处理：缺失或拒绝时展示可复制正文与下一步，不宣称「已填草稿」。
- *
- * 挂起/继续与冲突裁决只调用 Host 路由，再做有界轮询：在途写入未结算时不能阻塞请求，
- * 也不能把「等待中」显示成已提交。这里不改工作台的人工浏览位置，只回读业务事实。
- * @module client/collaboration
- */
-
+/** 工作台的引用选择、会话挂起与冲突处理。 */
 import * as React from 'react'
 import { formatTime } from './time.ts'
 
 import {
-  describeScope,
+  filtersText,
+  MAX_SCOPE_SECURITIES,
   type BlockedExecution,
   type CollaborationConflict,
   type CollaborationConflictResult,
-  type FixReferenceResult,
   type CollaborationOverview,
   type CollaborationScope,
   type CollaborationSession,
-  type CollaborationTargetSession,
   type ConflictChoice,
   type ConflictState,
   type ContextIssue,
@@ -40,312 +27,14 @@ import { messageOf } from './error.ts'
 import { badge, button, card, cardHeader, cardTitle, errorText, list, listItem, mono, note, row, stack } from './theme.ts'
 import { currentWriteConflict, clearPersistedWriteConflict, dismissWriteConflict, subscribeWriteConflict, type WriteConflictNotice } from './write-conflict.ts'
 
-// --- 宿主服务（全部可选） ------------------------------------------------
+import {
+  canOpenSession, openNativeSession, deliveryTargets, deliveryWorkspaces, newDeliverySession, prepareDelivery,
+  type DeliveryMode, type Destination,
+} from './session-delivery.ts'
+export { installCollaborationClient, prefillDeliveryDraft } from './session-delivery.ts'
 
-/** 插件 apply 拿到的 client 上下文切片：只声明协作会用到的服务查找。 */
-export interface CollaborationClientContext {
-  get?(name: string): unknown
-}
-
-interface ObservableSnapshotLike<T> {
-  getSnapshot?(): T
-}
-
-interface SessionSummaryLike {
-  id?: string
-  title?: string
-  displayTitle?: string
-  running?: boolean
-  origin?: string
-  updatedAt?: number
-}
-
-interface SessionListStateLike {
-  ids?: unknown
-  byId?: unknown
-}
-
-type NativeSessionTarget = string | {
-  parentSessionId: string
-  childSessionId: string
-  mode: 'unknown'
-}
-
-function nativeSessionTarget(sessionId: string, parentSessionId?: string | null): NativeSessionTarget {
-  return parentSessionId ? { parentSessionId, childSessionId: sessionId, mode: 'unknown' } : sessionId
-}
-
-interface SessionsServiceLike {
-  list?: ObservableSnapshotLike<SessionListStateLike>
-  retain?(target: NativeSessionTarget, options: { source: string }): SessionReferenceLike
-}
-
-interface SessionReferenceLike {
-  binding?: unknown
-  ready?: unknown
-  release?(): void
-}
-
-interface SessionInputResolverLike {
-  requestDraftInitialization?(
-    binding: unknown,
-    options: { prompt: string; whenDraftExists: 'keep' | 'append' | 'replace' },
-  ): unknown
-}
-
-interface ConversationServiceLike {
-  input?: SessionInputResolverLike
-}
-
-interface UiWorkspaceLike {
-  openSession?(target: NativeSessionTarget): void
-}
-
-/** 插件自己的消费来源标签；宿主按字符串记账，不要求声明合并。 */
-const DELIVERY_SOURCE = 'dailyscreen.delivery'
-
-/** 在途写入结算的轮询间隔与上限；Host 在结算完成前一直返回 `agent-still-writing`。 */
 const COMMIT_POLL_MS = 1000
 const COMMIT_WAIT_MS = 30_000
-
-/**
- * 草稿预填引用在导航后保留一小段时间再释放：`openSession` 会同步 retain 目标代际，
- * 但会话输入壳的挂载与草稿落地是异步的；立即释放可能让草稿随 scope 回收。
- * 这是保守处理，真实宿主验证后再决定是否缩短。
- */
-const DRAFT_REFERENCE_RELEASE_MS = 1000
-
-let clientContext: CollaborationClientContext | null = null
-
-/** 记录 client 上下文，供按钮/对话框在渲染时按需解析宿主服务；返回卸载函数。 */
-export function installCollaborationClient(ctx: CollaborationClientContext): () => void {
-  clientContext = ctx
-  return () => {
-    if (clientContext === ctx) clientContext = null
-  }
-}
-
-function serviceOf(name: string): unknown {
-  const ctx = clientContext
-  if (ctx === null || typeof ctx.get !== 'function') return undefined
-  try {
-    return ctx.get(name)
-  } catch {
-    return undefined
-  }
-}
-
-function sessionsService(): SessionsServiceLike | undefined {
-  const service = serviceOf('sessions')
-  return typeof service === 'object' && service !== null ? service as SessionsServiceLike : undefined
-}
-
-function draftResolver(): SessionInputResolverLike | undefined {
-  const conversation = serviceOf('conversation')
-  if (typeof conversation !== 'object' || conversation === null) return undefined
-  const input = (conversation as ConversationServiceLike).input
-  return typeof input === 'object' && input !== null ? input : undefined
-}
-
-function workspaceService(): UiWorkspaceLike | undefined {
-  const service = serviceOf('uiWorkspace')
-  return typeof service === 'object' && service !== null ? service as UiWorkspaceLike : undefined
-}
-
-function canOpenSession(): boolean {
-  return typeof workspaceService()?.openSession === 'function'
-}
-
-function openNativeSession(sessionId: string, parentSessionId?: string | null): boolean {
-  const workspace = workspaceService()
-  if (typeof workspace?.openSession !== 'function') return false
-  try {
-    workspace.openSession(nativeSessionTarget(sessionId, parentSessionId))
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** 以 epoch 毫秒的 ISO 文本显示；宿主给秒或非法值时保持可读。 */
-function isoTimestamp(value: unknown): string | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
-  const ms = value < 1_000_000_000_000 ? value * 1000 : value
-  const date = new Date(ms)
-  return Number.isNaN(date.getTime()) ? null : date.toISOString()
-}
-
-/** 从 `ctx.sessions.list` 快照读目标会话；服务或快照不存在时返回 null。 */
-export function readSessionTargetsFromClient(): CollaborationTargetSession[] | null {
-  const sessions = sessionsService()
-  const snapshot = sessions?.list?.getSnapshot?.()
-  if (snapshot === undefined || snapshot === null || !Array.isArray(snapshot.ids)) return null
-  const byId = typeof snapshot.byId === 'object' && snapshot.byId !== null
-    ? snapshot.byId as Record<string, SessionSummaryLike | undefined>
-    : {}
-  const targets: CollaborationTargetSession[] = []
-  for (const rawId of snapshot.ids) {
-    if (typeof rawId !== 'string') continue
-    const summary = byId[rawId]
-    if (summary === undefined || typeof summary !== 'object') continue
-    // 子会话范围来自父输入，不当作交付目标；普通 Session 与空白 Session 都可选。
-    if (summary.origin === 'subagent') continue
-    const title = typeof summary.title === 'string' && summary.title !== ''
-      ? summary.title
-      : typeof summary.displayTitle === 'string' && summary.displayTitle !== ''
-        ? summary.displayTitle
-        : null
-    targets.push({
-      sessionId: rawId,
-      title,
-      updatedAt: isoTimestamp(summary.updatedAt),
-      live: summary.running === true,
-      linked: false,
-      held: false,
-    })
-  }
-  return targets
-}
-
-// --- 草稿预填 ------------------------------------------------------------
-
-/** 草稿预填的真实结果；`unavailable`/`failed` 都不是「已填」。 */
-export type DraftOutcome =
-  | { kind: 'result'; result: 'applied' | 'preserved' | 'blocked'; openFailed: boolean }
-  | { kind: 'unavailable'; missing: string[] }
-  | { kind: 'failed'; message: string }
-
-/**
- * 按宿主公开顺序填草稿：retain → await ready → requestDraftInitialization → openSession。
- * 三个服务缺一不可；缺任何一项都不尝试，因为「只填不导航」会让草稿随引用释放消失。
- * @param sessionId - 目标原生 Session。
- * @param prompt - Host 生成的引用正文。
- * @param whenDraftExists - 目标已有草稿时的处理方式。
- * @returns 真实结果，供界面按 applied/preserved/blocked 分别说明下一步。
- */
-export async function prefillDeliveryDraft(
-  sessionId: string,
-  prompt: string,
-  whenDraftExists: 'keep' | 'append' | 'replace',
-  parentSessionId?: string | null,
-): Promise<DraftOutcome> {
-  const target = nativeSessionTarget(sessionId, parentSessionId)
-  const sessions = sessionsService()
-  const input = draftResolver()
-  const workspace = workspaceService()
-  // 宿主服务是类方法：retain 读 this.closed，requestDraftInitialization 读 this.snapshot/this.draftEditor。
-  // 先取方法再裸调用会丢 this（曾表现为 Cannot read properties of undefined (reading 'closed')）。
-  const retain = sessions?.retain?.bind(sessions)
-  const requestDraftInitialization = input?.requestDraftInitialization?.bind(input)
-  const openSession = workspace?.openSession?.bind(workspace)
-  const missing: string[] = []
-  if (typeof retain !== 'function') missing.push('会话服务（ctx.sessions）')
-  if (typeof requestDraftInitialization !== 'function') missing.push('会话输入（ctx.conversation.input）')
-  if (typeof openSession !== 'function') missing.push('会话导航（ctx.uiWorkspace）')
-  if (typeof retain !== 'function' || typeof requestDraftInitialization !== 'function' || typeof openSession !== 'function') {
-    return { kind: 'unavailable', missing }
-  }
-
-  let reference: SessionReferenceLike
-  try {
-    reference = retain(target, { source: DELIVERY_SOURCE })
-  } catch (cause) {
-    return { kind: 'failed', message: `无法保留目标会话：${messageOf(cause)}` }
-  }
-  let releaseScheduled = false
-  const releaseNow = (): void => {
-    try {
-      reference.release?.()
-    } catch {
-      // 引用已随宿主代际释放，不需要再处理。
-    }
-  }
-  try {
-    let binding: unknown
-    try {
-      binding = await Promise.resolve(reference.ready)
-    } catch (cause) {
-      return { kind: 'failed', message: `目标会话没有打开：${messageOf(cause)}` }
-    }
-    let result: unknown
-    try {
-      result = requestDraftInitialization(binding, { prompt, whenDraftExists })
-    } catch (cause) {
-      return { kind: 'failed', message: `宿主拒绝了草稿初始化：${messageOf(cause)}` }
-    }
-    if (result !== 'applied' && result !== 'preserved' && result !== 'blocked') {
-      return { kind: 'failed', message: '宿主没有返回可识别的草稿结果。' }
-    }
-    let openFailed = false
-    try {
-      openSession(target)
-    } catch {
-      openFailed = true
-    }
-    if (!openFailed) {
-      // 导航已同步 retain 目标代际；延迟释放我们这份引用，避免草稿在输入壳挂载前消失。
-      releaseScheduled = true
-      setTimeout(() => {
-        releaseNow()
-      }, DRAFT_REFERENCE_RELEASE_MS)
-    }
-    return { kind: 'result', result, openFailed }
-  } finally {
-    if (!releaseScheduled) releaseNow()
-  }
-}
-
-// --- 可读文案 ------------------------------------------------------------
-
-const SOURCE_LABELS: Record<DeliverySource, string> = {
-  'security-detail': '个股详情',
-  'candidate-list': '候选列表',
-  'observation-list': '观察列表',
-  'monitoring-rules': '监控规则',
-  investment: '投研中枢',
-}
-
-function sourceLabel(source: DeliverySource): string {
-  return SOURCE_LABELS[source]
-}
-
-/** `ScopeFilters` 的显示摘要；没有条件时返回 null。 */
-function filtersSummary(filters: ScopeFilters | null | undefined): string | null {
-  if (filters === null || filters === undefined) return null
-  const parts: string[] = []
-  if (filters.importDate !== null && filters.importDate !== undefined && filters.importDate !== '') {
-    parts.push(`导入日 ${filters.importDate}`)
-  }
-  if (filters.states !== undefined && filters.states.length > 0) parts.push(`状态 ${filters.states.join('/')}`)
-  if (filters.selectionKinds !== undefined && filters.selectionKinds.length > 0) {
-    const kinds = filters.selectionKinds.map((kind) => kind === 'first' ? '首次导入' : kind === 'repeat' ? '再次导入' : kind)
-    parts.push(kinds.join('/'))
-  }
-  if (filters.scope === 'unprocessed') parts.push('未处理')
-  if (filters.scope === 'processed') parts.push('已处理')
-  if (filters.observation !== null && filters.observation !== undefined && filters.observation !== '') {
-    const observation = filters.observation === 'all'
-      ? '全部'
-      : filters.observation === 'member'
-        ? '在观察组'
-        : filters.observation === 'nonmember'
-          ? '未在观察组'
-          : filters.observation
-    parts.push(`观察关系 ${observation}`)
-  }
-  if (filters.result !== null && filters.result !== undefined && filters.result !== '') {
-    const result = filters.result === 'dismissed'
-      ? '暂不关注'
-      : filters.result === 'cleared'
-        ? '已清理'
-        : filters.result
-    parts.push(`结果 ${result}`)
-  }
-  if (filters.search !== null && filters.search !== undefined && filters.search !== '') parts.push(`搜索 ${filters.search}`)
-  if (filters.sort !== null && filters.sort !== undefined && filters.sort !== '') parts.push(`排序 ${filters.sort}`)
-  if (filters.groupId !== null && filters.groupId !== undefined && filters.groupId !== '') parts.push(`观察组 ${filters.groupId}`)
-  return parts.length === 0 ? null : parts.join('；')
-}
 
 /** 诊断列表里只显示会话的短 id，完整 id 留给宿主日志定位。 */
 function shortSessionId(value: string): string {
@@ -517,500 +206,310 @@ export function researchTarget(scope: CollaborationScope, source: DeliverySource
 
 // --- 交付按钮 ------------------------------------------------------------
 
-export interface DeliverToSessionButtonProps {
+interface DeliveryProps {
   scope: CollaborationScope
   source: DeliverySource
-  /** 按钮文字；缺省按范围大小用「发送到会话」或「把 N 只发送到会话」。 */
-  label?: string
-  disabled?: boolean
-  /** 交付登记成功后回读所在工作区的事实；不移动人工浏览位置。 */
   onDelivered?: () => void | Promise<void>
 }
 
-/** 「发送到会话」按钮：打开目标 Session 选择与草稿预填对话框。 */
-export function DeliverToSessionButton(props: DeliverToSessionButtonProps): React.ReactElement {
+export function DeliverToSessionButton(props: DeliveryProps & { disabled?: boolean; otherOnly?: boolean }) {
+  const { scope, source, onDelivered } = props
   const [open, setOpen] = React.useState(false)
+  const [busy, setBusy] = React.useState(false)
+  const [notice, setNotice] = React.useState<{ key: string; text: string; error: boolean }>()
   const attachment = useReferenceAttachment()
-  const [notice, setNotice] = React.useState('')
-  const count = props.scope.securities.length
-  const disabled = props.disabled === true || (count === 0 && props.source !== 'investment')
-  if ((props.source==='investment'||props.source === 'candidate-list' && props.scope.kind === 'securities') && attachment?.sessionId && attachment.inputActions) {
-    return <><button type="button" style={button(false)} disabled={disabled} onClick={async () => {
-      const result = await attachReference(attachment, researchTarget(props.scope, props.source))
-      setNotice(result.kind === 'inserted' ? '已附上引用' : result.message)
-    }}>{props.source==='investment'?'附上只读引用':<>附上引用（{count} 只）</>}</button><span role="status" style={note}>{notice}</span></>
-  }
-  const label = props.label ?? (count > 1 ? `把 ${count} 只发送到会话` : '发送到会话')
-  return (
-    <>
-      <button
-        type="button"
-        style={button(false)}
-        disabled={disabled}
-        aria-description={disabled
-          ? count === 0
-            ? '先选择一个交付范围：一只证券或列表选区。'
-            : '当前有其它操作在进行，暂不能交付。'
-          : `发送到会话：${describeScope(props.scope)}`}
-        onClick={() => setOpen(true)}
-      >
-        {label}
-      </button>
-      {open ? (
-        <DeliverToSessionDialog
-          scope={props.scope}
-          source={props.source}
-          onClose={() => setOpen(false)}
-          onDelivered={props.onDelivered}
-        />
-      ) : null}
-    </>
-  )
-}
-
-// --- 交付对话框 ----------------------------------------------------------
-
-export interface DeliverToSessionDialogProps {
-  scope: CollaborationScope
-  source: DeliverySource
-  onClose: () => void
-  onDelivered?: () => void | Promise<void>
-}
-
-type DraftMode = 'keep' | 'append' | 'replace'
-
-const DRAFT_MODES: { value: DraftMode; label: string }[] = [
-  { value: 'keep', label: '保留现有草稿（不填入）' },
-  { value: 'append', label: '追加到现有草稿后' },
-  { value: 'replace', label: '替换现有草稿' },
-]
-
-function updatedAtOf(target: CollaborationTargetSession): number {
-  const parsed = target.updatedAt === null ? Number.NaN : Date.parse(target.updatedAt)
-  return Number.isNaN(parsed) ? 0 : parsed
-}
-
-function targetOrder(a: CollaborationTargetSession, b: CollaborationTargetSession): number {
-  const diff = updatedAtOf(b) - updatedAtOf(a)
-  if (diff !== 0) return diff
-  return (a.title ?? a.sessionId).localeCompare(b.title ?? b.sessionId, 'zh-CN')
-}
-
-function mergeTargets(
-  local: CollaborationTargetSession[] | null,
-  remote: CollaborationTargetSession[] | null,
-): { targets: CollaborationTargetSession[]; source: 'snapshot' | 'route' | 'none' } {
-  if (local === null && remote === null) return { targets: [], source: 'none' }
-  if (local === null) return { targets: [...(remote ?? [])].sort(targetOrder), source: 'route' }
-  const byId = new Map<string, CollaborationTargetSession>()
-  for (const item of local) byId.set(item.sessionId, item)
-  for (const item of remote ?? []) {
-    const existing = byId.get(item.sessionId)
-    byId.set(item.sessionId, existing === undefined
-      ? item
-      : {
-          ...existing,
-          title: existing.title ?? item.title,
-          updatedAt: existing.updatedAt ?? item.updatedAt,
-          live: existing.live || item.live,
-          linked: item.linked,
-          held: item.held,
-        })
-  }
-  return { targets: [...byId.values()].sort(targetOrder), source: 'snapshot' }
-}
-
-/** 确认交付范围、选择目标 Session，并把 Host 生成的正文填进原生草稿。 */
-export function DeliverToSessionDialog(props: DeliverToSessionDialogProps): React.ReactElement {
-  const { scope, source, onClose, onDelivered } = props
-  const dialogRef = React.useRef<HTMLDialogElement | null>(null)
-  const alive = React.useRef(true)
-  const notified = React.useRef(false)
-  const [localTargets] = React.useState<CollaborationTargetSession[] | null>(() => readSessionTargetsFromClient())
-  const [remoteTargets, setRemoteTargets] = React.useState<CollaborationTargetSession[] | null>(null)
-  const [targetsError, setTargetsError] = React.useState<string | null>(null)
-  const [routeReason, setRouteReason] = React.useState<string | null>(null)
-  const [loadingTargets, setLoadingTargets] = React.useState(true)
-  const [selected, setSelected] = React.useState<string | null>(null)
-  const [manualMode, setManualMode] = React.useState(false)
-  const [manualId, setManualId] = React.useState('')
-  const [draftMode, setDraftMode] = React.useState<DraftMode>('keep')
-  const [delivering, setDelivering] = React.useState(false)
-  const [delivery, setDelivery] = React.useState<{ draftText: string; reference: FixReferenceResult['reference'] } | null>(null)
-  const [prefilling, setPrefilling] = React.useState(false)
-  const [prefill, setPrefill] = React.useState<DraftOutcome | null>(null)
-  const [error, setError] = React.useState<string | null>(null)
-  const [copyState, setCopyState] = React.useState<'idle' | 'copied' | 'failed'>('idle')
-
-  const { targets, source: targetSource } = React.useMemo(
-    () => mergeTargets(localTargets, remoteTargets),
-    [localTargets, remoteTargets],
-  )
-  const onlyTarget = targets.length === 1 ? targets[0] : undefined
-  const openSessionAvailable = canOpenSession()
-
-  React.useEffect(() => {
-    const dialog = dialogRef.current
-    if (dialog !== null && !dialog.open) dialog.showModal()
-    return () => {
-      alive.current = false
-    }
-  }, [])
-
-  React.useEffect(() => {
-    let living = true
-    void (async () => {
-      try {
-        const response = await api.fetchCollaborationSessions()
-        if (!living) return
-        setRemoteTargets(response.items)
-        setRouteReason(response.reason ?? null)
-      } catch (cause) {
-        if (!living) return
-        setTargetsError(messageOf(cause))
-      } finally {
-        if (living) setLoadingTargets(false)
-      }
-    })()
-    return () => {
-      living = false
-    }
-  }, [])
-
-  React.useEffect(() => {
-    if (selected !== null || onlyTarget === undefined) return
-    setSelected(onlyTarget.sessionId)
-  }, [onlyTarget, selected])
-
-  const missingServices = (): string[] => {
-    const missing: string[] = []
-    if (typeof sessionsService()?.retain !== 'function') missing.push('会话服务（ctx.sessions）')
-    if (typeof draftResolver()?.requestDraftInitialization !== 'function') missing.push('会话输入（ctx.conversation.input）')
-    if (!canOpenSession()) missing.push('会话导航（ctx.uiWorkspace）')
-    return missing
-  }
-
-  const chosenSessionId = manualMode ? manualId.trim() : (selected ?? '')
-  const targetTitle = targets.find((item) => item.sessionId === chosenSessionId)?.title ?? null
-  const targetLabel = targetTitle ?? chosenSessionId
-  const settingsNote = missingServices()
+  const here = attachment?.sessionId && attachment.inputActions
   const count = scope.securities.length
-  const canConfirm = !delivering && !prefilling && chosenSessionId !== ''
+  const tooMany = count > MAX_SCOPE_SECURITIES
+  const disabled = busy || props.disabled || tooMany || (!count && source !== 'investment')
+  const key = JSON.stringify([attachment?.sessionId, source, scope])
+  React.useEffect(() => { setNotice(undefined) }, [key])
+  async function addHere() {
+    if (!attachment || disabled) return
+    setBusy(true)
+    setNotice(undefined)
+    try {
+      const result = await attachReference(attachment, researchTarget(scope, source))
+      setNotice({ key, text: result.message, error: result.kind === 'unavailable' })
+    } finally { setBusy(false) }
+  }
+  return <>
+    {here && !props.otherOnly && <button type="button" style={button(false)} disabled={disabled}
+      onClick={() => void addHere()}>{busy ? '添加中…' : '添加到当前会话'}</button>}
+    <button type="button" style={button(false)} disabled={disabled} aria-haspopup="dialog"
+      onClick={() => setOpen(true)}>{here ? '添加到其他会话…' : '添加到会话…'}</button>
+    {tooMany && <span role="alert" style={errorText}>每次最多添加 {MAX_SCOPE_SECURITIES} 只，请缩小选区。</span>}
+    {notice?.key === key && <span role={notice.error ? 'alert' : 'status'} style={notice.error ? errorText : note}>{notice.text}</span>}
+    {open && <DeliverToSessionDialog scope={scope} source={source} onClose={() => setOpen(false)} onDelivered={onDelivered}/>}
+  </>
+}
 
-  const close = (): void => {
-    if (delivering || prefilling) return
+type PreparedDraft = Awaited<ReturnType<typeof prepareDelivery>>
+type DeliveryPage = 'choose' | 'members' | 'options' | 'copy' | 'open' | 'replace'
+
+function sessionTime(value: string | null) {
+  if (!value) return ''
+  const date = formatTime(value)
+  const now = formatTime(new Date().toISOString())
+  return date.slice(0, 10) === now.slice(0, 10) ? date.slice(-5) : date.slice(0, 10)
+}
+
+export function DeliverToSessionDialog({ scope, source, onClose, onDelivered }: DeliveryProps & { onClose(): void }) {
+  const dialog = React.useRef<HTMLDialogElement>(null)
+  const search = React.useRef<HTMLInputElement>(null)
+  const pending = React.useRef<PreparedDraft>()
+  const active = React.useRef(true)
+  const [page, setPage] = React.useState<DeliveryPage>('choose')
+  const [query, setQuery] = React.useState('')
+  const [memberQuery, setMemberQuery] = React.useState('')
+  const [limit, setLimit] = React.useState(20)
+  const [targets, setTargets] = React.useState<Destination[]>([])
+  const [spaces, setSpaces] = React.useState(deliveryWorkspaces)
+  const [workspace, setWorkspace] = React.useState('')
+  const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState('')
+  const [reload, refresh] = React.useReducer(n => n + 1, 0)
+  const [selected, select] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState('')
+  const [copy, setCopy] = React.useState('')
+  const [status, setStatus] = React.useState('')
+  const attachment = useReferenceAttachment()
+  const exclude = attachment?.inputActions ? attachment.sessionId : null
+  const fingerprint = JSON.stringify([scope, source, exclude])
+  const [initial] = React.useState(fingerprint)
+  const changed = initial !== fingerprint
+  const valid = React.useRef(true)
+  valid.current = !changed
+  const group = React.useId()
+  const target = researchTarget(scope, source)
+  const investment = scope.filters?.investment
+  const members = investment?.securityIds?.map(securityId => ({ securityId, code: securityId, name: '' })) ?? scope.securities
+  const conditions = filtersText(scope.filters)
+  const preview = investment ? conditions : members.slice(0, 3).map(s => s.name || s.code).join('、') + (members.length > 3 ? ' 等' : '')
+  const selectedTarget = targets.find(item => item.sessionId === selected)
+  const matches = React.useMemo(() => {
+    const term = query.trim().toLowerCase()
+    return term ? targets.filter(item => [item.title, item.workspace, item.sessionId].some(v => v?.toLowerCase().includes(term))) : targets
+  }, [targets, query])
+  const visible = matches.slice(0, limit)
+  const canAdd = !busy && !loading && !changed && !!selectedTarget && visible.includes(selectedTarget)
+  const workspaceId = workspace || spaces.find(w => w.sessionIds.includes(targets[0]?.sessionId ?? ''))?.workspaceId || spaces[0]?.workspaceId
+
+  React.useLayoutEffect(() => {
+    active.current = true
+    const element = dialog.current!
+    element.showModal()
+    return () => {
+      active.current = false
+      pending.current?.release()
+      element.close()
+    }
+  }, [])
+  React.useLayoutEffect(() => {
+    if (page === 'choose' || page === 'members') search.current?.focus()
+    else dialog.current?.querySelector<HTMLElement>('[data-step]')?.focus()
+  }, [page])
+  React.useEffect(() => {
+    let live = true
+    setLoading(true)
+    setLoadError('')
+    async function read() {
+      let remote = null
+      try {
+        const result = await api.fetchCollaborationSessions()
+        if (!live) return
+        if (result.reason) setLoadError('无法核对全部会话和挂起状态。')
+        else remote = result.items
+      } catch {
+        if (live) setLoadError('无法读取完整会话目录。')
+      }
+      if (!live) return
+      const workspaces = deliveryWorkspaces()
+      const rows = deliveryTargets(remote, workspaces, exclude)
+      setSpaces(workspaces)
+      setTargets(rows)
+      select(previous => rows.some(row => row.sessionId === previous) ? previous : rows.length === 1 ? rows[0]!.sessionId : '')
+      setLoading(false)
+    }
+    void read().catch(() => {
+      if (live) { setLoadError('会话列表读取失败。'); setLoading(false) }
+    })
+    return () => { live = false }
+  }, [reload, exclude])
+
+  function back() {
+    if (busy) return
+    if (page === 'choose' || page === 'open' || page === 'copy') {
+      dialog.current?.close()
+      onClose()
+    } else {
+      pending.current?.release()
+      pending.current = undefined
+      setPage('choose')
+      setError('')
+    }
+  }
+  function finish(draft: PreparedDraft, retry = false) {
+    draft.open(retry)
+    pending.current = undefined
     onClose()
   }
-
-  const notifyDelivered = (): void => {
-    if (notified.current) return
-    notified.current = true
+  async function deliver(mode: DeliveryMode, create = false) {
+    if (busy || changed || (!canAdd && !create) || (create && !workspaceId)) return
+    setBusy(true)
+    setError('')
+    let draft: PreparedDraft | undefined
+    let inserted = false
     try {
-      const result = onDelivered?.()
-      if (result instanceof Promise) void result.catch(() => undefined)
-    } catch {
-      // 工作区回读失败不影响已经登记的交付。
-    }
-  }
-
-  const fillDraft = async (draftText: string, sessionId: string, parentSessionId: string | null): Promise<void> => {
-    setPrefilling(true)
-    setPrefill(null)
-    const outcome = await prefillDeliveryDraft(sessionId, draftText, draftMode, parentSessionId)
-    if (!alive.current) return
-    setPrefill(outcome)
-    setPrefilling(false)
-  }
-
-  const submit = async (): Promise<void> => {
-    if (!canConfirm) return
-    const sessionId = chosenSessionId
-    setDelivering(true)
-    setError(null)
-    setPrefill(null)
-    setCopyState('idle')
-    let result
-    try {
-      const { reference, serialized } = await api.fixPageReference({ sessionId, ...researchTarget(scope, source) })
-      result = { reference, draftText: serialized }
+      const id = create ? await newDeliverySession(workspaceId!) : selected
+      if (!active.current || !valid.current) return
+      if (create) {
+        if (id === exclude) throw new Error('宿主复用了当前空白会话，请直接使用「添加到当前会话」。')
+        setQuery('')
+        setLimit(20)
+        select(id)
+        setTargets(rows => [rows.find(row => row.sessionId === id) ?? {
+          sessionId: id, title: '新会话', workspace: spaces.find(w => w.workspaceId === workspaceId)?.title ?? '',
+          updatedAt: null, held: false, live: false, linked: false,
+        }, ...rows.filter(row => row.sessionId !== id)])
+      }
+      const confirming = page === 'replace'
+      draft = confirming ? pending.current : await prepareDelivery(id, create)
+      if (!active.current || !valid.current || !draft) return
+      draft.available(mode)
+      if (mode === 'replace' && !confirming) {
+        pending.current = draft
+        setPage('replace')
+        return
+      }
+      const fixed = await api.fixPageReference({ sessionId: id, ...target })
+      if (!active.current || !valid.current) return
+      const result = draft.insert(fixed, mode)
+      if (mode === 'copy') {
+        setCopy(fixed.serialized)
+        setPage('copy')
+        return
+      }
+      inserted = true
+      pending.current = draft
+      setPage('open')
+      if (result === 'duplicate') setStatus('草稿中已有这份引用。')
+      else {
+        void Promise.resolve().then(() => onDelivered?.()).catch(() => undefined)
+        finish(draft)
+      }
     } catch (cause) {
-      if (!alive.current) return
-      setError(messageOf(cause))
-      setDelivering(false)
-      return
-    }
-    if (!alive.current) return
-    setDelivery(result)
-    setDelivering(false)
-    notifyDelivered()
-    await fillDraft(result.draftText, sessionId, null)
-  }
-
-  const copyDraft = async (): Promise<void> => {
-    const text = delivery?.draftText ?? ''
-    if (text === '') return
-    try {
-      if (navigator.clipboard === undefined) throw new Error('当前窗口没有剪贴板权限')
-      await navigator.clipboard.writeText(text)
-      if (alive.current) setCopyState('copied')
-    } catch {
-      if (alive.current) setCopyState('failed')
+      setError(cause instanceof ApiFailure && cause.code === 'network'
+        ? '未能连接 DailyScreen。这次没有加入草稿，选择已保留，请重试。'
+        : messageOf(cause))
+      if (page === 'replace' && !inserted) {
+        pending.current = undefined
+        setPage('options')
+      }
+    } finally {
+      if (draft && draft !== pending.current && !inserted) draft.release()
+      if (active.current) setBusy(false)
     }
   }
-
-  const retryFill = async (): Promise<void> => {
-    if (delivery === null || chosenSessionId === '') return
-    await fillDraft(delivery.draftText, chosenSessionId, null)
-  }
-
-  const prefillView = (): React.ReactElement | null => {
-    if (prefilling) return <span style={note} role="status">正在把正文填入目标会话草稿…</span>
-    if (prefill === null) return null
-    if (prefill.kind === 'result' && prefill.result === 'applied') {
-      return (
-        <div className="ds-collab-result" role="status">
-          <span style={badge('ok')}>已填入目标会话草稿</span>
-          <span style={note}>
-            已自动打开目标会话{prefill.openFailed ? '（打开失败，请从会话列表手动打开）' : ''}。
-            请核对正文后由你在原生输入区发送；引用只提供研究资料。
-          </span>
-        </div>
-      )
-    }
-    if (prefill.kind === 'result' && prefill.result === 'preserved') {
-      return (
-        <div className="ds-collab-result" role="status">
-          <span style={badge('warn')}>没有填入草稿</span>
-          <span style={note}>
-            目标会话已有草稿，按「保留现有草稿」没有覆盖。正文可复制后手动粘贴；
-            也可以改为「追加」或「替换」再重试填入。
-          </span>
-        </div>
-      )
-    }
-    if (prefill.kind === 'result') {
-      return (
-        <div className="ds-collab-result" role="status">
-          <span style={badge('warn')}>没有填入草稿</span>
-          <span style={note}>
-            原生输入正在提交（或会话正在关闭），宿主拒绝了草稿初始化。稍后可重试填入，
-            也可以复制正文手动粘贴。
-          </span>
-        </div>
-      )
-    }
-    if (prefill.kind === 'unavailable') {
-      return (
-        <div className="ds-collab-result" role="status">
-          <span style={badge('warn')}>没有填入草稿</span>
-          <span style={note}>
-            缺少宿主服务：{prefill.missing.join('、')}。草稿没有写入；请打开目标会话后复制正文粘贴，
-            {openSessionAvailable ? '也可以点「打开会话」后手动粘贴。' : '当前也无法自动打开会话。'}
-          </span>
-        </div>
-      )
-    }
-    return (
-      <div className="ds-collab-result" role="alert">
-        <span style={badge('error')}>填入草稿失败</span>
-        <span style={errorText}>{prefill.message}</span>
-        <span style={note}>可复制下面的正文，打开目标会话后手动粘贴。</span>
+  const pick = page === 'choose'
+  const browsing = page === 'members'
+  const shownMembers = browsing ? members.filter(s =>
+    (s.name + s.securityId).toLowerCase().includes(memberQuery.trim().toLowerCase())) : []
+  return <dialog className="ds-collab-dialog" aria-labelledby={group + '-title'} ref={dialog}
+    data-compact={(!loading && pick && targets.length < 4 || !pick && !browsing) || undefined}
+    onCancel={event => { event.preventDefault(); back() }}
+    onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation() }}>
+    <header>
+      <h2 id={group + '-title'}>{browsing ? '核对引用范围' : '添加到会话'}</h2>
+      <button type="button" disabled={busy} aria-label="关闭" onClick={() => { dialog.current?.close(); onClose() }}>×</button>
+    </header>
+    <div className="ds-delivery-body">
+      <div className="ds-delivery-summary">
+        <div><strong>{source === 'candidate-list' && scope.kind === 'securities' ? '候选归类 · ' + members.length + ' 只' : target.label}</strong>
+          {preview && scope.kind !== 'security' && <small>{preview}</small>}</div>
+        {(pick || browsing) && <button type="button" disabled={busy} onClick={() => setPage(browsing ? 'choose' : 'members')}>
+          {browsing ? '返回会话' : members.length > 1 ? '查看全部' : '查看详情'}</button>}
       </div>
-    )
-  }
-
-  const needsRetry = prefill !== null && !(prefill.kind === 'result' && prefill.result === 'applied')
-
-  return (
-    <dialog
-      ref={dialogRef}
-      className="ds-collab-dialog"
-      aria-label={`发送到会话：${scope.label}`}
-      onCancel={(event) => {
-        event.preventDefault()
-        close()
-      }}
-    >
-      <div style={stack}>
-        <div style={{ ...cardHeader, alignItems: 'center' }}>
-          <h2 className="ds-collab-title">发送到会话</h2>
-          <span style={badge(scope.kind === 'monitoring' ? 'rule' : 'subject')}>{sourceLabel(source)}</span>
-          <span style={{ flex: 1 }} />
-          <button type="button" style={button(false)} disabled={delivering || prefilling} onClick={close}>
-            关闭
-          </button>
+      {(pick || browsing && members.length > 1) && <label className="ds-delivery-search">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 5 5"/></svg>
+        <input ref={search} type="search" disabled={busy} value={pick ? query : memberQuery}
+          placeholder={pick ? '搜索会话或工作区' : '搜索证券名称或代码'} aria-label={pick ? '搜索会话或工作区' : '搜索证券名称或代码'}
+          onChange={e => { if (pick) { setQuery(e.target.value); setLimit(20); setError('') } else setMemberQuery(e.target.value) }}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing || !pick) return
+            if (e.key === 'ArrowDown') { e.preventDefault(); dialog.current?.querySelector<HTMLInputElement>('input[type=radio]')?.focus() }
+            if (e.key === 'Enter' && matches.length === 1) { e.preventDefault(); select(matches[0]!.sessionId) }
+          }}/>
+      </label>}
+      {pick && <>
+        <div className="ds-delivery-bar">
+          <small>{query ? '找到 ' + matches.length + ' 个会话' : '最近会话'}</small>
+          {spaces.length > 1 && <select aria-label="新会话工作区" disabled={busy} value={workspaceId}
+            onChange={e => setWorkspace(e.target.value)}>{spaces.map(w => <option key={w.workspaceId} value={w.workspaceId}>{w.title}</option>)}</select>}
+          {workspaceId && <button type="button" disabled={busy || loading || changed} onClick={() => void deliver('native', true)}
+            aria-description="在所选工作区新建或复用空白会话，保留原草稿">＋ 新建会话并添加</button>}
         </div>
-
-        <section style={{ ...card, gap: 4 }}>
-          <div style={cardHeader}>
-            <span style={cardTitle}>{scope.label}</span>
-            <span style={badge(count === 0 ? 'idle' : 'subject')}>{scope.kind==='investment'?'只读引用':count === 0 && scope.kind === 'monitoring' ? '不限定证券' : `${count} 只`}</span>
-          </div>
-          <span style={note}>范围：{describeScope(scope)}</span>
-          <span style={note}>来源：{sourceLabel(source)}</span>
-          <span style={note}>已应用条件：{filtersSummary(scope.filters) ?? (scope.kind === 'monitoring' ? '无（规则管理范围）' : '无（按当前明细对象）')}</span>
-          {count === 0 ? null : (
-            <span className="ds-collab-securities" style={note}>
-              {scope.securities.map((item) => `${item.code} ${item.name}`).join('、')}
-            </span>
-          )}
-        </section>
-
-        {delivery === null ? (
-          <section style={{ ...card, gap: 8 }}>
-            <div style={cardHeader}>
-              <span style={cardTitle}>目标 Session</span>
-              <span style={{ flex: 1 }} />
-              <button type="button" style={button(false)} disabled={delivering}
-                onClick={() => setManualMode((value) => !value)}>
-                {manualMode ? '从列表选择' : '手动填写 Session ID'}
-              </button>
-            </div>
-            {targetSource === 'snapshot' && !manualMode ? (
-              <span style={note}>目标列表优先来自宿主会话快照（含标题）；关联状态来自插件。</span>
-            ) : null}
-            {loadingTargets ? <span style={note}>正在读取宿主会话列表…</span> : null}
-            {targetsError === null ? null : <span style={errorText} role="alert">读取插件会话列表失败：{targetsError}</span>}
-            {routeReason === null ? null : <span style={note}>宿主会话目录：{routeReason}</span>}
-            {manualMode || targets.length === 0 ? (
-              <label className="ds-collab-field">
-                <span style={note}>
-                  {targets.length === 0 && localTargets === null
-                    ? '没有可用的宿主会话服务；只能手动填写目标 Session ID。该会话必须真实存在且已登录，'
-                      + '填错时 Core 会登记一条永远等不到原生发送的关联（不会替你发送任何内容）。'
-                    : '手动填写目标 Session ID（例如从会话地址或日志中取得）。该会话必须真实存在且已登录，'
-                      + '填错会登记一条永远等不到原生发送的关联。'}
-                </span>
-                <input
-                  type="text"
-                  aria-label="目标 Session ID"
-                  placeholder="Session ID"
-                  value={manualId}
-                  disabled={delivering}
-                  onChange={(event) => setManualId(event.target.value)}
-                />
-              </label>
-            ) : (
-              <ul className="ds-collab-targets" style={list}>
-                {targets.map((item) => (
-                  <li key={item.sessionId}>
-                    <button
-                      type="button"
-                      className="ds-collab-target"
-                      aria-pressed={selected === item.sessionId}
-                      style={{
-                        ...listItem(selected === item.sessionId),
-                        flexDirection: 'column',
-                        alignItems: 'flex-start',
-                      }}
-                      disabled={delivering}
-                      onClick={() => setSelected(item.sessionId)}
-                    >
-                      <span className="ds-collab-target-title">{item.title ?? item.sessionId}</span>
-                      <span className="ds-collab-target-meta">
-                        <span style={mono}>{item.sessionId}</span>
-                        {item.live ? <span style={badge('subject')}>运行中</span> : null}
-                        {item.linked ? <span style={badge('idle')}>已关联</span> : null}
-                        {item.held ? <span style={badge('warn')}>已挂起</span> : null}
-                        {item.updatedAt === null ? null : <span style={note}>{formatTime(item.updatedAt)}</span>}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <label className="ds-collab-field">
-              <span style={note}>目标会话已有草稿时</span>
-              <select
-                value={draftMode}
-                disabled={delivering}
-                onChange={(event) => {
-                  const value = event.target.value
-                  setDraftMode(value === 'append' || value === 'replace' ? value : 'keep')
-                }}
-              >
-                {DRAFT_MODES.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-            </label>
-            <span style={note}>
-              只填入研究引用，不会自动发送或授予写入权。已有草稿默认保留，可改为追加或替换。
-            </span>
-            {settingsNote.length === 0 ? null : (
-              <span style={note}>
-                宿主会话预填/导航服务不完整（缺 {settingsNote.join('、')}）；固定引用后正文会展示为可复制文本，
-                需要在原生会话里手动粘贴。
-              </span>
-            )}
-            {error === null ? null : <p style={errorText} role="alert">{error}</p>}
-            <div style={{ ...row, justifyContent: 'flex-end' }}>
-              <button type="button" style={button(false)} disabled={delivering} onClick={close}>取消</button>
-              <button type="button" style={button(true)} disabled={!canConfirm} onClick={() => void submit()}>
-                {delivering ? '正在固定引用…' : '填入草稿'}
-              </button>
-            </div>
-          </section>
-        ) : (
-          <section style={{ ...card, gap: 8 }}>
-            <div style={cardHeader}>
-              <span style={cardTitle}>已固定研究范围</span>
-              <span style={badge('subject')}>待发送</span>
-            </div>
-            <span style={note}>
-              目标会话：{targetLabel}
-              {targetTitle === null ? '' : `（${chosenSessionId}）`}
-            </span>
-            <span style={note}>
-              引用 {delivery.reference.refId} · {formatTime(delivery.reference.fixedAt)}
-            </span>
-            {prefillView()}
-            {error === null ? null : <p style={errorText} role="alert">{error}</p>}
-            <label className="ds-collab-field">
-              <span style={note}>重试填入时，目标会话已有草稿则</span>
-              <select
-                value={draftMode}
-                disabled={prefilling}
-                onChange={(event) => {
-                  const value = event.target.value
-                  setDraftMode(value === 'append' || value === 'replace' ? value : 'keep')
-                }}
-              >
-                {DRAFT_MODES.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-            </label>
-            <pre className="ds-collab-draft" aria-label="可复制的引用正文">{delivery.draftText}</pre>
-            <div style={{ ...row, justifyContent: 'flex-end' }}>
-              {openSessionAvailable ? (
-                <button type="button" style={button(false)} disabled={prefilling}
-                  onClick={() => {
-                    if (!openNativeSession(chosenSessionId, null)) setError('打开会话失败：宿主会话导航不可用。')
-                  }}>
-                  打开会话
-                </button>
-              ) : (
-                <span style={note}>打开会话不可用（缺宿主会话导航服务）。</span>
-              )}
-              <button type="button" style={button(false)} disabled={prefilling} onClick={() => void copyDraft()}>
-                {copyState === 'copied' ? '已复制正文' : '复制正文'}
-              </button>
-              {needsRetry ? (
-                <button type="button" style={button(false)} disabled={prefilling} onClick={() => void retryFill()}>
-                  {prefilling ? '正在重试…' : '重试填入草稿'}
-                </button>
-              ) : null}
-              <button type="button" style={button(true)} disabled={prefilling} onClick={close}>完成</button>
-            </div>
-            {copyState === 'failed' ? <span style={note}>当前窗口不允许写剪贴板，请手动全选上面的正文复制。</span> : null}
-          </section>
-        )}
-      </div>
-    </dialog>
-  )
+        <div className="ds-delivery-list" key={query} role="radiogroup" aria-label="目标会话">
+          {loadError && <div role="alert">{loadError}<button type="button" disabled={busy} onClick={refresh}>重新读取</button></div>}
+          {loading ? <p role="status">正在读取会话…</p> : !matches.length ? query
+            ? <p>没有匹配的会话。<button type="button" onClick={() => { setQuery(''); search.current?.focus() }}>清空搜索</button></p>
+            : !loadError && <p>{workspaceId ? '暂无可选会话，可在上方新建。' : '暂无会话，请先在 DSH 新建会话。'}</p>
+            : visible.map(item => <label className="ds-collab-target" key={item.sessionId}>
+              <input type="radio" name={group} disabled={busy} checked={selected === item.sessionId}
+                onChange={() => { select(item.sessionId); setError('') }} onKeyDown={e => {
+                  if (e.key === 'Enter' && canAdd) { e.preventDefault(); void deliver('native') }
+                }}/>
+              <span><strong>{item.title}</strong>
+                <small>{item.held ? '已挂起，需手动继续 · ' : item.live ? '运行中 · ' : ''}{item.workspace}</small></span>
+              <small className="ds-delivery-time">{sessionTime(item.updatedAt)}
+                {item.suffix && <span>#{item.suffix}</span>}</small>
+            </label>)}
+          {matches.length > limit && <button type="button" onClick={() => setLimit(limit + 20)}>显示更多会话</button>}
+        </div>
+      </>}
+      {browsing && <div className="ds-delivery-list">
+        <p>{source === 'observation-list' ? '固定本次成员，之后调整观察组不会改变这份名单。' : '仅供本次消息读取，不授予修改权限。'}</p>
+        {conditions && <p>{conditions}</p>}
+        {shownMembers.map(s =>
+          <div key={s.securityId} className="ds-delivery-stock">{s.name} <small>{s.securityId}</small></div>)}
+        {memberQuery && !shownMembers.length && <p>没有匹配的证券。</p>}
+      </div>}
+      {!pick && !browsing && <div className="ds-delivery-list" tabIndex={-1} data-step="">
+        <p>{selectedTarget?.title} · {selectedTarget?.workspace}{selectedTarget?.suffix && ' #' + selectedTarget.suffix}</p>
+        {page === 'options' && <>
+          <p>兼容模式会在草稿中显示文字标签。请仅在所选会话使用。</p>
+          <button type="button" disabled={busy} onClick={() => void deliver('append')}>追加文字引用</button>
+          <button type="button" disabled={busy} onClick={() => void deliver('copy')}>手动复制引用</button>
+          <button type="button" disabled={busy} onClick={() => void deliver('replace')}>替换原草稿…</button>
+        </>}
+        {page === 'replace' && <p role="alert">{pending.current?.replacement}</p>}
+        {page === 'copy' && <><p>仅粘贴到上面的会话。当前尚未添加。</p><textarea readOnly value={copy}
+          aria-label="引用正文" onFocus={e => e.currentTarget.select()}/></>}
+        {status && <p role="status">{status}</p>}
+      </div>}
+    </div>
+    {(error || changed) && <div role="alert" className="ds-delivery-error">{changed ? '引用范围已变化，请返回重新核对。' : error}
+      {pick && <button type="button" disabled={busy} onClick={() => { setError(''); refresh() }}>重新读取</button>}</div>}
+    <footer>
+      {pick && <div><small>保留原草稿，添加后由你发送。</small>
+        <button type="button" disabled={!canAdd} onClick={() => { setPage('options'); setError('') }}>更多操作</button></div>}
+      <button type="button" disabled={busy} onClick={back}>{pick ? '取消' : page === 'open' || page === 'copy' ? '关闭' : '返回'}</button>
+      {pick && <button type="button" className="ds-delivery-primary" disabled={!canAdd || loading} onClick={() => void deliver('native')}>
+        {busy ? '正在添加…' : error ? '重试添加' : '添加并打开'}</button>}
+      {page === 'replace' && <button type="button" className="ds-delivery-primary" disabled={busy || changed}
+        onClick={() => void deliver('replace')}>确认替换并打开</button>}
+      {page === 'copy' && <button type="button" className="ds-delivery-primary" onClick={async () => {
+        try { await navigator.clipboard.writeText(copy); setStatus('已复制，请在目标会话粘贴。') }
+        catch { setError('请选中上方文字手动复制。') }
+      }}>复制引用</button>}
+      {page === 'open' && <button type="button" className="ds-delivery-primary" onClick={() => {
+        try { finish(pending.current!, true) } catch (cause) { setError(messageOf(cause)) }
+      }}>{status ? '打开会话' : '重试打开'}</button>}
+    </footer>
+  </dialog>
 }
-
 // --- 协作面板 ------------------------------------------------------------
 
 export interface CollaborationPanelProps {
@@ -1336,7 +835,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
     mergeSessions(related)
     if (choice === 'agent') {
       setStage(conflictId, (previous) => ({ ...previous, stage: 'agent-decided' }))
-      setNotice('已选择「Agent 优先，继续任务」：这次人工请求已撤销，Agent 按原任务继续。')
+      setNotice('已选择「放弃我这次修改，让 AI 继续」：这次人工请求已撤销，Agent 按原任务继续。')
       notifyChanged()
       void load(false)
       return
@@ -1406,7 +905,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
       if (state.stage === 'agent-decided') {
         return (
           <div style={stack}>
-            <span style={badge('rule')}>已选择：Agent 优先，继续任务</span>
+            <span style={badge('rule')}>已选择：放弃我这次修改，让 AI 继续</span>
             <span style={note}>这次人工请求已撤销；Agent 按原任务继续，已提交的事实不回滚。</span>
           </div>
         )
@@ -1415,7 +914,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
         const related = inflight.filter((write) => write.objectKind === conflict.objectKind && write.objectId === conflict.objectId)
         return (
           <div style={stack}>
-            <span style={badge('warn')}>已选择：人工优先，暂停任务</span>
+            <span style={badge('warn')}>已选择：暂停 AI，核对后提交我的修改</span>
             <span style={note} role="status">
               {state.inflight === 0 ? '正在核对在途写入是否已经结算' : `正在等待 ${state.inflight} 条在途写入结算`}
               （第 {state.polls} 次核对，最长 {Math.round(COMMIT_WAIT_MS / 1000)} 秒）；
@@ -1462,11 +961,11 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
             <div className="ds-collab-choices">
               <button type="button" style={button(false)} disabled={busy !== null}
                 onClick={() => void choose(conflict, 'agent')}>
-                Agent 优先，继续任务
+                放弃我这次修改，让 AI 继续
               </button>
               <button type="button" style={button(false, true)} disabled={busy !== null}
                 onClick={() => void choose(conflict, 'human')}>
-                人工优先，暂停任务
+                暂停 AI，核对后提交我的修改
               </button>
             </div>
           ) : null}
@@ -1478,11 +977,11 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
         <div className="ds-collab-choices">
           <button type="button" style={button(false)} disabled={busy !== null}
             onClick={() => void choose(conflict, 'agent')}>
-            Agent 优先，继续任务
+            放弃我这次修改，让 AI 继续
           </button>
           <button type="button" style={button(false, true)} disabled={busy !== null}
             onClick={() => void choose(conflict, 'human')}>
-            人工优先，暂停任务
+            暂停 AI，核对后提交我的修改
           </button>
         </div>
       )
@@ -1536,7 +1035,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
       <div style={stack}>
         <div style={{ ...cardHeader, alignItems: 'center' }}>
           <h2 className="ds-collab-title">协作</h2>
-          <span style={note}>发送到会话 · 手动挂起 · 冲突裁决</span>
+          <span style={note}>会话挂起与继续 · 处理写入冲突</span>
           <span style={{ flex: 1 }} />
           <button type="button" style={button(false)} disabled={loading || busy !== null} onClick={() => {
             void load()
@@ -1570,7 +1069,7 @@ export function CollaborationPanel(props: CollaborationPanelProps): React.ReactE
               {openAvailable ? null : <span style={note}>宿主会话导航不可用，面板内不能自动打开会话。</span>}
               {sessions.length === 0 ? (
                 <span style={note}>
-                  还没有已关联的会话。先在个股详情或候选/观察列表里点「发送到会话」，再回到原生会话发送。
+                  还没有已关联的会话。先在个股详情或候选/观察列表里点「添加到会话」，再回到原生会话发送。
                 </span>
               ) : (
                 <ul style={list}>

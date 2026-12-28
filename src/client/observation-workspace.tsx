@@ -116,6 +116,7 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
   const [pendingFocus, setPendingFocus] = React.useState<PendingFocus | null>(null)
   const attachment = useReferenceAttachment()
   const attachHere = attachment?.sessionId && attachment.inputActions
+  const [added, setAdded] = React.useState('')
   const [groupScope, setGroupScope] = React.useState<CollaborationScope | null>(null)
   const [collecting, setCollecting] = React.useState(false)
   const groupActionsPanelId = React.useId()
@@ -584,10 +585,12 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
    * 把当前观察范围（当前组或全部观察股票）整理成一次交付。
    * 只读分页，不写浏览位置；超过契约上限时明确拒绝而不是截断。
    */
-  const collectGroupScope = async (track=false): Promise<void> => {
+  React.useEffect(() => { setAdded('') }, [attachment?.sessionId, view?.navigationRevision, view?.filteredTotal, view?.state.groupId])
+  const collectGroupScope = async (track=false, other=false): Promise<void> => {
     const current = viewRef.current
     if (current === null || collectingRef.current || busy || pendingView !== null) return
     collectingRef.current = true
+    setAdded('')
     setCollecting(true)
     setError(null)
     try {
@@ -637,9 +640,10 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
       const scope = current.state.groupId === null
         ? securitiesScope(`全部观察 · ${securities.length} 只`, securities, filters)
         : observationGroupScope(`观察组 ${group?.name ?? current.state.groupId}`, securities, current.state.groupId, filters)
-      if (attachment && attachHere) {
+      if (!other && attachment && attachHere) {
         const result = await attachReference(attachment, researchTarget(scope, 'observation-list'))
         if (result.kind === 'unavailable') setError(result.message)
+        else if (viewRef.current?.navigationRevision === current.navigationRevision) setAdded(result.message)
       } else setGroupScope(scope)
     } catch (cause) {
       setError(messageOf(cause))
@@ -920,16 +924,19 @@ export function ObservationWorkspace(props: ObservationWorkspaceProps): React.Re
                   </div>
                   <button className="ds-observation-header-control" type="button"
                     disabled={viewBusy || collecting || (view?.filteredTotal ?? 0) === 0}
-                    aria-label={collecting ? '正在整理观察范围' : attachHere ? '附上当前观察范围引用' : '把当前观察范围发送到会话'}
+                    aria-label={collecting ? '正在整理观察范围' : attachHere ? '添加到当前会话' : '添加到会话…'}
                     aria-description={selectedGroup === null
                       ? '把当前观察列表的全部证券固定为研究范围'
                       : `把观察组「${selectedGroup.name}」的成员固定为研究范围`}
                     onClick={() => void collectGroupScope()}>
-                    {collecting ? '正在整理…' : attachHere ? '附上引用' : '发送到会话'}
+                    {collecting ? '正在整理…' : attachHere ? '添加到当前会话' : '添加到会话…'}
                   </button>
+                  {attachHere && <button className="ds-observation-header-control" type="button"
+                    disabled={viewBusy || collecting || !view?.filteredTotal} onClick={() => void collectGroupScope(false, true)}>添加到其他会话…</button>}
                   {startTracking&&<button type="button" className="ds-observation-header-control"
                     disabled={viewBusy||collecting||!view?.filteredTotal} onClick={()=>void collectGroupScope(true)}>发起跟踪</button>}
                 </header>
+                {added && <span role="status">{added}</span>}
                 {!switching && view && renderPager({
                   label: '观察', offset: view.offset, limit: view.limit, total: view.filteredTotal,
                   disabled: loading || busy, onPage: offset => void load({ offset }),

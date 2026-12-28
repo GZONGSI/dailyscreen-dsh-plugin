@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { loadBuiltinSkills } from '../src/host/builtin-skills.ts'
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const destination = path.join(root, '.local', 'pkgs')
@@ -98,9 +99,7 @@ const required = [
   'resources/page-assistant/connect.html',
   'resources/page-assistant/connect.js',
   'resources/page-assistant/README.md',
-  'skills/dailyscreen-collaboration/SKILL.md',
-  'skills/dailyscreen-creation/SKILL.md',
-  'skills/dailyscreen-method-selection-review/SKILL.md',
+  ...loadBuiltinSkills(root).map(({ name }) => `skills/${name}/SKILL.md`),
 ]
 
 // npm pack 会调用 prepare。只打一次包，核对这次实际产生的文件清单后再替换候选包。

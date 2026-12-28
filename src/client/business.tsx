@@ -5,6 +5,7 @@ import paginationCss from './pagination.css'
 import selectCss from './select.css'
 import { useListPage } from './pagination.tsx'
 import * as React from 'react'
+import { prefillDeliveryDraft } from './session-delivery.ts'
 import { useTooltips } from './tooltips.ts'
 import tooltipsCss from './tooltips.css'
 import paletteCss from './palette.css'
@@ -67,14 +68,20 @@ function Skipped({ items }: { items: OperationRecord['skipped'] }) {
   </details> : null
 }
 
-function OperationItem({ row, active, undo }: {
-  row: OperationRecord['items'][number]; active: boolean; undo: boolean
+function OperationItem({ row, active, pending, undo }: {
+  row: OperationRecord['items'][number]; active: boolean; pending?: boolean; undo: boolean
 }) {
   const i = row.item
   const g = row.before.group as { name?: string } | undefined
+  const sid = String(i.securityId ?? row.before.security_id ?? '')
+  const who = row.securityName ? row.securityName + ' ' + sid.split('.')[0] : target(i) || sid
+  const previous = states[String(row.before.state)]
+  const next = states[String(row.effect.state)]
   return <details>
-    <summary>{row.committedAt ? '已完成' : row.failure ? row.failure : row.started && active ? '核对中' : '未执行'} · {undo && '撤销'}{actions[String(i.action)]}
-      {' '}{target(i)} {String(g?.name ?? row.before.name ?? i.groupId ?? '')}
+    <summary>{!pending && <>{row.restoredBy ? '已恢复' : row.committedAt ? '已完成' : row.failure ? row.failure : row.started && active ? '核对中' : active ? '等待执行' : '未执行'} · </>}
+      <strong>{who}</strong> {String(g?.name ?? row.before.name ?? i.groupId ?? '')}
+      {next && previous && <span className="ds-change-state">{previous} → {next}</span>}
+      {(!next || !previous || ['join','leave','star'].includes(String(i.action))) && <> {undo && '撤销'}{actions[String(i.action)]}</>}
       {row.effect.deleteGroup === true && ' · 仅删除仍未变更的原空组及浏览位置（不可撤销）'}
       {row.effect.deleteNote === true && ' · 删除原笔记（不可撤销）'}
       {row.effect.removeMember === true && ' · 移出观察组'}
@@ -104,7 +111,8 @@ function OperationItem({ row, active, undo }: {
         清除 {String(row.effect.stars)} 个星标，转为暂不关注 {String(row.effect.observedToDismissed)} 只。
         {String(row.effect.notice)}</div>}
       {row.effect.lastGroup === true && ' 离开全部观察组'}
-      {row.effect.state != null && ' 归类变为 ' + (states[String(row.effect.state)] ?? String(row.effect.state))}
+      {row.effect.state != null && !previous && ' 归类变为 ' + (next ?? String(row.effect.state))}
+      {row.effect.changedSince === true && <span role="alert">已有后续改动，将保留新内容</span>}
     </summary>
     {i.action==='investment'&&<div>
       <b>采用条件</b><div>{fields(i.request)}</div>
@@ -115,10 +123,86 @@ function OperationItem({ row, active, undo }: {
     {row.committedAt && <div>完成于 {new Date(row.committedAt).toLocaleString()}</div>}
     {row.restoredBy && <div>已撤销</div>}
     {row.unavailable && <div>{row.unavailable}</div>}
-    <small>回执编号 {row.requestId}</small>
   </details>
 }
 
+function outcome(record: OperationRecord) {
+  const restored = record.items.filter(row => row.restoredBy).length
+  return [
+    record.done && (record.undo ? '恢复 ' : '成功 ') + record.done + ' 项',
+    restored && '其中已恢复 ' + restored + ' 项',
+    record.unchanged && '无变化 ' + record.unchanged + ' 项',
+    record.failed && '失败 ' + record.failed + ' 项',
+    record.remaining && (record.status === 'running' ? '剩余 ' : '未执行 ') + record.remaining + ' 项',
+  ].filter(Boolean).join(' · ')
+}
+
+function headline(plan: OperationRecord) {
+  const { items, status, undo, market } = plan
+  if (market) return statuses[status] + ' · ' + (market.full ? '全量行情更新' : '行情补取')
+  if (status === 'running') return '正在执行 · ' + plan.done + ' / ' + plan.total
+  if (status !== 'pending') {
+    if (status === 'done' && plan.done) return (undo ? '已恢复 ' : '已完成 ') + plan.done + ' 项操作'
+    return statuses[status]
+  }
+  if (undo) return '确认撤销 ' + plan.total + ' 项操作？'
+  const action = String(items[0]?.item.action)
+  if (items.every(r => r.item.action === action) && actions[action]) {
+    if (action === 'later' || action === 'dismiss') return 'AI 想把 ' + plan.total + ' 只标为「' + actions[action] + '」'
+    return 'AI 请求' + actions[action] + ' · ' + plan.total + ' 项'
+  }
+  return 'AI 请求修改 ' + plan.count + ' 个对象'
+}
+
+function ContinuePlan({ record }: { record: OperationRecord }) {
+  const [notice, setNotice] = React.useState('')
+  if (record.undo || record.market || !['failed','stopped'].includes(record.status) ||
+      !record.failed && !record.remaining) return null
+  if (record.continued) return <small>已另行继续，请核对后续记录。</small>
+  return <div>
+    <button type="button" style={button} disabled={!!notice} onClick={async () => {
+      setNotice('正在准备…')
+      const prompt = '请先核对计划 ' + record.id + ' 的回执，只继续未提交的部分，使用 resume，不要重复已完成的操作。'
+      const result = await prefillDeliveryDraft(record.sessionId, prompt, 'append')
+      setNotice(result.kind === 'result' && result.result === 'applied'
+        ? result.openFailed ? '已写入原会话，请打开核对后发送。' : '已加入草稿，请核对后发送。'
+        : '未写入，请稍后重新打开记录再试。')
+    }}>在原会话准备继续</button>
+    <small role="status">{notice || '核对回执，仅继续未提交项。'}</small>
+  </div>
+}
+
+function PlanPanel({ plan, busy, act }: {
+  plan: OperationRecord; busy: boolean; act(op: string): void
+}) {
+  const pending = plan.status === 'pending'
+  const active = pending || plan.status === 'running'
+  const undo = !!plan.undo
+  const reversible = plan.items.filter(row => row.reversible).length
+  const rows = <>
+    {plan.market?.securityIds.join('、')}
+    {plan.items.map(row => <OperationItem key={row.requestId} row={row} active={active} pending={pending} undo={undo}/>)}
+    <Skipped items={plan.skipped} />
+  </>
+  return <section className="ds-mode-plan">
+    <strong aria-live="polite">{headline(plan)}</strong>
+    <small>{undo ? '撤销将保留后续修改' : plan.intent === 'choose' ? '由 AI 选择' : '按你的指令'} · {plan.source}</small>
+    {plan.error && <div role="alert">{plan.error}</div>}
+    {!pending && !plan.market && <div>{outcome(plan)}</div>}
+    {active ? <div className="ds-mode-items">{rows}</div> : !plan.market &&
+      <details><summary>查看明细 · {plan.total + plan.unchanged} 项</summary>{rows}</details>}
+    {pending && !plan.market && !undo && <small>{reversible === plan.total ? '完成后可在保留期内申请撤销' :
+      reversible ? '其中 ' + (plan.total - reversible) + ' 项不可撤销' : '本次操作不可撤销'}。仅允许本次，不改变协作模式。</small>}
+    {active && <div className="ds-mode-actions">
+      {pending && <button type="button" className="ds-mode-primary" disabled={busy} onClick={() => act('allow')}>{undo ? '确认撤销' : '允许本次'}</button>}
+      <button type="button" disabled={busy} onClick={() => act(pending ? 'deny' : 'stop')}>
+        {pending ? undo ? '取消撤销' : '拒绝' : '停止后续操作'}</button>
+      {!pending && <small>已提交项将保留</small>}
+    </div>}
+    {!!plan.recoverable && <button className="ds-mode-undo" type="button" disabled={busy} onClick={() => act('undo')}>撤销本次操作</button>}
+    <ContinuePlan record={plan} />
+  </section>
+}
 export function BusinessControl(props: { sessionId: string; current(): boolean; open(): void; icon: React.ReactNode }) {
   const [state, setState] = React.useState<BusinessState>()
   const [error, setError] = React.useState('')
@@ -128,7 +212,6 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
   const [open, setOpen] = React.useState(false)
   const [manage, setManage] = React.useState(false)
   useTooltips(trigger)
-  useTooltips(panel)
   const panelId = React.useId()
   const seq = React.useRef(0)
   const saving = React.useRef(false)
@@ -139,13 +222,15 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
     if (saving.current || !current.current()) return
     const token = ++seq.current
     reading.current = true
-    if (input) { saving.current = true; setBusy(true) }
+    if (input) { saving.current = true; setBusy(true); setError('') }
     try {
       const next = await businessState(props.sessionId, input, !!panel.current?.matches(':popover-open'))
-      if (token === seq.current) { setState(next); setError('') }
+      if (token === seq.current) {
+        setState(next)
+        if (input) setError('')
+      }
     } catch (cause) {
       if (token === seq.current) {
-        setState(undefined)
         setError(cause instanceof Error ? cause.message : '操作失败，请刷新')
       }
     } finally {
@@ -154,6 +239,7 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
     }
   }, [props.sessionId])
   const plan = state?.plan
+  const record = plan?.items ? { ...plan, sessionId: props.sessionId } : undefined
   const pending = plan?.status === 'pending'
   const active = pending || plan?.status === 'running'
   React.useEffect(() => { void refresh({ op: 'remember' }) }, [refresh])
@@ -201,13 +287,13 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
     if (!open) return
     const popup = panel.current!
     popup.scrollTop = 0
-    popup.querySelector<HTMLButtonElement>(manage ? '.ds-mode-heading button' : '[aria-pressed=true]')?.focus({ preventScroll: true })
-  }, [manage, open])
+    popup.focus({ preventScroll: true })
+  }, [manage, open, plan?.id, plan?.status])
   const mode = state ? labels[state.mode] : '核对模式'
-  const status = pending ? '待确认' : active ? plan?.done + '/' + plan?.total : mode
+  const status = pending ? '待确认' : active ? plan?.total ? plan.done + '/' + plan.total : '执行中' : mode
   return <>
     <style>{paletteCss + businessCss + paginationCss + selectCss + tooltipsCss}</style>
-    <button ref={trigger} type="button" style={typography} className="ds-mode-trigger" aria-label="DailyScreen 研究范围"
+    <button ref={trigger} type="button" style={typography} className="ds-mode-trigger" aria-label={'DailyScreen AI 协作 · ' + status} data-active={active || undefined}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId}
       aria-description={'DailyScreen · ' + mode + (active ? ' · ' + status : '')}
       {...{ popovertarget: panelId }}>
@@ -217,41 +303,33 @@ export function BusinessControl(props: { sessionId: string; current(): boolean; 
         <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
       </svg>
     </button>
-    <div ref={panel} id={panelId} {...{ popover: 'auto' }} role="dialog" aria-label="DailyScreen 协作模式"
-      style={typography} className="ds-mode-popup" data-wide={active || manage || undefined} onClick={e => e.stopPropagation()}>
+    <div ref={panel} id={panelId} {...{ popover: 'auto' }} role="dialog" aria-label="DailyScreen AI 协作" tabIndex={-1}
+      style={typography} className="ds-mode-popup" data-wide={!!plan || manage || undefined} onClick={e => e.stopPropagation()}>
       <div className="ds-mode-heading">
         {manage && <button type="button" onClick={() => setManage(false)}>‹ 返回</button>}
-        {manage ? '当前会话 · 操作记录' : 'DailyScreen · 协作模式'}
+        {manage ? '当前会话 · 操作记录' : 'DailyScreen · AI 协作'}
       </div>
-      {error && <div role="alert">{error} <button type="button" onClick={() => void refresh()}>重新读取</button></div>}
+      {error && <div role="alert">{error} <button type="button" onClick={() => { setError(''); void refresh() }}>重新读取</button></div>}
       {state && <>
-        {!manage && (Object.keys(labels) as BusinessMode[]).map(value =>
+        {!manage && record && <PlanPanel key={record.id} plan={record} busy={busy || !!error}
+          act={op => void refresh({ op, planId: record.id })} />}
+        {!manage && plan && !record && <p role="status">正在核对操作…</p>}
+        {!manage && <details className="ds-mode-options" key={plan ? 'plan' : 'idle'} open={!plan}>
+          <summary>当前会话 · {mode}</summary>
+        {(Object.keys(labels) as BusinessMode[]).map(value =>
           <button type="button" className="ds-mode-row" key={value} disabled={busy} aria-pressed={value === state.mode}
-            aria-description={descriptions[value]} onClick={() => void refresh({ op: 'mode', mode: value })}>
+            onClick={() => void refresh({ op: 'mode', mode: value })}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d={value === 'read' ? 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0' :
                 value === 'smart' ? 'M12 3 4 6v6q0 6 8 9 8-3 8-9V6ZM8.5 12l2.5 2.5 5-5' : 'M14 2 4 14h7l-1 8 10-12h-7Z'} />
             </svg>
-            {labels[value]}
+            <span>{labels[value]}<small>{descriptions[value]}</small></span>
             {value === state.mode && <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
               <path d="m3 8 3.5 3.5L13 5" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round"/>
             </svg>}
           </button>)}
-        {active && plan?.items && (!manage || !plan.undo) && <section style={{ display: 'grid', gap: 8, overflowWrap: 'anywhere' }}>
-            <strong>{statuses[plan.status]} · {plan.market ? (plan.market.full ? '全量行情更新' : '行情补取') : plan.undo ? '撤销操作' : '业务变更'} · {plan.count} 个对象</strong>
-            <div>{plan.intent === 'choose' ? 'AI 选择' : '指令依据'} · {plan.source}</div>
-            {!plan.market && <div>已完成 {plan.done} / {plan.total} · 无变化 {plan.unchanged} · 失败 {plan.failed} · 剩余 {plan.remaining}</div>}
-            {plan.error && <div role="alert">{plan.error}</div>}
-            <div style={{ overflowY: 'auto', maxHeight: '32vh' }}>
-              {plan.market?.securityIds.join('、')}
-              {plan.items.map(row => <OperationItem key={row.requestId} row={row} active={active} undo={!!plan.undo} />)}
-              <Skipped items={plan.skipped} />
-            </div>
-            {active && <div>
-              {pending && <button type="button" style={button} disabled={busy} onClick={() => void refresh({ op: 'allow', planId: plan.id })}>允许本次</button>}{' '}
-              <button type="button" style={button} disabled={busy} onClick={() => void refresh({ op: pending ? 'deny' : 'stop', planId: plan.id })}>{pending ? '拒绝' : '停止后续操作'}</button>
-            </div>}
-        </section>}
+          <small>提问和追问不需要切换模式。新会话默认值在「设置 → AI 协作」中调整。</small>
+        </details>}
         {!manage && <div className="ds-mode-footer">
           <button type="button" onClick={() => setManage(true)}>操作记录</button>
           <button type="button" onClick={() => { panel.current?.hidePopover(); props.open() }}>打开工作台</button>
@@ -325,13 +403,13 @@ export function OperationHistory({ sessionId, changed, revision }: { sessionId?:
         <section key={r.id} style={{ borderTop: '1px solid var(--ds-border)', paddingTop: 8 }}>
           <small>{new Date(r.createdAt).toLocaleString()} · {statuses[r.status]}</small>
           <div><strong>{r.undo ? '撤销 · ' : ''}{r.source}</strong></div>
-          <div>{r.undo ? '恢复' : '成功'} {r.done} · 失败 {r.failed} · 无变化 {r.unchanged} · 未执行 {r.remaining}</div>
+          {r.status !== 'pending' && <div>{outcome(r)}</div>}
           {r.error && <div role="alert">{r.error}</div>}
-          {!r.undo && ['stopped', 'failed'].includes(r.status) && <div>继续剩余操作时，请在原会话提供计划编号 {r.id}。</div>}
+          <ContinuePlan record={r} />
           <details open={r.status === 'pending' && !!r.undo}>
             <summary>查看明细 · {r.total + r.unchanged} 项</summary>
-            <small>编号 {r.id}{r.undo && ' · 原操作 ' + r.undo}</small>
-            {r.items.map(row => <OperationItem key={row.requestId} row={row} active={r.status === 'running'} undo={!!r.undo} />)}
+            {r.partial && <small>部分明细已过期</small>}
+            {r.items.map(row => <OperationItem key={row.requestId} row={row} active={r.status === 'running'} pending={r.status === 'pending'} undo={!!r.undo} />)}
             <Skipped items={r.skipped} />
             {!sessionId && <TechnicalDetails record={r} />}
           </details>

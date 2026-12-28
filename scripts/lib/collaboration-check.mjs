@@ -32,8 +32,8 @@ const COLLAB_DIALOG_SELECTOR = '.dailyscreen-workbench dialog[aria-label="协作
 const WORKBENCH_OPEN_ARIA = 'DailyScreen 工作台'
 /** 会话右栏里的工作台根元素；`data-dailyscreen-surface` 由共用壳统一提供。 */
 const SESSION_WORKBENCH_SELECTOR = '[data-dailyscreen-surface="session"].dailyscreen-workbench'
-/** 个股详情「附上引用」按钮（src/client/reference.tsx）。 */
-const ATTACH_REFERENCE_ARIA = '附上引用'
+/** 个股详情「添加到当前会话」按钮（src/client/reference.tsx）。 */
+const ATTACH_REFERENCE_ARIA = '添加到当前会话'
 /** 模型可见的引用标签；Host 只解析 `ref`。 */
 const CONTEXT_TAG_PATTERN = /<dailyscreen-context ref="(dsref_[0-9a-f]{12})" object="([^"]+)" label="([^"]*)"/
 
@@ -580,21 +580,15 @@ class NativeUi {
     return opened === 'open' ? 'opened' : opened
   }
 
-  /** 在个股详情点「附上引用」，等原生 composer 真的多出一个引用 chip。 */
+  referenceCount() {
+    return this.evaluate(`document.querySelectorAll('[data-composer-seat] [data-composer-chip="dailyscreen"]').length`)
+  }
+
+  /** 在个股详情点「添加到当前会话」，等原生 composer 真的多出一个引用 chip。 */
   async attachReference() {
-    const before = await this.composerText()
-    const beforeCount = typeof before === 'string' ? before.split('@').length - 1 : 0
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const clicked = await this.clickByAria(ATTACH_REFERENCE_ARIA)
-      if (clicked !== 'clicked') return clicked
-      const chip = await poll(async () => {
-        const text = await this.composerText()
-        if (typeof text !== 'string') return null
-        return text.split('@').length - 1 > beforeCount ? text : null
-      }, 20_000)
-      if (chip !== null) return chip
-    }
-    return 'missing-chip'
+    const before = await this.referenceCount()
+    if (await this.clickByAria(ATTACH_REFERENCE_ARIA) !== 'clicked') return null
+    return poll(async () => (await this.referenceCount()) === before + 1 ? this.composerText() : null, 20_000)
   }
 
   /** 工作台里点「返回列表」（临时详情 → 列表）。 */
@@ -971,9 +965,11 @@ export async function verifyNativeReference({
     check(typeof attached === 'string' && attached.includes('@'), `${label}：个股详情可把引用插入原生输入（chip=${typeof attached === 'string' ? attached.slice(0, 60) : attached}）`, { required: true })
     evidence.screenshots.chip = await ui.screenshot('02-reference-chip')
 
-    // 同一会话同一对象再插一次：复用同一个 refId（同一引用可重复采用）。
-    const attachedAgain = await ui.attachReference()
-    check(typeof attachedAgain === 'string', `${label}：同一引用可在会话内再次采用（${typeof attachedAgain === 'string' ? 'chip' : attachedAgain}）`)
+    const clickedAgain = await ui.clickByAria(ATTACH_REFERENCE_ARIA)
+    const duplicateNotice = await poll(() => ui.evaluate(`[...document.querySelectorAll('.dailyscreen-workbench [role="status"]')]
+      .some(el => el.innerText.includes('草稿中已有这份引用'))`), 20_000)
+    check(clickedAgain === 'clicked' && duplicateNotice === true && await ui.referenceCount() === 1,
+      `${label}：重复添加时提示草稿中已有这份引用，输入框只保留一份`)
     const refsAfterAttach = readCollabDb(dataDir)?.references.filter((row) => row.session_id === sessionA.sessionId) ?? []
     check(refsAfterAttach.length === 1, `${label}：同一会话同一对象只固定一条引用（${refsAfterAttach.length} 条）`)
     const refRow = refsAfterAttach[0]
@@ -1069,7 +1065,7 @@ export async function verifyNativeReference({
       check(bindingRow?.native_message_id === journalA.hit.message.id, `${label}：绑定的原生消息 id 与日志一致（${bindingRow?.native_message_id} = ${journalA.hit.message.id}）`)
       const messageBindings = (readCollabDb(dataDir)?.referenceBindings ?? [])
         .filter((row) => row.session_id === sessionA.sessionId && row.native_message_id === journalA.hit.message.id)
-      check(messageBindings.length === 1, `${label}：正文里重复采用同一引用只产生一条绑定（${messageBindings.length} 条）`)
+      check(messageBindings.length === 1, `${label}：重复添加后发送只产生一条绑定（${messageBindings.length} 条）`)
       evidence.references.binding = {
         nativeMessageId: journalA.hit.message.id,
         refId: refRow?.ref_id ?? null,

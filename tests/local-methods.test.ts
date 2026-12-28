@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat as fileStat, symlink, writeFile } fr
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { loadBuiltinSkills } from '../src/host/builtin-skills.ts'
 import { createOutcomeFileWriter, type FileSystemLike } from '../src/host/outcome-writer.ts'
 import { accessResearchFile, projectMethods } from '../src/host/research-files.ts'
 import { listLocalResearch, readLocalResearch, storeLocalResearch } from '../src/host/local-research.ts'
@@ -24,9 +25,10 @@ test('同名全局 Skill、全局目录链接及用户主目录不属于项目�
   assert.deepEqual(await projectMethods(homedir(), [{ ...global, path: join(homedir(), '.agents/skills/review/SKILL.md') }]), [])
   const env = { pluginRoot: root }
   for (const action of ['read-method', 'save-method']) {
-    await assert.rejects(accessResearchFile(env, cwd, {}, { action, name: 'review' }, global.path), { code: 'outside-project' })
+    await assert.rejects(accessResearchFile(env, cwd, {}, { action, name: 'review' }, global), { code: 'outside-project' })
   }
-  await assert.rejects(accessResearchFile(env, homedir(), {}, { action: 'copy-method', name: 'dailyscreen-method-selection-review' }), { code: 'outside-project' })
+  const name = 'dailyscreen-method-stock-review'
+  await assert.rejects(accessResearchFile(env, homedir(), {}, { action: 'copy-method', name }, { name }), { code: 'outside-project' })
   const linked = join(cwd, '.agents', 'skills', 'linked')
   await symlink(join(root, '.agents', 'skills', 'review'), linked, 'junction')
   assert.deepEqual(await projectMethods(cwd, [{ ...global, name: 'linked', path: join(linked, 'SKILL.md') }]), [])
@@ -80,13 +82,13 @@ test('复制内置方法到项目只经宿主文本写入，缺失的 .agents �
   t.after(() => rm(root, { recursive: true, force: true }))
   const cwd = join(root, 'project')
   await mkdir(cwd, { recursive: true })
-  const name = 'dailyscreen-method-selection-review'
-  const sourcePath = join(root, 'skills', name, 'SKILL.md')
-  await mkdir(dirname(sourcePath), { recursive: true })
-  await writeFile(sourcePath, `---\nname: ${name}\ndescription: "版本核对"\n---\n# 方法正文\n`)
+  const pluginRoot = resolve(import.meta.dirname, '..')
+  const name = 'dailyscreen-method-stock-review'
+  const method = loadBuiltinSkills(pluginRoot).find(item => item.name === name)
+  assert.ok(method, '内置复盘方法应可由宿主发现')
   const session = {}
-  const env = workbenchEnv(root, cwd, session)
-  const copied = await accessResearchFile(env, cwd, session, { action: 'copy-method', name })
+  const env = workbenchEnv(pluginRoot, cwd, session)
+  const copied = await accessResearchFile(env, cwd, session, { action: 'copy-method', name }, method)
   const localName = `${name}-local`
   const target = join(cwd, '.agents', 'skills', localName, 'SKILL.md')
   const saved = await readFile(target, 'utf8')
@@ -94,12 +96,12 @@ test('复制内置方法到项目只经宿主文本写入，缺失的 .agents �
   assert.equal(copied.methodName, localName)
   assert.equal(copied.text, saved)
   assert.match(saved, new RegExp(`^name: ${localName}$`, 'm'))
-  assert.match(saved, /# 方法正文/)
+  assert.ok(saved.endsWith(method.content))
   const updated = await accessResearchFile(env, cwd, session, {
     action: 'save-method', name: localName, path: target, version: copied.version, text: '我的方法',
-  }, target)
+  }, { name: localName, path: target })
   assert.equal(updated.text, '我的方法')
-  await assert.rejects(accessResearchFile(env, cwd, session, { action: 'copy-method', name }), { code: 'method-exists' })
+  await assert.rejects(accessResearchFile(env, cwd, session, { action: 'copy-method', name }, { name }), { code: 'method-exists' })
   assert.equal(await readFile(target, 'utf8'), '我的方法')
 })
 

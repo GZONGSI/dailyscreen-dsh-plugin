@@ -6,7 +6,6 @@ export function HubReference({ label, object }: { label: string; object: Investm
   return (
     <DeliverToSessionButton
       source="investment"
-      label="引用到会话"
       scope={{ kind: 'investment', label, securities: [], filters: { investment: object } }}
     />
   )

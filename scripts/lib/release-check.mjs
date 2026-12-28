@@ -676,7 +676,7 @@ async function verifyCombinedPath({
       const attached = await ui.evaluate(`(() => {
         const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
         if (root === null) return 'missing'
-        const button = [...root.querySelectorAll('button[aria-label="附上引用"]')]
+        const button = [...root.querySelectorAll('button[aria-label="添加到当前会话"]')]
           .find((el) => el.getBoundingClientRect().width > 0 && !el.disabled)
         if (button === undefined) return 'missing-or-disabled'
         button.click()
@@ -734,7 +734,7 @@ async function verifyCombinedPath({
         // 页面引用只属于原输入；追问必须重新附上同一个对象，才能让本步的 save 有依据。
         const reattached = await ui.evaluate(`(() => {
           const root = document.querySelector('[data-dailyscreen-surface="session"].dailyscreen-workbench')
-          const button = [...(root?.querySelectorAll('button[aria-label="附上引用"]') ?? [])]
+          const button = [...(root?.querySelectorAll('button[aria-label="添加到当前会话"]') ?? [])]
             .find((el) => el.getBoundingClientRect().width > 0 && !el.disabled)
           if (button === undefined) return 'missing'
           button.click()

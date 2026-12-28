@@ -1,4 +1,4 @@
-import { BUILTIN_RESEARCH_METHODS, RESEARCH_DIRECTORY, type ResearchFileDescription } from '../contracts/research.ts'
+import { RESEARCH_DIRECTORY, type ResearchFileDescription } from '../contracts/research.ts'
 import { describeResearchFile } from './api.ts'
 import type { ReferenceAttachment } from './reference.tsx'
 
@@ -53,10 +53,6 @@ export async function listResearchFiles(attachment: ReferenceAttachment | null, 
     })))
   }
   return { items: items.sort((a, b) => (b.modifiedAt ?? '').localeCompare(a.modifiedAt ?? '')), truncated: listing.value.truncated }
-}
-
-export function isBuiltinMethod(name: string): boolean {
-  return BUILTIN_RESEARCH_METHODS.some((method) => method === name)
 }
 
 export function openResearchFile(attachment: ReferenceAttachment, path: string): void {

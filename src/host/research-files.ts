@@ -2,7 +2,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { outcomeFormatOfPath, parseOutcomeMarker } from '../contracts/outcome.ts'
-import { BUILTIN_RESEARCH_METHODS, PROJECT_SKILL_DIRECTORY, RESEARCH_DIRECTORY, type ResearchFileDescription, type ResearchMethod, type ResearchTextFile } from '../contracts/research.ts'
+import { PROJECT_SKILL_DIRECTORY, RESEARCH_DIRECTORY, type ResearchFileDescription, type ResearchMethod, type ResearchTextFile } from '../contracts/research.ts'
 import { HttpError } from './http.ts'
 import { extractOutcomeText } from './outcome-files.ts'
 import type { FsTargetLike, OutcomeWriteRequest, OutcomeWriterEnvironment } from './outcome-writer.ts'
@@ -56,10 +56,10 @@ async function projectMethodPath(cwd: string, name: unknown, writing = false) {
   return path
 }
 
-export async function projectMethods(cwd: string, skills: ResearchMethod[]) {
+export async function projectMethods(cwd: string, skills: ResearchMethod[], builtin: readonly ResearchMethod[] = []) {
   const items: ResearchMethod[] = []
   for (const skill of skills) {
-    if (!skill.path || !isAbsolute(skill.path) || BUILTIN_RESEARCH_METHODS.some(name => name === skill.name)) continue
+    if (!skill.path || !isAbsolute(skill.path) || builtin.some(item => item.name === skill.name)) continue
     if (relative(join(cwd, PROJECT_SKILL_DIRECTORY, skill.name, 'SKILL.md'), skill.path)) continue
     if (await projectMethodPath(cwd, skill.name)) items.push(skill)
   }
@@ -102,11 +102,13 @@ export async function accessResearchFile(
   cwd: string,
   session: unknown,
   request: Record<string, unknown>,
-  methodPath?: string,
+  method?: Pick<ResearchMethod, 'name' | 'path'>,
 ): Promise<ResearchTextFile> {
   if (request.action === 'copy-method') {
-    const name = BUILTIN_RESEARCH_METHODS.find((item) => item === request.name)
-    if (name === undefined) throw new HttpError(400, 'invalid-input', '找不到该内置研究方法')
+    if (!method || method.path !== undefined || method.name !== request.name) {
+      throw new HttpError(400, 'invalid-input', '找不到该内置研究方法')
+    }
+    const name = method.name
     const localName = `${name}-local`
     if (!await projectMethodPath(cwd, localName, true)) throw new HttpError(403, 'outside-project', '请在独立项目工作区复制研究方法')
     const path = `${PROJECT_SKILL_DIRECTORY}/${localName}/SKILL.md`
@@ -114,8 +116,9 @@ export async function accessResearchFile(
     await checkWorkspacePath(cwd, path)
     const target = await workspaceFs(env).resolve(path, { cwd })
     await writeWorkbenchText(env, cwd, session, target, source.replace(/^name:.*$/m, `name: ${localName}`), { kind: 'createIfAbsent' })
-    return accessResearchFile(env, cwd, session, { action: 'read-method', name: localName }, join(cwd, path))
+    return accessResearchFile(env, cwd, session, { action: 'read-method', name: localName }, { name: localName, path: join(cwd, path) })
   }
+  const methodPath = method?.path
   const isMethod = request.action === 'read-method' || request.action === 'save-method'
   const saving = request.action === 'save' || request.action === 'save-method'
   const path = isMethod ? methodPath : request.path

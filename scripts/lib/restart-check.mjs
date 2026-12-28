@@ -58,7 +58,7 @@ const NEW_SESSION_SELECTOR = 'button[aria-label="新建会话"]'
 const QUEUE_EDIT = '编辑排队消息'
 const QUEUE_SAVE = '保存排队消息'
 const QUEUE_REMOVE = '删除排队消息'
-const ATTACH_REFERENCE_ARIA = '附上引用'
+const ATTACH_REFERENCE_ARIA = '添加到当前会话'
 const LONG_PROMPT_SUFFIX =
   '请用不少于 800 个汉字详细解释复利与单利的区别，并各举一个具体例子。不要调用任何工具，直接输出正文。'
 const EDIT_SUFFIX = '\n\n编辑追加：请根据上面的内容，用不少于 400 字直接输出一段总结。不要调用任何工具，不要向用户提问，不要等待确认，直接输出正文。'
@@ -415,7 +415,7 @@ export async function verifyRestart({
     return shown === true ? 'opened' : 'no-detail'
   }
 
-  /** 只从可见右栏工作台点「附上引用」，并等原生 composer 多出 chip。 */
+  /** 只从可见右栏工作台点「添加到当前会话」，并等原生 composer 多出 chip。 */
   async function attachReferenceScoped() {
     const before = await ui.composerText()
     const beforeCount = typeof before === 'string' ? before.split('@').length - 1 : 0
@@ -745,7 +745,7 @@ export async function verifyRestart({
       const refRowsForA = () => (readCollabDb(dataDir)?.references ?? []).filter((row) => row.session_id === sessionA)
       const refsBeforeFirst = new Set(refRowsForA().map((row) => row.ref_id))
       const attached1 = await attachOnSecurity()
-      check(typeof attached1 === 'string' && attached1.includes('@'), `${label}：首轮运行中可从个股详情附上引用（chip=${typeof attached1 === 'string' ? attached1.slice(0, 60) : attached1}）`, { required: true })
+      check(typeof attached1 === 'string' && attached1.includes('@'), `${label}：首轮运行中可从个股详情添加到当前会话（chip=${typeof attached1 === 'string' ? attached1.slice(0, 60) : attached1}）`, { required: true })
       const ref1 = await poll(() => {
         const rows = refRowsForA()
         const fresh = rows.filter((row) => !refsBeforeFirst.has(row.ref_id))
@@ -1092,7 +1092,7 @@ export async function verifyRestart({
     const candidateD = await openRightCandidateScoped()
     check(candidateD === 'opened', `${label}：草稿会话右栏可打开个股详情（${candidateD}）`, { required: true })
     const attachedD = await attachReferenceScoped()
-    check(typeof attachedD === 'string' && attachedD.includes('@'), `${label}：草稿会话可附上引用形成 chip（${typeof attachedD === 'string' ? attachedD.slice(0, 60) : attachedD}）`, { required: true })
+    check(typeof attachedD === 'string' && attachedD.includes('@'), `${label}：草稿会话可添加到当前会话形成 chip（${typeof attachedD === 'string' ? attachedD.slice(0, 60) : attachedD}）`, { required: true })
     const draftRefRows = (readCollabDb(dataDir)?.references ?? []).filter((row) => row.session_id === sessionDId)
     check(draftRefRows.length === 1, `${label}：草稿会话固定一条引用（${draftRefRows.length} 条）`, { required: true })
     const draftRef = draftRefRows[0]

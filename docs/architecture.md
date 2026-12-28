@@ -268,12 +268,13 @@ Canvas 图表在初始化和主题变化时批量解析颜色。个股图表按�
 - **查看监控结果。** 各方案独立筛选、排序并记忆行情表、走势墙或左右分栏。点名称打开外部详情，点行查看当日依据。浏览只影响名称样式。
 - **看板名单变化。** 同方案、同交易日向前跳过重复名单，按两份完整结果中符合条件的证券代码比较最近一次新增与移出，不受信号、筛选或分页影响。切换日期默认读取当日发布。历史日按当前条件重新筛选时只读预览，切换日期退出预览。工坊的「历史名单」默认读取当日指针，按需分别查看名单、信号或版本变化和全部原始结果，每页五条。原始记录和引用保持不变，指定版本试算与后台补算仍分开。
 - **自动评估。** 行情更新期间暂缓后台评估和跟踪结算，任务结束后重新核对。连续归类和观察成员调整在最后一次操作 12 秒后合并评估，单轮最多等待 45 秒。手工评估和方案变更保持即时处理。
-- **进入会话。** 在会话右栏时使用当前会话。从独立主区可以新建 DSH 分析会话。继续旧会话时，从 DSH 会话列表选中后在右栏引用对象。独立主区切到会话时能否一步附上引用，在锁定版 Web 和官方 Electron 分别验证。
+- **进入会话。** 主区可选择普通会话，或由宿主在指定工作区新建或复用空白会话。先核对目录、目标绑定和输入状态，再固定引用。通过 `conversation.input.for(binding.ctx).addReferences` 保留草稿并插入引用，成功后才打开会话。右栏也可以直接插入当前输入框。已发送标签通过 `uiConversation.userText` 展示为可读名称，消息正文和逐消息绑定仍以原引用身份为准。
 - **带着对象发问。** 在个股详情附上证券引用，在原生会话指定规则和日期核对依据。旧监控引用明确失效。
 - **调整观察关系。** 个股详情显示所在的观察组及各组的星标。已在组内时可对指定组加星，尚未入组时可选择组并在加入时勾选加星。操作结束后留在详情，主动返回时恢复原列表的位置和筛选。
 - **统计复盘。** 业务统计按自然日汇总，分类、分期、口径和刷新共用工具栏。归类页的期末时点只控制状态分布与占比图。从分期进入同期方案时，只带入已覆盖的交易日期。方案看板保留单日名单和「区间统计」入口。方案表现以顶部日期限定判定区间，观察截止默认等于判定终日，可单独延长。宽栏将样本筛选与分析页签并排，窄栏可收起筛选，已应用的条件仍可单独移除。进入关联跟踪时，按方案身份和真实批次发起日筛选。逐级返回恢复来源页的筛选、定位和阅读位置。
 - **找回分析。** 原件和编辑仍由 DSH 工作区承载。自 `0.9.0-core.89` 起，Host Adapter 在成果工具成功写入后，将渲染字节额外保存在插件数据目录 `research-files/`，也允许从工作区或本机主动收录。主区直接检索和预览这些本地快照，右栏可切换工作区与本地目录。保存失败时分别报告工作区与本地结果。快照按 SHA-256 和格式去重，目录原子发布，正文不进入 SQLite，备份需单独包含该目录。
-- **研究方法。** 自 `0.9.0-core.90` 起，本地方法快照保存在独立的 `research-methods/`。项目方法须来自 DSH 当前会话目录中 `.agents/skills/<名称>/SKILL.md`，宿主适配层在展示与读写时都核对实际路径，排除用户主目录、全局 Skill 及跨目录链接。仅插件内置研究方法、通过插件复制或保存的项目方法和用户主动收录的文件进入本地目录。宿主仍负责 Skill 的安装和执行。
+- **内置 Skills。** 插件启用时扫描自身的 `skills/<名称>/SKILL.md`，通过 DSH 根上下文的 `skills.register` 统一注册，停用时注销。普通会话从首次读取目录起即可使用，用户和模型都能加载。加载指引不建立业务关联，不授予读写权限。访客、子代理的工具范围和写入审批继续由原有业务规则控制。
+- **研究方法。** 从同一清单选取 `dailyscreen-method-` 开头的内置方法。自 `0.9.0-core.90` 起，本地方法快照保存在独立的 `research-methods/`。项目方法须来自 DSH 当前会话目录中 `.agents/skills/<名称>/SKILL.md`，宿主适配层在展示与读写时都核对实际路径，排除用户主目录、全局 Skill 及跨目录链接。仅插件内置研究方法、通过插件复制或保存的项目方法和用户主动收录的文件进入本地目录。宿主仍负责 Skill 的安装和执行。
 
 ### 原生会话研究与显式引用
 
@@ -472,7 +473,7 @@ erDiagram
 
 Research 运行时已在 `0.8.0-native.23` 退役：工作台「成果」页、`dailyscreen_research`/`dailyscreen_artifact`/`dailyscreen_knowledge` 工具、`/research/*` 路由、Core 的 Research/Knowledge 装配与启动恢复、动态知识/方法注册均已移除。旧库表（schema 14/15 的研究表）与旧 `snapshots/`、`artifacts/` 文件只为兼容历史资料保留，运行时不再读写；其清理由独立决定处理。
 
-退役前按实际清单盘点并导出了旧报告、方法与固定输入：3 个旧数据目录中共 6 个报告版本、1 个共享方法、3 份固定输入，未完成发布和未登记文件均为 0。导出为普通 Markdown/JSON 知识文件，清单见 [`docs/research-retirement/`](research-retirement/README.md)；旧方法 `maotai-range-review` 的单股量价口径已并入随包综合研究方法 `skills/dailyscreen-method-selection-review/SKILL.md`，改用 `dailyscreen_read kind="market"` 与 `dailyscreen_outcome`，不再依赖旧运行时。替代链路的验收沿用[工单 02](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/02-agent-market-and-workspace-files.md)，退役与两端组合见[工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
+退役前按实际清单盘点并导出了旧报告、方法与固定输入：3 个旧数据目录中共 6 个报告版本、1 个共享方法、3 份固定输入，未完成发布和未登记文件均为 0。导出为普通 Markdown/JSON 知识文件，清单见 [`docs/research-retirement/`](research-retirement/README.md)；旧方法 `maotai-range-review` 的单股量价口径已并入随包的[个人选股体系复盘研究员](../skills/dailyscreen-method-stock-review/SKILL.md)，改用 `dailyscreen_read kind="market"` 与 `dailyscreen_outcome`，不再依赖旧运行时。替代链路的验收沿用[工单 02](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/02-agent-market-and-workspace-files.md)，退役与两端组合见[工单 05](../.scratch/2026-11-25-monitoring-and-native-workbench/issues/05-research-retirement-and-release-verification.md)。见 [ADR 0006](adr/0006-workspace-outcomes-and-research-retirement.md)。
 
 ## 7. 仓库与交付形态
 

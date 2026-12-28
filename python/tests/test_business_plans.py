@@ -293,9 +293,17 @@ class BusinessTest(CollaborationTestBase):
             return self.core.read("business.state", {"sessionId": "s", "view": view})["plan"]
         self.assertNotIn("items", read("summary"))
         self.assertEqual(read("composer")["items"][0]["item"], NOTE)
+        self.assertEqual(read("detail")["items"][0]["securityName"], "平安银行")
         self.finish(plan)
         self.assertNotIn("items", read("composer"))
         self.assertEqual(read("summary")["done"], 1)
+        self.assertEqual(read("detail")["recoverable"], 1)
+        entry = read("detail")["items"][0]
+        self.command("note.update", dict(noteId=entry["after"]["noteId"], expectedRevision=1, body="本人之后编辑"))
+        undo = self.manual(plan["id"])
+        self.assertTrue(read("detail")["items"][0]["effect"]["changedSince"])
+        self.assertEqual(self.send("allow", planId=undo["id"])["failed"], 1)
+        self.assertEqual(self.core.read("note.list", {"securityId": SID})["notes"][0]["body"], "本人之后编辑")
 
     def test_old_commands(self):
         with self.assertRaises(CoreError):

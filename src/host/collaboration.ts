@@ -21,8 +21,7 @@ import { listLocalResearch, readLocalResearch } from './local-research.ts'
 import { toolDefinition } from './collaboration-tools.ts'
 import { BusinessOperations, businessTool } from './business.ts'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { loadBuiltinSkills, type BuiltinSkill } from './builtin-skills.ts'
 import { accessResearchFile, describeResearchFile, projectMethods, readWorkspaceOutcome } from './research-files.ts'
 
 import type {
@@ -91,7 +90,7 @@ import {
 } from '../contracts/outcome.ts'
 import { isRecord, type Actor, type Command, type ExecuteResult, type HostIdentity, type JsonObject, type Receipt } from '../contracts/protocol.ts'
 import { HoldController, isResumeSignal, type HeldAgent } from './collaboration-hold.ts'
-import { BUILTIN_RESEARCH_METHODS, LOCAL_RESEARCH_LIMIT, type ResearchMethod } from '../contracts/research.ts'
+import { LOCAL_RESEARCH_LIMIT, type ResearchMethod } from '../contracts/research.ts'
 import { extractOutcomeText, renderOutcomeFile } from './outcome-files.ts'
 import {
   createOutcomeFileWriter,
@@ -186,7 +185,6 @@ export interface CollaborationAgent {
   readonly id: string
   readonly status?: 'idle' | 'running'
   readonly session?: { readonly header?: SessionHeaderLike }
-  readonly ctx?: AgentContextLike
   cancel?: (cause: unknown, options?: { keepInbox?: boolean }) => void
   whenIdle?: () => Promise<void>
   runMaintenance?: <T>(task: (signal: AbortSignal) => Promise<T>) => Promise<T>
@@ -194,26 +192,11 @@ export interface CollaborationAgent {
   send?: HeldAgent['send']
 }
 
-/** Agent ctx 上的 Skills 面（见 wiring-report 第 3 条）。 */
-interface SkillInvocationPolicyLike {
-  modelInvocable: boolean
-  userInvocable: boolean
-}
-
 interface SkillsService {
-  register(skill: {
-    name: string
-    description: string
-    content: string
-    /** 运行期注册的来源；rc.5 的 skill 装载会校验它存在。 */
-    source: string
+  register(skill: BuiltinSkill & {
+    source: 'runtime'
     invocation: { modelInvocable: boolean; userInvocable: boolean }
   }): (() => void) | { dispose(): void } | void
-}
-
-interface AgentContextLike {
-  skills?: SkillsService
-  get?: (name: string) => unknown
 }
 
 /** root ctx 的结构切片：只声明本 Adapter 用到的成员。 */
@@ -357,7 +340,7 @@ export interface CollaborationAdapterOptions {
   researchDirectory?: () => Promise<string | null>
   archiveResearch?: (name: string, bytes: Uint8Array, kind?: 'methods') => Promise<unknown>
   identity?: HostIdentity
-  /** 插件安装目录；用来读取随包的 `skills/dailyscreen-collaboration/SKILL.md`。 */
+  /** 插件安装目录，用于读取随包的 Skills。 */
   pluginRoot: string
   log?: (line: string) => void
   now?: () => string
@@ -469,22 +452,6 @@ function isUnknownWriteOutcome(error: unknown): boolean {
   return typeof code === 'string' && UNKNOWN_WRITE_CODES.has(code)
 }
 
-function readSkillMarkdown(path: string): { name: string; description: string; content: string } | null {
-  const raw = readFileSync(path, 'utf8')
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(raw)
-  if (match === null) throw new Error('SKILL.md 缺 frontmatter')
-  const meta: Record<string, string> = {}
-  for (const line of (match[1] ?? '').split(/\r?\n/)) {
-    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
-    if (kv === null) continue
-    meta[kv[1] ?? ''] = (kv[2] ?? '').trim().replace(/^["']|["']$/g, '')
-  }
-  const name = meta.name
-  const description = meta.description
-  if (name === undefined || description === undefined) throw new Error('SKILL.md frontmatter 需要 name/description')
-  return { name, description, content: match[2] ?? '' }
-}
-
 function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new HttpError(400, 'invalid-input', `缺少 ${field}（必须是非空字符串）`)
@@ -584,18 +551,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
   readonly #marketReads = new Map<string, MarketReadRecord>()
   /** 页面对象引用不可用的内存诊断（最多 50 条）。 */
   readonly #contextIssues: ContextIssue[] = []
-  readonly #skillDisposers = new Map<string, () => void>()
-  /** 静态 Skill 注册的进行中标记；同会话并发 ensure 时只做一次。 */
-  readonly #skillBusy = new Set<string>()
   readonly #blocked: BlockedRecord[] = []
-  /** 随包分发的领域说明：协作与监控工作方法。 */
-  readonly #skills: Array<{ name: string; description: string; content: string }> = []
+  readonly #skills: BuiltinSkill[]
+  readonly builtinMethods: readonly ResearchMethod[]
   readonly #listeners: Array<() => void> = []
-  readonly #tools: Array<() => void> = []
+  readonly #registrations: Array<() => void> = []
   #ctx: CollaborationHostContext | null = null
   #disposed = false
   #restoring: Promise<void> | null = null
-  #skillsSkipped = false
   #reconcileTimer: NodeJS.Timeout | null = null
   #reconciling = false
   readonly #nativeIntents = new Map<string, { intentId: string; task: Promise<NativeHoldOutcome> }>()
@@ -616,27 +579,22 @@ export class CollaborationAdapter implements CollaborationToolHost {
       idleTimeoutMs: options.hold?.idleTimeoutMs,
       guardStart: this.#core.withNativeEffect,
     })
-    const skills = ['dailyscreen-collaboration', 'dailyscreen-creation', ...BUILTIN_RESEARCH_METHODS]
-    for (const name of skills) {
-      try {
-        const skill = readSkillMarkdown(join(options.pluginRoot, 'skills', name, 'SKILL.md'))
-        if (skill !== null) this.#skills.push(skill)
-      } catch (error) {
-        // 缺 SKILL.md 只影响配套说明，领域工具仍可用。
-        this.#log(`未加载 ${name} SKILL.md：${messageOf(error)}`)
-      }
-    }
+    this.#skills = loadBuiltinSkills(options.pluginRoot, message => this.#log(message))
+    this.builtinMethods = this.#skills
+      .filter(skill => skill.name.startsWith('dailyscreen-method-'))
+      .map(({ name, description }) => ({ name, description }))
   }
 
   // --- 生命周期 ---------------------------------------------------------
 
   /**
-   * 挂到 root ctx：注册三个领域工具与全部监听。宿主服务都按可选读取，
+   * 挂到宿主根上下文，注册内置 Skill、领域工具与监听。宿主服务都按可选读取，
    * 缺 `tools`/`skills` 时只降级对应能力，不阻止插件加载。
    */
   start(ctx: CollaborationHostContext): void {
-    if (this.#disposed) return
+    if (this.#disposed || this.#ctx) return
     this.#ctx = ctx
+    this.#registerSkills()
     this.#registerTools()
     this.#listen('agent/created', (payload: unknown) => {
       const agent = this.#payloadAgent(payload)
@@ -702,11 +660,8 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     this.#hold.dispose()
     this.#queuedTargets.clear()
-    for (const dispose of this.#tools.splice(0)) this.#disposeOne(dispose)
+    for (const dispose of this.#registrations.splice(0)) this.#disposeOne(dispose)
     for (const dispose of this.#listeners.splice(0)) this.#disposeOne(dispose)
-    for (const [, dispose] of this.#skillDisposers) this.#disposeOne(dispose)
-    this.#skillDisposers.clear()
-    this.#skillBusy.clear()
     this.#refBindings.clear()
     for (const id of this.#business.tasks.keys()) this.#business.end(id)
     this.#marketTasks.clear()
@@ -807,7 +762,9 @@ export class CollaborationAdapter implements CollaborationToolHost {
           for (const summary of asArray(asRecord(result)?.items) as unknown[]) {
             const entry = asRecord(summary)
             const sessionId = entry === null ? null : asString(entry.sessionId)
-            if (sessionId === null || seen.has(sessionId)) continue
+            // agentAvailable 只说明当前是否驻留，休眠的普通会话也能由客户端唤起。
+            if (sessionId === null || seen.has(sessionId) || entry?.origin === 'subagent' ||
+                entry?.origin === 'side' || entry?.formatStatus === 'migration-required') continue
             seen.add(sessionId)
             items.push(this.#targetSession(sessionId, entry))
           }
@@ -818,13 +775,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
         if (timer !== undefined) clearTimeout(timer)
       }
     }
-    // 本机原生目录是认领证据，下面补充的 Core 关联只用于显示。
-    // 会话目录给不出 title（Host summary 没有），但已关联的会话必须出现在选择列表里。
-    for (const sessionId of this.#links.keys()) {
-      if (seen.has(sessionId)) continue
-      seen.add(sessionId)
-      items.push(this.#targetSession(sessionId, null))
-    }
+    // 旧关联和已删除会话仍可在协作诊断中核对，不作为可接收草稿的目标。
     return reason === undefined ? { items } : { items, reason }
   }
 
@@ -853,17 +804,12 @@ export class CollaborationAdapter implements CollaborationToolHost {
       list(request: { sessionId: string }, signal: AbortSignal): Promise<{ skills: ResearchMethod[] }>
     }>('sessionSkillCatalog')
     const available = selectingMethod ? await catalog?.list({ sessionId }, new AbortController().signal) : undefined
-    const methods = available ? await projectMethods(cwd, available.skills) : []
-    if (request.action === 'list-methods') {
-      const builtin = BUILTIN_RESEARCH_METHODS.map(name => {
-        const skill = readSkillMarkdown(join(this.#options.pluginRoot, 'skills', name, 'SKILL.md'))
-        return { name, description: skill?.description ?? '' }
-      })
-      return [...builtin, ...methods]
-    }
-    const methodPath = methods.find(skill => skill.name === request.name)?.path
+    const methods = available ? await projectMethods(cwd, available.skills, this.builtinMethods) : []
+    if (request.action === 'list-methods') return [...this.builtinMethods, ...methods]
+    const source = request.action === 'copy-method' ? this.builtinMethods : methods
+    const method = source.find(skill => skill.name === request.name)
     const file = await accessResearchFile(environment, cwd, session,
-      archiving ? { action: 'read-method', name: request.name } : request, methodPath)
+      archiving ? { action: 'read-method', name: request.name } : request, method)
     if (file.methodName && (archiving || request.action === 'save-method' || request.action === 'copy-method')) {
       const archive = this.#options.archiveResearch
       try {
@@ -881,7 +827,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
   /**
    * `POST /collaboration/reference`：插入时固定页面对象与条件。
    *
-   * Core 负责幂等与持久事实；Host 只登记内存关联（让只读引用会话能看到领域工具）并
+   * Core 负责幂等与持久事实；Host 登记本次引用的会话关联并
    * 用契约里的 TS 实现重算序列化文本，保证模型看到的标签与浏览器/夹具逐字符一致。
    */
   async fixReference(body: unknown): Promise<FixReferenceResult> {
@@ -933,18 +879,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
   }
 
-  /** 引用固定成功后登记内存关联并补 Skill；不创建任何写入授权。 */
+  /** 引用固定成功后登记内存关联，不创建任何写入授权。 */
   #rememberReferenceSession(sessionId: string): void {
     const existing = this.#links.get(sessionId)
-    const created = existing === undefined
     this.#links.set(sessionId, {
       linkedAt: existing?.linkedAt ?? this.#now(),
       parentSessionId: existing?.parentSessionId ?? null,
       hold: existing?.hold ?? 'none',
     })
-    if (!created) return
-    const agent = this.#agents.get(sessionId)
-    if (agent !== undefined) void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
   }
 
   /** `POST /collaboration/hold`：Core 先写持久挂起，再上原生控制。 */
@@ -1927,7 +1869,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     const link = this.#links.get(agent.id)
     if (link === undefined) return
-    void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
     if (link.hold === 'held') {
       this.#hold.markHeld(agent.id)
       const held = this.#heldAgent(agent)
@@ -1948,12 +1889,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     for (const key of this.#marketReads.keys()) {
       if (key.startsWith(`${agent.id}\n`)) this.#marketReads.delete(key)
     }
-    const dispose = this.#skillDisposers.get(agent.id)
-    if (dispose !== undefined) {
-      this.#skillDisposers.delete(agent.id)
-      this.#disposeOne(dispose)
-    }
-    this.#skillBusy.delete(agent.id)
     const held = this.#heldAgent(agent)
     if (held !== null) this.#hold.detach(held)
 
@@ -2064,10 +1999,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (messages.length === 0 && claimed.length > 0) return { kind: 'reject' }
     if (agent === null) return { kind: 'reject' }
     this.#rememberAgent(agent)
-    // 关联可能先于 agent 出现（交付早于 /agent/created 的顺序不固定），进门时补一次 Skill。
-    if (this.#links.has(agent.id) || this.#childLinks.has(agent.id)) {
-      void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
-    }
     const messageIds = messages.map((message) => asString(message.id) ?? '').filter((id) => id !== '')
     const targets = messages.map((message) => {
       const key = `${agent.id}:${String(message.id)}`
@@ -2201,8 +2132,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
         parentSessionId,
         hold: 'none',
       })
-      const childAgent = this.#agents.get(childSessionId)
-      if (childAgent !== undefined) await this.#ensureSkill(childAgent)
     }).catch((error: unknown) => {
       this.#log(`子代理登记异常：${messageOf(error)}`)
     }).finally(() => {
@@ -2575,6 +2504,27 @@ export class CollaborationAdapter implements CollaborationToolHost {
 
   // --- 内部：注册与恢复 -------------------------------------------------
 
+  /** 让宿主在首次读取普通会话目录时就能发现 Skill。业务授权仍由工具逐次核对。 */
+  #registerSkills(): void {
+    const skills = this.#rootService<SkillsService>('skills')
+    if (typeof skills?.register !== 'function') {
+      this.#log('宿主未提供 skills 服务，内置 Skill 未注册，领域工具仍可用')
+      return
+    }
+    for (const skill of this.#skills) {
+      try {
+        const dispose = skills.register({
+          ...skill,
+          source: 'runtime',
+          invocation: { modelInvocable: true, userInvocable: true },
+        })
+        this.#registrations.push(() => this.#disposeOne(dispose))
+      } catch (error) {
+        this.#log(`注册内置 Skill ${skill.name} 失败：${messageOf(error)}`)
+      }
+    }
+  }
+
   #registerTools(): void {
     const tools = this.#rootService<ToolsService>('tools')
     if (tools === undefined || typeof tools.register !== 'function') {
@@ -2621,7 +2571,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
           if (!child) return true
           return when({ agent })
         } })
-        this.#tools.push(() => this.#disposeOne(dispose))
+        this.#registrations.push(() => this.#disposeOne(dispose))
       } catch (error) {
         this.#log(`注册领域工具 ${definition.name} 失败：${messageOf(error)}`)
       }
@@ -2703,7 +2653,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     for (const [sessionId, agent] of this.#agents) {
       const link = this.#links.get(sessionId)
       if (link === undefined) continue
-      void this.#ensureSkill(agent).catch((error: unknown) => this.#log(`注册协作 Skill 异常：${messageOf(error)}`))
       if (applying.has(sessionId)) continue
       if (link.hold === 'held') {
         this.#hold.markHeld(sessionId)
@@ -2750,52 +2699,6 @@ export class CollaborationAdapter implements CollaborationToolHost {
     })
     this.#nativeIntents.set(sessionId, { intentId, task })
     return task
-  }
-
-  /** 同一宿主 Skills 服务的两处读取（属性可能抛错）；失败由调用方降级。 */
-  #skillsServiceOf(ctx: AgentContextLike): SkillsService | undefined {
-    return (typeof ctx.get === 'function' ? ctx.get('skills') : ctx.skills) as SkillsService | undefined
-  }
-
-  async #ensureSkill(agent: CollaborationAgent): Promise<void> {
-    if (this.#disposed) return
-    // 只给「已关联会话」或「已由 Core 登记的子会话」注册；继承历史但没有显式授权的
-    // 子代理不应看到这套方法。
-    if (!this.#links.has(agent.id) && !this.#childLinks.has(agent.id)) return
-    if (this.#skillBusy.has(agent.id)) return
-    const ctx = agent.ctx
-    if (ctx === undefined) return
-    this.#skillBusy.add(agent.id)
-    try {
-      // rc.5 的 ctx.get 保留调用作用域，也能读取未静态注入的服务。
-      const skills = this.#skillsServiceOf(ctx)
-      if (typeof skills?.register === 'function') {
-        // 随包分发的协作说明只注册一次；方法由静态 DSH Skill 承载，不再按会话动态注册。
-        if (this.#skills.length > 0 && !this.#skillDisposers.has(agent.id)) {
-          const disposers: Array<() => void> = []
-          for (const skill of this.#skills) {
-            const dispose = skills.register({
-              ...skill,
-              source: 'runtime',
-              invocation: { modelInvocable: true, userInvocable: true },
-            })
-            disposers.push(() => this.#disposeOne(dispose))
-          }
-          this.#skillDisposers.set(agent.id, () => {
-            for (const dispose of disposers) dispose()
-          })
-        }
-      }
-    } catch (error) {
-      this.#log(`注册领域 Skill 失败（session=${agent.id}）：${messageOf(error)}`)
-      return
-    } finally {
-      this.#skillBusy.delete(agent.id)
-    }
-    // 根注册表会把同名 Skill 暴露到所有会话，也无法跟着单个 Agent 的生命周期卸载。
-    if (this.#skillsSkipped) return
-    this.#skillsSkipped = true
-    this.#log('宿主未提供会话作用域的 skills 服务：领域 Skill 未注册（领域工具仍可用）')
   }
 
   #rootService<T>(name: string): T | undefined {

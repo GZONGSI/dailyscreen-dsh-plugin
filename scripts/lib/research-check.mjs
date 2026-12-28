@@ -51,7 +51,7 @@ async function referenceCandidate(ui, id) {
   await openCandidate(ui, id)
   assert.ok(await poll(() => ui.evaluate(`(() => {
     const root = document.querySelector(${JSON.stringify(SESSION_WORKBENCH_SELECTOR)})
-    const button = root?.querySelector('button[aria-label="附上引用"]')
+    const button = root?.querySelector('button[aria-label="添加到当前会话"]')
     return Boolean(button?.getClientRects().length && !button.disabled)
   })()`), 15_000), `候选 ${id} 的引用入口已打开`)
   const chip = await ui.attachReference()

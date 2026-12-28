@@ -300,7 +300,19 @@ def public(plan, detail=False):
         result["recoverable"] = sum(bool(history.eligible(r)) for r in rows) if plan["status"] not in ACTIVE else 0
         result["items"] = [{k: v for k, v in r.items() if k not in ("objects", "args", "key")} for r in rows]
         result["skipped"] = plan["unchanged"]
+        result["continued"] = bool(plan.get("continuedBy"))
     return result
+
+
+def describe_items(core, records):
+    """只补充可读信息，不改计划、版本或原始动作。"""
+    rows = [row for record in records for row in record["items"]]
+    ids = [r["item"].get("securityId") or r["before"].get("security_id") for r in rows]
+    names = core.catalog.names_for([sid for sid in ids if sid]) if any(ids) else {}
+    for row, sid in zip(rows, ids):
+        if sid and sid in names:
+            row["securityName"] = names[sid]
+        row["reversible"] = row["item"]["action"] not in history.UNSUPPORTED
 
 
 def records(core, sid=None):
@@ -323,6 +335,7 @@ def records(core, sid=None):
                     stamps.append(row.get("committedAt", settled))
                     if plan.get("undo") and not plan.get("endedAt"):
                         stamps.append(row["originalAt"])
+        describe_items(core, results)
         return {"records": results, "expiresInMs": history.expires_in_ms(stamps, now, window)}
 
 
@@ -336,6 +349,8 @@ def state(core, sid, view=None):
                           done=sum("committedAt" in row for row in rows))
         else:
             result = public(plan, True)
+            if result and view == "detail":
+                describe_items(core, [result])
         return dict(mode=get_mode(conn, key), plan=result)
 
 
@@ -434,7 +449,7 @@ def manage(core, request, data):
             if plan and plan["status"] in ACTIVE:
                 raise invalid("请先处理当前计划")
             source = history.original(conn, key, required(data, "planId"), request.now)
-            changes = history.preview(core, source)
+            changes = history.preview(core, conn, source)
             plan = dict(id=uuid.uuid4().hex, key=key, task=request.request_id, mode=mode,
                         source="本人撤销操作", intent="specified", undo=source["id"], changes=changes,
                         unchanged=[], count=len({tuple(r["key"]) for r in changes}), market=None,
@@ -522,7 +537,7 @@ def manage(core, request, data):
                 if market or data.get("items") or data.get("resume"):
                     raise invalid("撤销只能指定唯一原计划")
                 source = history.original(conn, key, required(data, "undo"), request.now)
-                changes = history.preview(core, source, data.get("allowed"))
+                changes = history.preview(core, conn, source, data.get("allowed"))
                 unchanged = []
             elif market:
                 changes, unchanged = [], []

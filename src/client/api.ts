@@ -108,11 +108,12 @@ export type BusinessMode = 'read' | 'smart' | 'auto'
 export interface BusinessState {
   mode: BusinessMode
   plan: null | { id: string; status: string; total: number; done: number; items?: never } | {
-    createdAt: string; recoverable: number; undo?: string; partial?: boolean
+    createdAt: string; recoverable: number; undo?: string; partial?: boolean; continued?: boolean
     id: string; status: string; count: number; total: number; done: number; remaining: number; failed: number
     unchanged: number; source: string; intent: string; error?: string; market?: { full: boolean; securityIds: string[] }
     items: { item: Record<string, unknown>; before: Record<string, unknown>; effect: Record<string, unknown>; after?:unknown
-      requestId: string; committedAt?: string; failure?: string; started?: string; restoredBy?: string; unavailable?: string }[]
+      requestId: string; committedAt?: string; failure?: string; started?: string; restoredBy?: string; unavailable?: string
+      securityName?: string; reversible?: boolean }[]
     skipped: Record<string, unknown>[]
   }
 }
@@ -125,7 +126,7 @@ export async function businessHistory(sessionId?: string) {
 }
 
 export async function businessState(sessionId: string, input?: { op: string; mode?: BusinessMode; planId?: string }, expanded = false) {
-  const path = '/business?sessionId=' + encodeURIComponent(sessionId) + '&view=' + (expanded ? 'composer' : 'summary')
+  const path = '/business?sessionId=' + encodeURIComponent(sessionId) + '&view=' + (expanded ? 'detail' : 'summary')
   return readJson<BusinessState>(await request(path, input ? {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
   } : {}), path)

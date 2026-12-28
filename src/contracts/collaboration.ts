@@ -697,23 +697,47 @@ function scopeKindText(scope: CollaborationScope): string {
   return '候选/观察列表'
 }
 
+const filterLabels: Record<string, string> = {
+  pending: '待归类', later: '稍后处理', dismissed: '暂不关注', cleared: '已清理', observed: '观察中',
+  queue: '队列顺序', code: '证券代码', name: '名称', firstSeenAt: '首次导入日', lastSelectedOn: '最近入选日',
+  sourceCount: '导入次数', state: '归类', close: '收盘价', changePct: '涨跌幅', joined: '加入日期',
+  performance: '观察至今', member: '已加入观察组', nonmember: '未加入观察组', all: '全部',
+  start: '开始', end: '结束', targetDate: '判定日', list: '榜单', horizon: '跟踪期', filters: '筛选',
+  matureOnly: '只看已到期', view: '视图', breakdown: '分组', capacity: '容量', rankBy: '排名依据',
+  direction: '方向', asc: '升序', desc: '降序', query: '搜索', group: '观察组', kind: '类型',
+  sort: '排序', ranking: '排名', conditions: '条件', matched: '符合', changed: '变化',
+}
+
+function appliedConditions(values: object): string {
+  return Object.entries(values).flatMap(([key, value]) => {
+    if (value == null || value === '') return []
+    if (key === 'asc' && typeof value === 'boolean') return [value ? '升序' : '降序']
+    const text = typeof value === 'object' ? appliedConditions(value) : typeof value === 'boolean'
+      ? value ? '是' : '否' : filterLabels[String(value)] ?? String(value)
+    return text ? [(filterLabels[key] ?? key) + ' ' + text] : []
+  }).join('、')
+}
+
 export function filtersText(filters: ScopeFilters | null | undefined): string | null {
   if (filters === null || filters === undefined) return null
   const parts: string[] = []
   if (filters.investment) {
     const f=filters.investment
-    parts.push([f.targetDate,f.version?'v'+f.version:'',f.adjust?'临时试算':f.evaluationId?'原发布':
+    parts.push([f.targetDate,f.version?'v'+f.version:'',f.adjust && Object.keys(f.adjust).length?'临时试算':f.evaluationId?'原发布':
       f.kind==='plan'?'方案':f.kind==='track'?'跟踪记录':'统一回算',f.slice].filter(Boolean).join(' · '))
+    if (f.adjust && Object.keys(f.adjust).length) parts.push('试算参数 ' + appliedConditions(f.adjust))
+    if (f.conditions && appliedConditions(f.conditions)) parts.push(appliedConditions(f.conditions))
   }
   if (filters.importDate) {
     const end = filters.importDateEnd ? ` 至 ${filters.importDateEnd}` : ''
     parts.push(`导入日 ${filters.importDate}${end}`)
   }
-  if (filters.states !== undefined && filters.states.length > 0) parts.push(`状态 ${filters.states.join('/')}`)
+  if (!filters.importDate && filters.importDateEnd) parts.push('导入截至 ' + filters.importDateEnd)
+  if (filters.states?.length) parts.push(filters.states.map(state => filterLabels[state] ?? state).join('、'))
   if (filters.selectionKinds !== undefined && filters.selectionKinds.length > 0) {
     parts.push(filters.selectionKinds.map(kind => kind === 'first' ? '首次导入' : kind === 'repeat' ? '再次导入' : kind).join('/'))
   }
-  if (filters.observation != null && filters.observation !== '') parts.push(`观察关系 ${filters.observation}`)
+  if (filters.observation && filters.observation !== 'all') parts.push(filterLabels[filters.observation] ?? filters.observation)
   if (filters.result != null && filters.result !== '') {
     const label = filters.result === 'dismissed' ? '暂不关注' : filters.result === 'cleared' ? '已清理' : filters.result
     parts.push(`结果 ${label}`)
@@ -726,9 +750,13 @@ export function filtersText(filters: ScopeFilters | null | undefined): string | 
   if (filters.scope === 'unprocessed') parts.push('未处理')
   if (filters.scope === 'processed') parts.push('已处理')
   if (filters.search != null && filters.search !== '') parts.push(`搜索 ${filters.search}`)
-  if (filters.sort != null && filters.sort !== '') parts.push(`排序 ${filters.sort}`)
-  if (filters.groupId != null && filters.groupId !== '') parts.push(`观察组 ${filters.groupId}`)
-  return parts.length === 0 ? null : parts.join('；')
+  if (filters.sort) {
+    const [field, direction] = filters.sort.split(/[:_]/)
+    const column = field === 'observed' ? '观察关系' : filterLabels[field!] ?? field
+    const desc = direction ? direction === 'desc' : field === 'joined'
+    parts.push('按' + column + (desc ? '降序' : '升序'))
+  }
+  return parts.length === 0 ? null : parts.join(' · ')
 }
 
 /** 草稿里列举证券的上限；更多的交给 `dailyscreen_read kind=scope`。 */

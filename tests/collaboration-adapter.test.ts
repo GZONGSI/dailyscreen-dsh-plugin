@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { researchMarketEnabled } from '../src/host/research-market.ts'
@@ -24,6 +24,7 @@ import {
 } from '../src/contracts/collaboration.ts'
 import type { Actor, Command, ExecuteResult, JsonObject, Receipt } from '../src/contracts/protocol.ts'
 import { CollaborationAdapter, type CollaborationAgent, type CollaborationCore } from '../src/host/collaboration.ts'
+import { loadBuiltinSkills } from '../src/host/builtin-skills.ts'
 import { HoldController } from '../src/host/collaboration-hold.ts'
 import type { ToolDefinitionLike } from '../src/host/collaboration-tools.ts'
 
@@ -196,7 +197,6 @@ function fakeAgent(id: string, options: { status?: 'idle' | 'running'; origin?: 
         ...(options.parent === undefined ? {} : { parentSession: options.parent }),
       },
     },
-    ctx: {},
     cancel(cause, cancelOptions) {
       calls.push('cancel')
       agent.cancelCause = cause
@@ -925,106 +925,85 @@ test('首轮工具解析等待真实子会话登记，其他会话的工具可�
   assert.equal(await admitted, true)
 })
 
-test('协作 Skill 只注册给已关联会话或已登记子会话，未登记继承历史的子代理不注册', async () => {
-  function fakeSkills() {
-    const names: string[] = []
-    return {
-      names,
-      service: {
-        register(skill: { name: string }) {
-          names.push(skill.name)
-          return () => {}
-        },
-      },
-    }
-  }
-  const parentSkills = fakeSkills()
-  const registeredSkills = fakeSkills()
-  const strangerSkills = fakeSkills()
-  const { adapter, ctx, handlers: handlersForParent } = makeAdapter({
-    execute: async (input) => {
-      if (input.command.name === 'collaboration.child.register') {
-        return {
-          requestId: input.requestId,
-          status: 'committed',
-          receipt: fakeReceipt(input.requestId),
-          result: {
-            session: { ...fakeSession('none', 'child-registered'), parentSessionId: 'parent-1' },
-            scope: SCOPE,
-          },
-        }
-      }
-      return {
-        requestId: input.requestId,
-        status: 'committed',
-        receipt: fakeReceipt(input.requestId),
-        result: { session: fakeSession('none', 'parent-1') },
-      }
+test('启用即向宿主注册包内新增 Skill，普通会话不必先关联，停用时统一注销', async t => {
+  const pluginRoot = await mkdtemp(join(tmpdir(), 'ds-skills-'))
+  t.after(() => rm(pluginRoot, { recursive: true, force: true }))
+  const dir = join(pluginRoot, 'skills', 'dailyscreen-new-example')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'SKILL.md'), '---\nname: dailyscreen-new-example\ndescription: "新增说明"\n---\n# 指引\n')
+  const registered: unknown[] = []
+  let disposals = 0
+  const ctx = fakeContext({ skills: {
+    register(skill: unknown) {
+      registered.push(skill)
+      return () => { disposals++ }
     },
-  })
-
-  handlersForParent.read = async () => ({ sessions: [fakeSession('none', 'parent-1')] })
-  await adapter.overview()
-  const parent = fakeAgent('parent-1')
-  ;(parent as unknown as { ctx: unknown }).ctx = { skills: parentSkills.service }
-  ctx.emit('agent/created', { agent: parent })
-  await tick()
-  assert.deepEqual(parentSkills.names, ['dailyscreen-collaboration', 'dailyscreen-creation', 'dailyscreen-method-selection-review'], '已关联会话注册 Skill')
-
-  ctx.emit('subagent/start', {
-    runId: 'run-skill', provider: 'native', parentSessionId: 'parent-1', id: 'child-registered', local: true,
-  })
-  await tick()
-  const registeredChild = fakeAgent('child-registered', { origin: 'subagent', parent: 'parent-1' })
-  ;(registeredChild as unknown as { ctx: unknown }).ctx = { skills: registeredSkills.service }
-  ctx.emit('agent/created', { agent: registeredChild })
-  await tick()
-  assert.deepEqual(registeredSkills.names, ['dailyscreen-collaboration', 'dailyscreen-creation', 'dailyscreen-method-selection-review'], '已登记子会话注册 Skill')
-
-  const stranger = fakeAgent('child-stranger', { origin: 'subagent', parent: 'parent-1' })
-  ;(stranger as unknown as { ctx: unknown }).ctx = { skills: strangerSkills.service }
-  ctx.emit('agent/created', { agent: stranger })
-  await Promise.resolve(ctx.emit('agent/pre-step', {
-    agent: stranger,
-    messages: [{ id: 'plain-1', role: 'user', content: [{ type: 'text', text: '普通聊天' }], source: 'user' }],
-    turn: 1,
-    step: 1,
-    signal: new AbortController().signal,
-  }, async () => ({ kind: 'enter', messages: [] })))
-  assert.deepEqual(strangerSkills.names, [], '未登记子代理不注册协作 Skill')
+  } })
+  const { core, calls } = makeCore()
+  const adapter = new CollaborationAdapter({ core, pluginRoot, workerReady: () => false })
+  adapter.start(ctx as never)
+  assert.deepEqual(registered, [{
+    name: 'dailyscreen-new-example', description: '新增说明', content: '# 指引\n',
+    source: 'runtime', invocation: { userInvocable: true, modelInvocable: true },
+  }])
+  assert.deepEqual(calls, [], 'Skill 注册不接触业务数据')
+  const agent = fakeAgent('ordinary')
+  await ctx.emit('agent/created', { agent })
+  ctx.emit('agent/disposed', { agent })
+  assert.equal(registered.length, 1)
+  assert.equal(disposals, 0, '关闭会话不能卸载插件 Skill')
+  adapter.dispose()
+  adapter.dispose()
+  assert.equal(disposals, 1)
 })
 
-test('Cordis 作用域读取 skills 属性抛错时改用 ctx.get 注册协作 Skill', async () => {
-  const names: string[] = []
-  const skills = {
+test('包内清单严格核对声明，运行时单项损坏或宿主拒绝不会阻断其余 Skill', async t => {
+  const pluginRoot = await mkdtemp(join(tmpdir(), 'ds-skills-'))
+  t.after(() => rm(pluginRoot, { recursive: true, force: true }))
+  for (const name of ['broken', 'conflict', 'healthy']) {
+    const dir = join(pluginRoot, 'skills', name)
+    await mkdir(dir, { recursive: true })
+    const declared = name === 'broken' ? 'wrong' : name
+    await writeFile(join(dir, 'SKILL.md'), `---\r\nname: ${declared}\r\ndescription: 示例\r\n---\r\n# 正文\r\n`)
+  }
+  assert.throws(() => loadBuiltinSkills(pluginRoot), /broken.*name/)
+  const logs: string[] = []
+  const active = new Set<string>()
+  const ctx = fakeContext({ skills: {
     register(skill: { name: string }) {
-      names.push(skill.name)
-      return () => {}
+      if (skill.name === 'conflict') throw new Error('注册被拒绝')
+      active.add(skill.name)
+      return { dispose: () => active.delete(skill.name) }
     },
+  } })
+  const adapter = new CollaborationAdapter({ core: makeCore().core, pluginRoot, log: line => logs.push(line) })
+  adapter.start(ctx as never)
+  assert.deepEqual([...active], ['healthy'])
+  assert.ok(logs.some(line => line.includes('broken')))
+  assert.ok(logs.some(line => line.includes('conflict')))
+  adapter.dispose()
+  assert.equal(active.size, 0)
+})
+
+test('研究方法从同一份内置清单按用途选出，协作说明不混入方法或开放复制', async t => {
+  const pluginRoot = await mkdtemp(join(tmpdir(), 'ds-research-skills-'))
+  t.after(() => rm(pluginRoot, { recursive: true, force: true }))
+  for (const name of ['dailyscreen-method-weekly', 'dailyscreen-notes']) {
+    const dir = join(pluginRoot, 'skills', name)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: 新增说明\n---\n# 指引\n`)
   }
-  const { adapter, ctx } = makeAdapter({
-    read: async () => ({ sessions: [fakeSession()] }),
-    execute: async (input) => ({
-      requestId: input.requestId,
-      status: 'committed',
-      receipt: fakeReceipt(input.requestId),
-      result: { session: fakeSession('none', 'session-1') },
-    }),
+  const ctx = fakeContext({
+    sessionController: { resolveAgent: () => ({ agent: { id: 'ordinary', session: { header: { cwd: pluginRoot } } } }) },
   })
-  const agent = fakeAgent('session-1')
-  await adapter.overview()
-  // 真实 Cordis 的 agent 作用域没有注入 skills：读属性会抛错，而 ctx.get 仍能取到宿主服务。
-  ;(agent as unknown as { ctx: unknown }).ctx = {
-    get skills(): never {
-      throw new Error('cannot get property "skills" without inject')
-    },
-    get(name: string) {
-      return name === 'skills' ? skills : undefined
-    },
-  }
-  ctx.emit('agent/created', { agent })
-  await tick()
-  assert.deepEqual(names, ['dailyscreen-collaboration', 'dailyscreen-creation', 'dailyscreen-method-selection-review'], '属性抛错后仍通过 ctx.get 完成注册')
+  const adapter = new CollaborationAdapter({ core: makeCore().core, pluginRoot })
+  adapter.start(ctx as never)
+  t.after(() => adapter.dispose())
+  const methods = await adapter.researchFile({ action: 'list-methods', sessionId: 'ordinary' })
+  assert.deepEqual(methods, [{ name: 'dailyscreen-method-weekly', description: '新增说明' }])
+  await assert.rejects(adapter.researchFile({
+    action: 'copy-method', sessionId: 'ordinary', name: 'dailyscreen-notes',
+  }), { code: 'invalid-input' })
 })
 
 // --- 会话目录与恢复 -----------------------------------------------------
@@ -1036,6 +1015,10 @@ test('会话目录映射宿主 summary，缺少服务时返回空列表与原因
         items: [
           { sessionId: 'live-1', updatedAt: Date.parse('2026-11-20T01:00:00.000Z'), running: true },
           { sessionId: 'idle-1', updatedAt: Date.parse('2026-11-20T00:30:00.000Z'), running: false },
+          { sessionId: 'child', origin: 'subagent' },
+          { sessionId: 'child-2', origin: 'side', parentSessionId: 'live-1' },
+          { sessionId: 'legacy', formatStatus: 'migration-required' },
+          { sessionId: 'sleeping', agentAvailable: false },
         ],
       }
     },
@@ -1064,7 +1047,7 @@ test('会话目录映射宿主 summary，缺少服务时返回空列表与原因
     linked: false,
     held: false,
   })
-  assert.equal(payload.items.some((item) => item.sessionId === 'session-1' && item.linked), true)
+  assert.deepEqual(payload.items.map(item => item.sessionId), ['live-1', 'idle-1', 'sleeping'], '保留休眠会话，排除子会话、失效目标及仅存关联的旧会话')
 
   const without = fakeContext()
   const degraded = new CollaborationAdapter({ core: core.core, pluginRoot: process.cwd() })
@@ -1117,7 +1100,7 @@ test('启动恢复：从 Core overview 读回关联与挂起，并给 live agent
     writes: [],
   }
   const core = makeCore({ read: async (kind) => (kind === 'collaboration.overview' ? overview : {}) })
-  const ctx = fakeContext()
+  const ctx = fakeContext({ sessionController: { list: async () => ({ items: [{ sessionId: 'session-1' }] }) } })
   const adapter = new CollaborationAdapter({
     core: core.core,
     pluginRoot: process.cwd(),

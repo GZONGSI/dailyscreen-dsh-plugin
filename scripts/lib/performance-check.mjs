@@ -187,7 +187,7 @@ export async function verifyCustomPerformance({ check, click, has, fill, fits, c
   )
   await check(
     `const buttonsBySide = [...page.querySelectorAll('.ps-proof')].map(el =>
-      [...el.querySelectorAll('button')].some(b=>/引用到会话|附上只读引用/.test(b.innerText)))
+      [...el.querySelectorAll('button')].some(b=>/添加到会话…|添加到当前会话/.test(b.innerText)))
     return buttonsBySide.length===2 && buttonsBySide.every(Boolean)`,
     'A4 基准与试调各自提供引用入口',
   )

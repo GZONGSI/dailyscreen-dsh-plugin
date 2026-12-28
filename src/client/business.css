@@ -28,15 +28,15 @@
 .ds-mode-arrow { color: var(--ds-muted); transition: transform 120ms ease; }
 .ds-mode-trigger[aria-expanded=true] .ds-mode-arrow { transform: rotate(180deg); }
 @container (max-width: 460px) {
-  .ds-mode-trigger { width: 28px; justify-content: center; padding: 0; }
-  .ds-mode-trigger .ds-mode-text, .ds-mode-trigger .ds-mode-arrow { display: none; }
+  .ds-mode-trigger { justify-content: center; padding: 0 4px; }
+  .ds-mode-trigger:not([data-active]) .ds-mode-text, .ds-mode-trigger .ds-mode-arrow { display: none; }
 }
 .ds-mode-popup {
   position: fixed;
   inset: auto;
   margin: 0;
   box-sizing: border-box;
-  width: min(252px, 100vw - 16px);
+  width: min(352px, 100vw - 16px);
   padding: 4px;
   overflow: auto;
   overscroll-behavior: contain;
@@ -49,7 +49,9 @@
   line-height: 20px;
   text-align: left;
 }
-.ds-mode-popup[data-wide] { width: min(368px, 100vw - 16px); }
+.ds-mode-popup[data-wide] { width: min(398px, 100vw - 16px); }
+.ds-mode-popup:focus { outline: none; }
+.ds-mode-trigger[data-active], .ds-mode-popup .ds-mode-undo { color: var(--ds-accent); }
 .ds-mode-popup button {
   padding: 4px 8px;
   border: none;
@@ -70,7 +72,24 @@
   align-items: center;
   gap: 8px;
   min-height: 34px;
+  text-align: left;
 }
+.ds-mode-row[aria-pressed=true] { background: var(--ds-selected); color: var(--ds-accent); }
+.ds-mode-row svg { flex: none; }
+.ds-mode-popup small { display: block; font-size: var(--ds-size-caption); color: var(--ds-muted); line-height: 1.55; }
+.ds-mode-options { padding: 4px; }
+.ds-mode-options > :is(summary, small) { padding: 8px; }
+.ds-mode-plan { overflow-wrap: anywhere; }
+.ds-mode-plan > strong { font-size: var(--ds-size-section); line-height: 1.45; }
+.ds-mode-items { max-height: min(30vh, 250px); overflow-y: auto; overscroll-behavior: contain; }
+.ds-mode-items:empty { display: none; }
+.ds-mode-plan details { padding: 8px; border-bottom: 1px solid var(--ds-border); }
+.ds-mode-plan details[open] { background: var(--ds-field); border-radius: 8px; }
+.ds-mode-actions { display: flex; align-items: center; gap: 8px; }
+.ds-mode-actions button, .ds-mode-popup .ds-mode-undo { padding: 8px 12px; border: 1px solid var(--ds-border); }
+.ds-mode-popup .ds-mode-primary { background: var(--ds-primary); color: var(--ds-on-accent); }
+.ds-mode-popup .ds-mode-primary:enabled:hover { background: var(--ds-primary-hover); }
+.ds-change-state { color: var(--ds-accent); margin-inline-start: 8px; }
 .ds-mode-row svg:nth-of-type(2) { margin-left: auto; }
 .ds-mode-heading {
   font-size: var(--ds-size-caption);
@@ -92,7 +111,7 @@
 .ds-mode-heading { display: flex; align-items: center; gap: 8px; }
 .ds-mode-heading button { margin: -4px 0 -4px -8px; }
 
-.ds-mode-popup button:focus-visible, .ds-mode-trigger:focus-visible {
+.ds-mode-popup :is(button, summary):focus-visible, .ds-mode-trigger:focus-visible {
   outline: 2px solid var(--ds-accent);
   outline-offset: -2px;
 }

@@ -22,6 +22,7 @@ import type {
 import { filtersText, type ScopeFilters } from '../contracts/collaboration.ts'
 import { fetchPageReference, fixPageReference } from './api.ts'
 import { messageOf } from './error.ts'
+import { currentDraftHasReference, matchReferenceText } from './session-delivery.ts'
 import { button, note, textSize } from './theme.ts'
 
 // --- 宿主服务的结构化切片（不 import 宿主包，避免包解析失败） -------------
@@ -87,7 +88,7 @@ interface InputTriggersLike {
 }
 
 /**
- * 注册 `@` 引用源。这里不提供键入 `@` 的候选：引用由工作台的「附上引用」显式插入，
+ * 注册 `@` 引用源。这里不提供键入 `@` 的候选，用户从工作台选择「添加到会话」，
  * 用户不会靠记忆手打引用 id。源存在的意义是让 chip 可被宿主序列化与恢复。
  * @param ctx - client 根上下文（只用服务查找与依赖注入）。
  * @returns 卸载函数；宿主没有 input-triggers 服务时安静降级。
@@ -107,28 +108,46 @@ export function installReferenceSource(ctx: ReferenceHostContext): () => void {
       onPick: () => undefined,
       openReference: ({ sessionId }, { ref }) => {
         const dialog = document.createElement('dialog')
-        dialog.style.cssText = 'max-width:min(36rem,90vw);max-height:70vh;overflow:auto;border-radius:12px;padding:16px'
+        dialog.style.cssText = 'width:min(32rem,90vw);max-height:72vh;overflow:auto;border-radius:12px;border:1px solid #8896aa66;padding:16px;line-height:1.75;overflow-wrap:anywhere;background:Canvas;color:CanvasText'
+        dialog.setAttribute('aria-label', '核对引用范围')
         const content = document.createElement('div')
         content.style.whiteSpace = 'pre-wrap'
         content.textContent = '读取研究范围…'
         const close = document.createElement('button')
         close.textContent = '关闭'
+        close.style.cssText = 'float:right;cursor:pointer;padding:2px 8px'
+        const heading = document.createElement('strong')
+        heading.textContent = '核对引用范围'
         close.onclick = () => dialog.close()
-        dialog.append(close, content)
+        dialog.append(close, heading, content)
         dialog.onclose = () => dialog.remove()
         document.body.append(dialog)
         dialog.showModal()
         void fetchPageReference(ref).then(({ reference }) => {
           if (sessionId !== reference.sessionId) throw new Error('该引用属于其他会话')
           const { object, conditions, label, fixedAt } = reference
+          heading.textContent = label
+          const members = object.securities?.map(item => item.name + '  ' + item.securityId)
+            ?? conditions.filters?.investment?.securityIds ?? []
           content.textContent = [
-            label, new Date(fixedAt).toLocaleString(),
+            '固定于 ' + new Date(fixedAt).toLocaleString(),
             { 'candidate-list': '候选选区', 'observation-list': '观察列表', 'security-detail': '证券详情',
               investment: '投研中枢 · 只读引用', 'monitoring-rules': '旧规则已退役', 'monitoring-hits': '旧结果已退役' }[conditions.source],
             filtersText(conditions.filters) ?? '',
-            ...(object.snapshot ? [JSON.stringify(object.snapshot,null,2)] : []),
-            ...(object.securities ?? []).map((item, i) => `${i + 1}. ${item.securityId} ${item.name}`),
-          ].join('\n')
+            '这份引用仅供读取，不授予修改权限。',
+            ...(members.length ? ['本次名单 · ' + members.length + ' 只'] : []),
+            ...members.map((name, i) => (i + 1) + '. ' + name),
+          ].filter(Boolean).join('\n')
+          if (object.snapshot) {
+            const details = document.createElement('details')
+            const summary = document.createElement('summary')
+            summary.textContent = '查看原始快照'
+            const raw = document.createElement('pre')
+            raw.style.whiteSpace = 'pre-wrap'
+            raw.textContent = JSON.stringify(object.snapshot, null, 2)
+            details.append(summary, raw)
+            dialog.append(details)
+          }
         }).catch(error => { content.textContent = messageOf(error) })
         return true
       },
@@ -149,7 +168,14 @@ export function installReferenceSource(ctx: ReferenceHostContext): () => void {
   }
   if (typeof ctx.inject === 'function') {
     try {
-      return ctx.inject(['inputTriggers'], register)
+      const source = ctx.inject(['inputTriggers'], register)
+      const display = ctx.inject(['uiConversation'], scope => {
+        const ui = scope.uiConversation as { userText?: { register(rule: {
+          id: string; order: number; match: typeof matchReferenceText
+        }): () => void } }
+        return ui?.userText?.register({ id: 'dailyscreen.reference', order: 20, match: matchReferenceText })
+      })
+      return () => { display?.(); source?.() }
     } catch {
       return () => {}
     }
@@ -159,7 +185,7 @@ export function installReferenceSource(ctx: ReferenceHostContext): () => void {
   return register({ inputTriggers: service })
 }
 
-// --- 工作台里的「附上引用」 ----------------------------------------------
+// --- 工作台里的「添加到当前会话」 ----------------------------------------
 
 /** 工作台可插入引用所需的身份；main 区没有会话时为空。 */
 export interface ReferenceAttachment {
@@ -173,7 +199,7 @@ export interface ReferenceAttachment {
 
 /** 一次附件操作的结果；调用方据此展示失败原因或已插入提示。 */
 export type AttachmentOutcome =
-  | { kind: 'inserted'; reference: { refId: string; label: string } }
+  | { kind: 'inserted' | 'duplicate'; message: string }
   | { kind: 'unavailable'; message: string }
 
 /** 引用的来源页面与已应用条件；构造时只取工作台已显示的筛选。 */
@@ -212,7 +238,8 @@ export function insertNativeReference(attachment: ReferenceAttachment, reference
   if (scope === null || typeof scope.bail !== 'function' || attachment.inputActions === null) return false
   try {
     const span = captured ?? attachment.inputActions.captureInsertion()
-    return scope.bail(scope, 'slash/input-insert-reference', { reference, span }) === true
+    // 选中文字时只在选区之后插入，与主区 addReferences 保持一致。
+    return scope.bail(scope, 'slash/input-insert-reference', { reference, span: { ...span, start: span.end } }) === true
   } catch {
     return false
   }
@@ -250,11 +277,14 @@ export async function attachReference(
   }
   const sidebar = attachment.host?.get?.('sidebarRight') as { mounted?: { getSnapshot?(): unknown } } | undefined
   const current = sidebar?.mounted?.getSnapshot?.()
-  if (fixed.reference.sessionId !== attachment.sessionId || (current !== undefined && current !== attachment.sessionId) ||
-      !insertNativeReference(attachment, reference, span)) {
+  if (fixed.reference.sessionId !== attachment.sessionId || (current !== undefined && current !== attachment.sessionId)) {
+    return { kind: 'unavailable', message: '会话已切换，本次没有添加。请核对当前会话后重试。' }
+  }
+  if (currentDraftHasReference(fixed)) return { kind: 'duplicate', message: '草稿中已有这份引用。' }
+  if (!insertNativeReference(attachment, reference, span)) {
     return { kind: 'unavailable', message: '这次没有插入：输入框正在发送或草稿刚被修改，请再点一次。' }
   }
-  return { kind: 'inserted', reference: { refId: fixed.reference.refId, label: fixed.reference.label } }
+  return { kind: 'inserted', message: '已加入草稿 · ' + fixed.reference.label }
 }
 
 /** 从证券详情构造引用对象；个股详情、监控提示与列表来源共用。 */
@@ -285,7 +315,7 @@ export function securityReferenceTarget(input: {
 }
 
 /**
- * 个股详情里的「附上引用」按钮。只在会话右栏里可用；独立主区说明如何进入会话。
+ * 个股详情里的「添加到当前会话」按钮。只在会话右栏里可用；独立主区说明如何进入会话。
  * @param props - 要固定的证券，以及来源页面的已应用条件。
  */
 export function AttachReferenceButton(props: ({ securityId: string; code: string } | { observationGroupId: string }) & {
@@ -298,8 +328,9 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
 }): React.ReactElement | null {
   const attachment = useReferenceAttachment()
   const [busy, setBusy] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
-  const [inserted, setInserted] = React.useState<string | null>(null)
+  const [notice, setNotice] = React.useState<{ key: string; result: AttachmentOutcome }>()
+  const identity = JSON.stringify([attachment?.sessionId, 'securityId' in props ? props.securityId : props.observationGroupId, props.filters])
+  React.useEffect(() => { setNotice(undefined) }, [identity])
   const alive = React.useRef(true)
   React.useEffect(() => {
     alive.current = true
@@ -313,8 +344,7 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
   const onAttach = async (): Promise<void> => {
     if (busy || !available) return
     setBusy(true)
-    setError(null)
-    setInserted(null)
+    setNotice(undefined)
     const target: ReferenceTarget = 'observationGroupId' in props ? {
       object: { kind: 'observation-group', id: props.observationGroupId, code: null, name: props.name },
       conditions: {
@@ -327,23 +357,23 @@ export function AttachReferenceButton(props: ({ securityId: string; code: string
     const outcome = await attachReference(attachment, target)
     if (!alive.current) return
     setBusy(false)
-    if (outcome.kind === 'inserted') setInserted(outcome.reference.label)
-    else setError(outcome.message)
+    setNotice({ key: identity, result: outcome })
   }
   return (
     <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 2, alignItems: 'flex-start' }}>
       <button
         type="button"
-        aria-label="附上引用"
-          style={props.compact ? { ...button(false), padding: '4px', fontSize: textSize.caption } : button(false)}
+        aria-label="添加到当前会话"
+        style={props.compact ? { ...button(false), padding: '4px', fontSize: textSize.caption } : button(false)}
         disabled={busy || !available}
         aria-description={available ? '把当前对象作为原生引用附到会话输入' : '在会话右栏打开工作台后可附引用'}
         onClick={() => { void onAttach() }}
       >
-        {busy ? '正在附上引用…' : '附上引用'}
+        {busy ? '添加中…' : '添加到当前会话'}
       </button>
-      {inserted === null ? null : <span style={note}>已插入引用「{inserted}」，可在输入框删除。</span>}
-      {error === null ? null : <span role="alert" style={{ ...note, color: 'var(--ds-error)' }}>{error}</span>}
+      {notice?.key === identity && (notice.result.kind === 'unavailable'
+        ? <span role="alert" style={{ ...note, color: 'var(--ds-error)' }}>{notice.result.message}</span>
+        : <span role="status" style={note}>{notice.result.message}</span>)}
       {available ? null : <span style={note}>独立主区没有会话输入；请从会话右栏打开工作台再附引用。</span>}
     </span>
   )

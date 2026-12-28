@@ -1077,7 +1077,6 @@ export function CandidateWorkspace(props: CandidateWorkspaceProps): React.ReactE
                   deliveryFilters(queue),
                 )}
                 disabled={actionBlocked}
-                label={`把选中的 ${selection.size} 只发送到会话`}
                 onDelivered={() => reloadFacts()}
               />
             </>)}

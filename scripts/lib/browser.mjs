@@ -807,7 +807,7 @@ async function verifyMonitoringSurfaces({ label, assert, evaluate, setViewport, 
       }
     }
     await evaluate(`document.querySelectorAll('.ds-research-toolbar button')[1].click()`)
-    const methodReady = await poll(() => evaluate(`document.querySelector('.ds-research-list')?.innerText.includes('dailyscreen-method-selection-review')`), 5000)
+    const methodReady = await poll(() => evaluate(`document.querySelector('.ds-research-list')?.innerText.includes('dailyscreen-method-stock-review')`), 5000)
     assert(methodReady, `${label}：主区可直接访问内置研究方法`)
     if (methodReady) {
       await evaluate(`(() => {
@@ -3785,7 +3785,7 @@ export async function verifyWorkbench({ origin, token, cookie, devRoot, label, r
         assert(candidateName && await poll(() => evaluate(`(() => {
           const detail = document.querySelector('${sidebar} .ds-security-detail')
           return detail?.querySelector('h3')?.textContent.trim() === ${JSON.stringify(candidateName)}
-            && Boolean(detail.querySelector('[aria-label="附上引用"]:enabled'))
+            && Boolean(detail.querySelector('[aria-label="添加到当前会话"]:enabled'))
         })()`), 15_000), `${label}：真实右栏从股票名称进入详情并保留原生引用入口`)
       }
     }

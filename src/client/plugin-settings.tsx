@@ -1,6 +1,6 @@
 import * as React from 'react'
 import * as api from './api.ts'
-import { labels, descriptions } from './business.tsx'
+import { labels, descriptions, OperationHistory } from './business.tsx'
 import { useChartSettings } from './chart-settings.tsx'
 import { defaults, saveLayout } from './chart-preferences.ts'
 import { memoryKeys, remember, PREFETCH, prefetchEnabled, subscribePreferences, writePreference } from './preferences.ts'
@@ -226,6 +226,7 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
         </>}
         {!localError && page === '投研中枢' && <MonitorDisplay side={surface} save={save}/>}
         {['AI 协作','行情数据','投研中枢','数据管理'].includes(page) && <SharedSettings category={page} diagnose={diagnose}/>}
+        {page === 'AI 协作' && <AllOperations />}
         {page === '数据管理' && <Directory />}
         {page === '运行与诊断' && children}
         {!localError && resetTarget && <footer>
@@ -239,4 +240,12 @@ export function PluginSettingsDialog({ page, compact, versionGap, onNavigate, on
     </div>
     <p className="ds-settings-disclaimer" role="note">本插件不提供任何投资建议，股市有风险，投资需谨慎。</p>
   </dialog>
+}
+
+function AllOperations() {
+  const [open, setOpen] = React.useState(false)
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>全部会话操作记录</summary>
+    {open && <OperationHistory />}
+  </details>
 }
