@@ -5,7 +5,7 @@ import { pollValue as poll } from './headless-browser.mjs'
 import { pickMonitoringDates } from './monitoring-calendar.mjs'
 import { tradeDays } from './market-fixture.mjs'
 import { checkOverlap, checkMisses, checkVersions } from './comparison-check.mjs'
-import { verifyCustomPerformance } from './performance-check.mjs'
+import { useTwentyDays, verifyCustomPerformance } from './performance-check.mjs'
 
 export function seedHubSample(python, dataDir) {
   if (
@@ -266,7 +266,9 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     )
     await verifyCustomPerformance({ check, click, has, fill, fits, capture, surface })
     if (surface === 'main') {
-      await click('周')
+      await check(`return !!find('.ds-monitor-date:disabled') && !find('.ds-monitor-head .ds-monitor-seg')`, '原发布锁定单日')
+      await click('区间统计')
+      await pickMonitoringDates(evaluate, '2026-12-21', '2026-12-23', surface)
       await check(`return find('.ds-monitor-head h2')?.textContent === '方案表现' &&
         find('.ds-monitor-date')?.dataset.start === '2026-12-21' && text.includes('回到方案看板')`,
         '从原发布进入周统计并保留来源')
@@ -274,11 +276,11 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       await check(`return text.includes('正在查看历史名单') && text.includes('回到今日关注') &&
         [...page.querySelectorAll('[data-selected=true]')].some(el => el.innerText.includes('兆丰股份'))`,
         '区间统计逐级返回原发布且保留选股')
-      await click('月')
+      await click('区间统计')
+      await pickMonitoringDates(evaluate, '2026-12-01', '2026-12-23', surface)
       await check(`return find('.ds-monitor-date')?.dataset.start==='2026-12-01'
         && find('.ds-monitor-date')?.dataset.end==='2026-12-23'&&!!find('.ps-main-kpis')`,
         'A1 所在月统计不越过原判定日')
-      await click('回到方案看板')
       const custom = await pickMonitoringDates(evaluate, '2026-12-21', '2026-12-23', surface)
       assert(custom?.join('/')==='2026-12-21/2026-12-23', label+' · A1 自定义区间优先')
       await check(`return !!find('.ps-main-kpis') && text.includes('覆盖 2/3 日')`, 'A2 两日发布，一日无发布')
@@ -355,6 +357,7 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       )
       await click('走势墙')
     }
+    if (await run('return !!find(".ds-monitor-date:disabled")')) await click('查看当前结果')
     const applied = await pickMonitoringDates(evaluate, '2026-12-22', undefined, surface)
     assert(applied?.[0] === '2026-12-22', label + ' · ' + surface + ' · 选取前一交易日')
     await click('按当前条件重新筛选')
@@ -432,6 +435,11 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       '按方案保留布局',
     )
     await click('查看当前结果')
+    await check(`return find('.ds-monitor-date')?.dataset.end==='2026-12-22'`,
+      '退出原发布恢复看板原先选择，今日关注仍是 23 日')
+    await pickMonitoringDates(evaluate, '2026-12-23', undefined, surface)
+    await check(`return find('.ds-monitor-date')?.dataset.end==='2026-12-23' &&
+      !find('.db-root[aria-busy=true]') && text.includes('显示 8 只')`, '看板切到 23 日并读回 8 只证券')
     if (surface === 'main') {
       await check(
         `const nav=find('.ih-nav')
@@ -533,6 +541,9 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('查看当前结果')
     await click('统计复盘')
     await click('跟踪复盘')
+    await check(`const r=find('.ds-monitor-date')?.dataset
+      return r?.owner==='review' && Date.parse(r.end)-Date.parse(r.start)===89*86400000 &&
+        find('[aria-label=跟踪观察截止日]')?.value===''`, '跟踪复盘默认近 90 个自然日发起，独立观察至最新')
     await check(
       'return text.includes("12 轮") && text.includes("确认率") && text.includes("已按条件结束 8 轮")',
       '跟踪以 12 个逐股轮次为分母分列结局',
@@ -563,6 +574,10 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('回到批次列表')
     await has('查看本轮')
     await click('方案表现')
+    await check(`const r=find('.ds-monitor-date')?.dataset
+      return r?.owner==='performance' && !r.temporary && r.start==='2026-09-23' && r.end==='2026-12-23'`,
+      '侧栏独立进入方案表现时不继承看板试看的日期和周期')
+    await useTwentyDays({ click, fill, surface })
     if (surface === 'main') await run('find(\'.ih-node [aria-label="展开方案表现"]\')?.click();return true')
     if (surface === 'main') {
       await check(
@@ -681,8 +696,8 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('全部符合')
     await check(`return find('.ps-main-kpis .db-link')?.innerText==='0 / 8'`, 'C2 同期名单为 8 只')
     await click('关联跟踪')
-    await check(`return find('[aria-label=发起起日]')?.value==='2026-12-21' &&
-      find('[aria-label=发起终日]')?.value==='2026-12-23' && text.includes('手动发起 · 候选池回踩 v1')`,'C3 关联真实发起版本')
+    await check(`return find('.ds-monitor-date')?.dataset.start==='2026-12-21' &&
+      find('.ds-monitor-date')?.dataset.end==='2026-12-23' && find('[aria-label=跟踪观察截止日]')?.value==='2026-12-23' && text.includes('手动发起 · 候选池回踩 v1')`,'C3 关联真实发起版本')
     await fill('[aria-label=发起来源]','automatic')
     await has('没有对应的真实批次')
     await fill('[aria-label=发起来源]','manual')

@@ -2309,7 +2309,7 @@ test('首选入口为指标库，在方案目录返回前切到看板仍恢复�
   assert.equal(hub.plan.id, 'second')
 })
 
-test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间进入统计', async t => {
+test('顶部日期按页独立记忆，交易日跳过周末，从看板进入统计不覆盖独立区间', async t => {
   t.after(stubBrowserGlobals())
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react)
@@ -2337,11 +2337,16 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   assert.equal(label(), days[0])
   click('展开统计复盘')
   click('方案表现')
-  assert.equal(board()?.period, 20)
+  assert.equal(board()?.period, 60)
+  click('120日')
   assert.equal(label(), '2026-12-18 至 2026-12-22', '侧栏首次复盘取最近交易日，不继承看板翻到的历史单日')
   click('方案看板')
   assert.equal(label(), days[0])
-  select('2026-12-18', '2026-12-22')
+  assert.ok(!nodes().some(n => n.type === 'button' && elementText(n) === '自定义'))
+  ;(board()?.setView as (n: number) => void)(2)
+  assert.equal(board()?.period, 120)
+  assert.equal(label(), days[0])
+  select('2026-12-18', '2026-12-21')
   assert.equal(board()?.view, 2)
   assert.equal(board()?.start, days[0])
   click('业务统计')
@@ -2351,9 +2356,9 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   assert.deepEqual(business(), { start: ago(29), end: today })
   click('上一周期')
   assert.deepEqual(business(), { start: ago(59), end: ago(30) })
-  click('近 30 日')
+  click('30日')
   assert.deepEqual(business(), { start: ago(29), end: today })
-  click('日')
+  click('今天')
   assert.deepEqual(business(), { start: today, end: today })
   select('2026-10-01', '2026-10-31')
   click('研究成果')
@@ -2365,8 +2370,16 @@ test('顶部日期按页独立记忆，交易日跳过周末，榜单选区间�
   assert.equal(label(), '2026-11-01 至 2026-12-01')
   click('方案表现')
   assert.equal(label(), '2026-12-18 至 2026-12-22')
-  click('周')
+  assert.equal(board()?.period, 120)
+  select(days[1]!, days[2]!)
   assert.equal(label(), '2026-12-21 至 2026-12-22')
+  click('跟踪复盘')
+  assert.equal(label(), ago(89) + ' 至 ' + today)
+  click('全部')
+  click('方案表现')
+  assert.equal(label(), '2026-12-21 至 2026-12-22')
+  click('跟踪复盘')
+  assert.equal(label(), '全部日期')
   click('研究成果')
   assert.equal(label(), '2026-11-07 至 2026-11-08')
   click('全部')
@@ -2436,20 +2449,23 @@ test('窄栏保留日历与监控设置图标，快捷区间以选中的截止�
   assert.deepEqual(nodes().filter(n => n.type === 'button' && n.props?.['aria-current']==='page').map(n=>elementText(n)), ['今日关注'])
   page('方案看板')
   assert.ok(nodes().some(n => n.props?.['aria-label'] === '投研中枢设置'))
+  assert.ok(!shortcuts(dates[5]!).some(n => n.type === 'select'))
+  click(trigger())
+  click(nodes().find(n => n.props?.['aria-label'] === '展开统计复盘')!)
+  page('方案表现')
   const menu = shortcuts('2026-12-21').find(n => n.type === 'select')!
-  ;(menu.props!.onChange as (e: unknown) => void)({ target: { value: '5' } })
+  ;(menu.props!.onChange as (e: unknown) => void)({ target: { value: '20' } })
   assert.equal(board().view, 2)
   assert.equal(trigger().props?.['aria-description'], '2026-12-15 至 2026-12-21')
   assert.equal(trigger().props?.['data-highlight'], true)
-  click(nodes().find(n => n.props?.['aria-label'] === '展开统计复盘')!)
   page('业务统计')
   assert.equal(trigger().props?.['data-highlight'], undefined)
   const recent = trigger().props?.['aria-description']
   assert.match(String(recent), / 至 /)
-  const one = shortcuts('').find(n => n.type === 'select')!
-  ;(one.props!.onChange as (e: unknown) => void)({ target: { value: 'today' } })
+  click(shortcuts('').find(n => elementText(n) === '今天')!)
   assert.equal(trigger().props?.['data-highlight'], true)
-  click(shortcuts('').find(n => elementText(n) === '近 30 日')!)
+  const one = shortcuts('').find(n => n.type === 'select')!
+  ;(one.props!.onChange as (e: unknown) => void)({ target: { value: '30' } })
   assert.equal(trigger().props?.['aria-description'], recent)
   page('研究成果')
   assert.equal(trigger().props?.['aria-description'], '全部日期')
@@ -2517,11 +2533,13 @@ test('原发布切换区间统计可逐级回到原发布和今日关注', async
   const hub = () => draw().find(n => n.props?.onCalendar)!.props!.hub as import('../src/client/hub-model.ts').Hub
   draw()
   await new Promise(resolve => setImmediate(resolve))
-  for (const mode of ['周', '月', '自定义']) {
+  for (const custom of [false, true]) {
     hub().go({ section: 'board', evaluationId: 'daily-a', securityId: '600519.SH', planId: 'selected' }, dates[2])
-    const button = draw().find(n => n.type === 'button' && elementText(n) === mode)!
-    ;(button.props!.onClick as () => void)()
-    if (mode === '自定义') {
+    assert.equal(draw().find(n => n.props?.className === 'ds-monitor-date')?.props?.disabled, true)
+    ;(draw().find(n => n.props?.onCalendar)!.props!.setView as (n: number) => void)(2)
+    if (custom) {
+      const button = draw().find(n => n.type === 'button' && elementText(n) === '自定义')!
+      ;(button.props!.onClick as () => void)()
       const calendar = draw().find(n => n.props?.startInRange)!
       ;(calendar.props!.onApply as (a: string, b: string) => void)(dates[0]!, dates[1]!)
     }
@@ -2534,6 +2552,53 @@ test('原发布切换区间统计可逐级回到原发布和今日关注', async
     hub().back()
     assert.equal(hub().route.section, 'today')
   }
+})
+
+test('公共时间栏按业务模式恢复，跟踪发起区间、观察截止与临时来源分别生效', async t => {
+  t.after(stubBrowserGlobals())
+  const runtime = createHookRuntime()
+  const { MonitoringWorkspace } = await buildWorkbenchModule(runtime.react)
+  const dates = ['2026-12-18', '2026-12-21', '2026-12-22', '2026-12-23']
+  const stub = stubFetch(() => ({ latest: dates[3], dates, plans: [{ id: 'selected' }] }))
+  t.after(stub.restore)
+  const draw = () => collectElements(runtime.render(MonitoringWorkspace, { ...monitorProps, active: true }))
+  const hub = () => draw().find(n => n.props?.onCalendar)!.props!.hub as import('../src/client/hub-model.ts').Hub
+  const bar = () => draw().find(n => n.props?.className === 'ds-monitor-date')?.props
+  const prev = () => (draw().find(n => n.props?.['aria-label'] === '前一交易日')!.props!.onClick as () => void)()
+  draw()
+  await new Promise(resolve => setImmediate(resolve))
+  hub().replace({ section: 'plans' })
+  assert.equal(bar(), undefined)
+  hub().replace({ section: 'plans', detail: 'selected' })
+  prev()
+  hub().replace({ ...hub().route, history: true })
+  assert.equal(bar()?.['data-owner'], 'history')
+  assert.equal(hub().date, dates[3])
+  prev()
+  prev()
+  assert.equal(hub().trialDate, dates[2])
+  hub().replace({ ...hub().route, history: false })
+  assert.equal(hub().date, dates[2])
+  hub().replace({ section: 'review' })
+  const initial = hub().started
+  hub().replace({ section: 'business' })
+  const period = { start: dates[0]!, end: dates[1]! }
+  hub().go({ section: 'performance' }, undefined, period)
+  hub().go({ section: 'review', reviewUntil: dates[2], filter: { pid: 'selected' } }, undefined, period)
+  assert.deepEqual(hub().started, period)
+  assert.equal(hub().date, dates[2])
+  hub().go({ ...hub().route, batchId: 'some-batch' })
+  assert.equal(hub().date, dates[2])
+  assert.deepEqual(hub().started, period)
+  hub().back()
+  hub().back()
+  assert.equal(hub().date, dates[1])
+  assert.equal(bar()?.['data-start'], dates[0])
+  hub().back()
+  assert.equal(bar()?.['data-owner'], 'business')
+  hub().replace({ section: 'review' })
+  assert.deepEqual(hub().started, initial)
+  assert.equal(hub().date, dates[3])
 })
 
 test('投研侧栏各层标题单击开合，互不收起，折叠再打开保留子项状态', async t => {

@@ -20,6 +20,7 @@ type Section = keyof typeof SECTIONS
 
 interface Props {
   active: boolean
+  onMode?: (mode: 'local' | 'workspace' | null) => void
   range?: { start: string; end: string } | null
   factsToken: number
 }
@@ -138,6 +139,9 @@ export function ResearchWorkspace(props: Props): React.ReactElement {
   const [showLocal, setShowLocal] = React.useState(false)
   const [savedMethods, setSavedMethods] = React.useState<LocalResearchFile[]>([])
   const local = sessionId === null || showLocal
+  React.useLayoutEffect(() => {
+    props.onMode?.(section === 'methods' || editing ? null : local ? 'local' : 'workspace')
+  }, [section, local, editing, props.onMode])
   const picker = React.useRef<HTMLInputElement>(null)
   const [preview, setPreview] = React.useState<{ id: string; text: string } | null>(null)
   async function collect(source: Parameters<typeof importLocalResearch>[0]) {

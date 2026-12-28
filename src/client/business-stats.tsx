@@ -48,11 +48,10 @@ import type { Catalog } from './hub-model.ts'
 import { BusinessOverview, SamePeriod, type OpenPeriod } from './business-overview.tsx'
 import { BusinessRecords } from './business-records.tsx'
 import { BatchDialog } from './security-evidence.tsx'
+import { businessDays } from './hub-time.ts'
 
 /** 明细每页条数；与 Core 默认页一致。 */
 const DETAIL_PAGE = 50
-/** 默认看最近 30 天。 */
-export const BUSINESS_DAYS = 30
 const GRANULARITY_LABELS: Record<StatsGranularity, string> = {
   day: '日',
   week: '周',
@@ -203,7 +202,7 @@ function coverageLine(label: string, coverage: { complete: boolean; note: string
 }
 
 export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
-  const startDate = props.range?.start ?? props.prefill?.startDate ?? shiftDate(beijingToday(), 1 - BUSINESS_DAYS)
+  const startDate = props.range?.start ?? props.prefill?.startDate ?? shiftDate(beijingToday(), 1 - businessDays)
   const endDate = props.range?.end ?? props.prefill?.endDate ?? beijingToday()
   const [granularity, setGranularity] = React.useState<StatsGranularity>('day')
   const [domain, setDomain] = React.useState<Domain>(props.onPeriod?'overview':'import')

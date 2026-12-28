@@ -120,7 +120,8 @@ function PlanEditor({ hub, initial }: { hub: Hub; initial: PlanDraft }) {
   const [child, setChild] = React.useState<Source>()
   const [error, setError] = React.useState('')
   const [busy, setBusy] = React.useState(false)
-  const [preview, setPreview] = React.useState<Preview>()
+  const [trial, setPreview] = React.useState<Preview>()
+  const preview = (trial?.targetDate ?? '') === hub.date ? trial : undefined
   const receipt = React.useRef<HTMLDivElement>(null)
   React.useLayoutEffect(() => {
     if (preview || error) receipt.current?.scrollIntoView({ block: 'nearest' })
@@ -485,7 +486,8 @@ export function PlanLibrary({ hub }: { hub: Hub }) {
             )}
             <PlanControls hub={hub} plan={current} />
           </article>
-          <PlanInspection key={current.id + ':' + current.version} hub={hub} rule={rule} plan={current} />
+          <PlanInspection key={current.id + ':' + current.version}
+            hub={route.history ? { ...hub, date: hub.trialDate ?? hub.date } : hub} rule={rule} plan={current} />
         </div>
       </div>
     )

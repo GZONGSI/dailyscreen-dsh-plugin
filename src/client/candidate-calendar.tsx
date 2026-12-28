@@ -23,6 +23,7 @@ export function CandidateCalendar(props: {
   end: string | null
   latest: string | undefined
   rangeSupported: boolean
+  singleOnly?: boolean
   tradingDays?: readonly string[]
   publishedDates?: readonly string[]
   startInRange?: boolean
@@ -117,11 +118,11 @@ export function CandidateCalendar(props: {
     : draft.start === draft.end ? draft.start : draft.start + ' 至 ' + draft.end
 
   return <>
-    <div className="ds-filter-switch" role="group" aria-label="日期选择方式">
+    {!props.singleOnly && <div className="ds-filter-switch" role="group" aria-label="日期选择方式">
       <button type="button" aria-pressed={mode === 'single'} onClick={() => changeMode('single')}>单日</button>
       <button type="button" aria-pressed={mode === 'range'} disabled={!props.rangeSupported}
         onClick={() => changeMode('range')}>区间</button>
-    </div>
+    </div>}
     <div className="ds-candidate-calendar-nav">
       <button type="button" aria-label="上个月" onClick={() => stepMonth(-1)}>‹</button>
       <input type="number" min={1} max={9999} aria-label="年份" value={yearInput}
@@ -155,10 +156,10 @@ export function CandidateCalendar(props: {
         >{index + 1}</button>
       })}
     </div>
-    {trading && <p className="ds-date-legend"><span data-evaluation="已发布">本榜已发布</span>区间查看规则统计</p>}
+    {trading && props.publishedDates && <p className="ds-date-legend"><span data-evaluation="已发布">本榜已发布</span></p>}
     {props.evaluated && <p className="ds-date-legend"><span data-evaluation="已评估">已评估</span><span data-evaluation="待评估">待评估</span></p>}
     <p className="ds-candidate-calendar-summary" aria-live="polite">{summary}</p>
-    {props.rangeSupported ? null : <p>切换到新版运行版本后可使用区间和本周。入口在「插件设置 → 运行与诊断」。</p>}
+    {props.rangeSupported || props.singleOnly ? null : <p>切换到新版运行版本后可使用区间和本周。入口在「插件设置 → 运行与诊断」。</p>}
     <div className="ds-candidate-tool-footer">
       {props.quickActions ? props.quickActions(draft.end || draft.start) : <>
         {!trading && <div className="ds-candidate-date-presets">

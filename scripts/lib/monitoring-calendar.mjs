@@ -13,10 +13,10 @@ export function pickMonitoringDates(evaluate, start, end = start, surface = 'mai
     const dates = ${JSON.stringify(start === end ? [start] : [start, end])}
     // 会话窄栏用「最新」和快捷区间代替重置，两个入口都可以切回单日再选。
     const reset = button('重置') ?? button('单日')
-    reset.click()
+    reset?.click()
     await tick()
     // 窄栏自然日没有重置，切到区间会沿用单日作为起点。先选第一日再切换。
-    const keepFirst = dates.length > 1 && !button('重置') && !panel.querySelector('.ds-date-legend')
+    const keepFirst = dates.length > 1 && !button('重置') && trigger.dataset.owner !== 'performance'
     if (dates.length > 1 && !keepFirst) button('区间').click()
     await tick()
     for (const date of dates) {

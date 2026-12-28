@@ -11,7 +11,7 @@ test('主区、右栏独立保存监控偏好，只有选择记忆位置时读�
     removeItem:(key:string)=>{delete store[key]},
   })})
   try {
-    saveMonitor('main',{...monitorDefaults,limit:4,period:30,horizons:[30,5,5]})
+    saveMonitor('main',{...monitorDefaults,limit:4,period:120,horizons:[30,5,5]})
     saveSurfacePreference('monitor-board','abc','main')
     saveSurfacePreference('daily-layout-abc','1','main')
     saveSurfacePreference('daily-layout-abc','2','session')
@@ -23,9 +23,9 @@ test('主区、右栏独立保存监控偏好，只有选择记忆位置时读�
     assert.deepEqual(readMonitor('main').horizons,[5,30])
     assert.deepEqual(readMonitor('session'),monitorDefaults)
     store[preferenceKey('remember-display')]='off'
-    assert.equal(readMonitor('main').period,20)
+    assert.equal(readMonitor('main').period,60)
     assert.equal(readMonitor('main').limit,4)
-    assert.equal(readMonitor('main',true).period,30)
+    assert.equal(readMonitor('main',true).period,120)
     assert.equal(readMonitor('session').limit,3)
     delete store[preferenceKey('remember-display')]
     store[preferenceKey('monitor','session')]='{"horizons":[99],"page":"prototype","layout":5,"period":-1,"limit":5}'

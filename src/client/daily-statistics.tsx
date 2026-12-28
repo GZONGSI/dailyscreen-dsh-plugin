@@ -153,9 +153,11 @@ function Basis({ hub, report, change }: { hub: Hub; report: Report; change: Chan
               {
                 section: 'review',
                 planId: hub.plan.id,
-                filter: { pid: hub.plan.id, startedFrom: report.start, startedTo: report.end },
+                filter: { pid: hub.plan.id },
+                reviewUntil: report.targetDate,
               },
-              report.targetDate,
+              undefined,
+              { start: report.start, end: report.end },
             )
           }
         >

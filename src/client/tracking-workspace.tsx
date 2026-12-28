@@ -667,7 +667,7 @@ function ReviewBatches({
   const size = 8
   const page = Math.min(route.page ?? 0, Math.max(0, Math.ceil(groups.length / size) - 1))
   function open(batchId: string, status = '') {
-    hub.go({ section: 'review', batchId, filter: { ...route.filter, status } })
+    hub.go({ section: 'review', batchId, reviewUntil: route.reviewUntil, filter: { ...route.filter, status } })
   }
   return (
     <section className="ih-list ih-batches">
@@ -740,8 +740,6 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
     stage = '',
     pid = route.detail === 'plan' ? (route.planId ?? '') : '',
     expiry = '',
-    startedFrom = '',
-    startedTo = '',
     source = '',
   } = route.filter ?? {}
   const page = route.page ?? 0
@@ -763,7 +761,7 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
     securityId: route.batchId ? undefined : route.securityId,
     brief: true,
     focus: route.batchId ? route.securityId : undefined,
-    ...(review ? { startedFrom, startedTo, source, planId: pid } : {}),
+    ...(review ? { startedFrom: hub.started?.start, startedTo: hub.started?.end, source, planId: pid } : {}),
   })
   React.useEffect(() => {
     if (route.track || !hub.date) return
@@ -931,43 +929,25 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
       <header className="ih-head ih-heading">
         <div>
           <p>
-            {review && '观察至 '}
-            {hub.date} · {subset.length} 轮 · {new Set(subset.map((r) => r.securityId)).size} 只证券 ·{' '}
+            {!review && hub.date + ' · '}{subset.length} 轮 · {new Set(subset.map((r) => r.securityId)).size} 只证券 ·{' '}
             {new Set(subset.map((r) => r.batchId)).size} 批
           </p>
         </div>
-        {review && !route.batchId && (
+        {review && (
           <div className="ih-actions ih-review-range">
             <label>
-              发起区间{' '}
-              <input
-                aria-label="发起起日"
-                type="date"
-                value={startedFrom}
-                max={startedTo || hub.date}
-                onChange={(e) => apply({ startedFrom: e.target.value })}
-              />
+              观察至
+              <select aria-label="跟踪观察截止日" value={route.reviewUntil || ''}
+                onChange={e => hub.replace({ ...route, reviewUntil: e.target.value || undefined, page: 0, selectedId: undefined })}>
+                <option value="">最新 · {hub.catalog.latest}</option>
+                {[...hub.catalog.dates].reverse().map(day => <option key={day}>{day}</option>)}
+              </select>
             </label>
-            <label>
-              至{' '}
-              <input
-                aria-label="发起终日"
-                type="date"
-                value={startedTo}
-                min={startedFrom}
-                onChange={(e) => apply({ startedTo: e.target.value })}
-              />
-            </label>
-            <select aria-label="发起来源" value={source} onChange={(e) => apply({ source: e.target.value })}>
+            {!route.batchId && <select aria-label="发起来源" value={source} onChange={(e) => apply({ source: e.target.value })}>
               <option value="">全部来源</option>
               <option value="manual">手动发起</option>
               <option value="automatic">自动发起</option>
-            </select>
-            <button aria-label="全部发起日与来源" aria-description="清除发起区间和来源限制"
-              disabled={!startedFrom && !startedTo && !source}
-              onClick={() => apply({ startedFrom: '', startedTo: '', source: '' })}>
-              重置
-            </button>
+            </select>}
           </div>
         )}
         <div className="ih-actions">

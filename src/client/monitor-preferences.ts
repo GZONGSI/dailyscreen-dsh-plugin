@@ -1,4 +1,5 @@
 import { keys } from './daily-model.ts'
+import { intervals, performanceDays } from './hub-time.ts'
 import { preferenceKey, remember, writePreference, type PreferenceSurface } from './preferences.ts'
 
 export const monitorPages = {daily:'选股监控', creation:'策略工坊', business:'统计复盘', research:'研究成果'}
@@ -7,7 +8,7 @@ export const periods = [5, 10, 20, 30, 60, 120]
 export const customGroup = '@custom'
 export const monitorDefaults = {
   view: 0, chartDays: 0,
-  period: 20, replay: false, horizons: [5, 10, 20],
+  period: performanceDays, replay: false, horizons: [5, 10, 20],
   limit: 3, order: [] as string[], customOrder: [] as string[], hidden: [] as string[],
 }
 export type MonitorPreferences = typeof monitorDefaults
@@ -25,7 +26,7 @@ export function readMonitor(surface: PreferenceSurface, includeDisplay = remembe
     return {
       view: data.view===1 || data.view===2 ? data.view : 0,
       chartDays: [20,60,120,250].includes(data.chartDays) ? data.chartDays : 0,
-      period: periods.includes(data.period) ? data.period : 20,
+      period: intervals.performance.includes(data.period) ? data.period : performanceDays,
       replay: data.replay===true,
       horizons: horizons.length ? horizons : monitorDefaults.horizons,
       ...boards,
@@ -41,7 +42,7 @@ export function monitorChoice(field:'board'|'page', surface:PreferenceSurface) {
 
 export function saveMonitor(side:PreferenceSurface, value?:MonitorPreferences) {
   if (!value) {
-    for (const key of ['monitor-board','monitor-page']) localStorage.removeItem(preferenceKey(key,side))
+    for (const key of ['monitor-board','monitor-page','hub-dates']) localStorage.removeItem(preferenceKey(key,side))
     const prefix = preferenceKey('daily-layout-')
     for (const key of Object.keys(localStorage)) {
       if ((key.startsWith(prefix) || key.startsWith(preferenceKey('daily-sort-')) || key.startsWith(preferenceKey('daily-widths-'))) && key.endsWith('.session') === (side==='session')) localStorage.removeItem(key)

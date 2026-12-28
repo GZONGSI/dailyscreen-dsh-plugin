@@ -77,6 +77,15 @@
     white-space: nowrap;
   }
   & .ih-day + .ds-monitor-range { margin-left: 0; }
+  & .ih-time-kind {
+    color: var(--ds-muted);
+    font-size: var(--ds-size-secondary);
+    white-space: nowrap;
+  }
+  & .ds-monitor-date[data-temporary] {
+    color: var(--ds-accent);
+    background: var(--ds-selected);
+  }
   & .ds-monitor-range {
     font-variant-numeric: tabular-nums;
   }

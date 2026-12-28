@@ -105,6 +105,8 @@ export type Catalog = {
 }
 export type Location = {
   section: Section
+  history?: boolean
+  reviewUntil?: string
   performance?: PerformanceOptions
   planId?: string
   securityId?: string
@@ -137,8 +139,10 @@ export type Hub = {
   plan: Plan
   route: Location
   date: string
+  started?: { start: string; end: string } | null
+  trialDate?: string
   refresh: number
-  go: (location: Location, date?: string) => void
+  go: (location: Location, date?: string, range?: { start: string; end: string }) => void
   replace: (location: Location, date?: string) => void
   back: () => void
   showList: () => void

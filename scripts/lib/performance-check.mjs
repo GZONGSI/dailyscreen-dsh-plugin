@@ -1,3 +1,11 @@
+export async function useTwentyDays({ click, fill, surface }) {
+  if (surface === 'main') await click('20日')
+  else {
+    await click('选择截止交易日')
+    await fill('[aria-label="快捷区间"]', '20')
+  }
+}
+
 /** 在同一份 267 股原发布上核对统计，不写入试调参数。 */
 export async function verifyCustomPerformance({ check, click, has, fill, fits, capture, surface }) {
   // 重新聚焦会回读当前业务事实。回读期间不能打开旧样本，也不能丢失尚未应用的输入。
@@ -31,9 +39,11 @@ export async function verifyCustomPerformance({ check, click, has, fill, fits, c
     `return find('.ps [aria-label="统计依据"]')?.value==='' &&
     find('.ps [aria-label="观察截止日"]')?.value==='2026-12-23' &&
     text.includes('回到方案看板') && text.includes('方案 v1 · 规则 v1') &&
+    find('.ds-monitor-date')?.dataset.temporary==='true' && text.includes('覆盖 2/60 日') &&
     find('.ps-main-kpis') && !find('.db-evaluate')`,
     'A1 从原发布查看同一方案的历史表现',
   )
+  await useTwentyDays({ click, fill, surface })
   await click('全部符合')
   await check(
     `return find('.ps-main-kpis .db-link')?.innerText==='0 / 8'

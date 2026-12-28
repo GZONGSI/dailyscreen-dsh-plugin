@@ -5,7 +5,7 @@ import type { TrackSource } from './tracking-model.ts'
 import { TrackingWorkspace } from './tracking-workspace.tsx'
 import { StudioLibrary } from './studio-workspace.tsx'
 import { DailyBoards } from './daily-boards.tsx'
-import { BUSINESS_DAYS, BusinessStats } from './business-stats.tsx'
+import { BusinessStats } from './business-stats.tsx'
 import { ResearchWorkspace } from './research-workspace.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import { CandidateCalendar } from './candidate-calendar.tsx'
@@ -14,7 +14,6 @@ import { HubIcon } from './hub-icons.tsx'
 import { HubNavigation } from './hub-navigation.tsx'
 import {
   monitorChoice,
-  periods as recentPeriods,
   readMonitor,
   saveMonitor,
   type MonitorPreferences,
@@ -37,16 +36,14 @@ import { TodayWorkspace } from './today-workspace.tsx'
 import { PlanLibrary } from './hub-plans.tsx'
 import { messageOf } from './error.ts'
 
-type RangeMode = 'day' | 'week' | 'month' | 'custom' | number
-type Selection = { anchor: string; mode: RangeMode; start?: string }
-type ScrollPosition = { selector: string; top: number; left: number }
-type Visit = { route: Location; date: Selection; view: number; scroll: ScrollPosition[] }
-const scrollAreas = ['', '.ih-metric-directory', '.ih-samples', '.ih-details', '.db-quotes', '.db-wall', '.db-split aside', '.db-split article', '.bs-table', '.ps-periods']
-type Range = { start: string; end: string }
-const periods = { day: '日', week: '周', month: '月', custom: '自定义' } as const
-const naturalDefault: Selection = { anchor: '', mode: 'day' }
-const businessDefault: Selection = { anchor: '', mode: BUSINESS_DAYS }
+import {
+  dateRange, defaultDates, intervals, readDates, shiftSelection, single, timeMode, trading, unlimited, writeDates,
+  type ResearchMode, type Selection,
+} from './hub-time.ts'
 
+type ScrollPosition = { selector: string; top: number; left: number }
+type Visit = { route: Location; temporary?: Selection; view: number; scroll: ScrollPosition[] }
+const scrollAreas = ['', '.ih-metric-directory', '.ih-samples', '.ih-details', '.db-quotes', '.db-wall', '.db-split aside', '.db-split article', '.bs-table', '.ps-periods']
 export interface MonitoringWorkspaceProps {
   surface: PreferenceSurface
   trackRequest?: TrackSource
@@ -62,46 +59,8 @@ export interface MonitoringWorkspaceProps {
   /** 工作台其它区域的忙碌状态；只用于禁用会写业务事实的入口。 */
   busy?: boolean
 }
-function shiftDate(value: string, days: number): string {
-  const date = new Date(`${value}T00:00:00Z`)
-  if (Number.isNaN(date.getTime())) return value
-  date.setUTCDate(date.getUTCDate() + days)
-  return date.toISOString().slice(0, 10)
-}
-
-function weekRange(anchor: string): { start: string; end: string } {
-  const date = new Date(`${anchor}T00:00:00Z`)
-  if (Number.isNaN(date.getTime())) return { start: anchor, end: anchor }
-  const start = shiftDate(anchor, -((date.getUTCDay() + 6) % 7))
-  return { start, end: shiftDate(start, 6) }
-}
-
-function monthRange(anchor: string): { start: string; end: string } {
-  const first = `${anchor.slice(0, 7)}-01`
-  const date = new Date(`${first}T00:00:00Z`)
-  if (Number.isNaN(date.getTime())) return { start: anchor, end: anchor }
-  date.setUTCMonth(date.getUTCMonth() + 1, 0)
-  return { start: first, end: date.toISOString().slice(0, 10) }
-}
-
 function rangeLabel(start: string, end: string): string {
   return start === end ? start : `${start} 至 ${end}`
-}
-
-function naturalRange({ anchor, mode, start }: Selection): Range {
-  const end = anchor || beijingDate()
-  if (typeof mode === 'number') return { start: shiftDate(end, 1 - mode), end }
-  if (mode === 'week') return weekRange(end)
-  if (mode === 'month') return monthRange(end)
-  return { start: mode === 'custom' && start ? start : end, end }
-}
-
-function adjacent(range: Range, mode: RangeMode, step: number): Selection {
-  if (typeof mode === 'number') return { anchor: shiftDate(range.end, step * mode), mode }
-  const edge = step < 0 ? range.start : range.end
-  if (mode !== 'custom') return { anchor: shiftDate(edge, step), mode }
-  const length = (Date.parse(range.end) - Date.parse(range.start)) / 86400000 + 1
-  return { start: shiftDate(range.start, length * step), anchor: shiftDate(range.end, length * step), mode }
 }
 
 export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
@@ -198,16 +157,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const [today, setToday] = React.useState<{ day: string; refresh: number; count: number }>()
   const last = React.useRef<Partial<Record<PageId, Section>>>({})
   const stats = section === 'performance'
-  const daily = page === 'daily' || stats || section === 'review' || page === 'creation'
   const activeBoard = section === 'board' || stats
   const plan = catalog?.plans?.find((p) => p.id === route.planId) ?? catalog?.plans?.[0]
-  const boardDefault: Selection = { anchor: '', mode: options.period }
-  const [dates, setDates] = React.useState<Record<PageId, Selection>>({
-    daily: boardDefault,
-    creation: naturalDefault,
-    business: businessDefault,
-    research: naturalDefault,
-  })
+  const [dates, setDates] = React.useState(() => readDates(surface))
+  const [researchMode, setResearchMode] = React.useState<ResearchMode>('local')
+  // 来源页带入的区间只存在于这次浏览链中，返回或从侧栏重新进入时恢复自主选择。
+  const [temporary, setTemporary] = React.useState<Selection>()
+  const owner = timeMode(route, researchMode)
+  const dateKey = owner ?? (section === 'research' ? 'local' : 'today')
   const [view, setView] = React.useState(options.view)
   function rememberDisplay(patch: Partial<MonitorPreferences>) {
     setOptions((prev) => ({ ...prev, ...patch }))
@@ -225,17 +182,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       const from = section === 'board' ? boardReview.current : {}
       const performance = actual ? originalHistory(from) : from
       go({ section: 'performance', planId: plan?.id, performance })
-      // 返回保留看板判定日，下一次快捷入口沿用最近选择的交易日数。
-      setDates((prior) => ({ ...prior, daily: { anchor: prior.daily.anchor, mode: options.period } }))
     }
     if (next !== 2 && stats) go({ section: 'board', planId: plan?.id })
     setView(next)
     if (next !== 2) rememberDisplay({ view: next })
   }
   React.useEffect(() => setView(options.view), [options.view])
-  React.useEffect(() => {
-    setDates((prev) => ({ ...prev, daily: { anchor: prev.daily.anchor, mode: options.period } }))
-  }, [options.period])
   const [calendar, setCalendar] = React.useState<Pick<Board, 'latest' | 'dates' | 'publishedDates'>>({
     latest: null,
     dates: [],
@@ -263,11 +215,38 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     }
   }, [props.active, props.factsToken, refresh])
   const [popup, setPopup] = React.useState<'date' | 'range' | null>(null)
-  const selection = dates[daily ? 'daily' : page]
-  const mode = daily && !stats ? 'day' : selection.mode
-  const business = naturalRange(dates.business)
-  const research = dates.research.anchor ? naturalRange(dates.research) : null
-  const cutoff = dates.daily.anchor || calendar.latest || ''
+  const days = calendar.dates
+  const latest = calendar.latest || ''
+  const todayDate = beijingDate()
+  const daily = trading(dateKey)
+  const locked = !!route.evaluationId
+  const rangeAllowed = dateKey in intervals
+  const shortcuts = rangeAllowed ? intervals[dateKey as keyof typeof intervals] : []
+  const selection = temporary ?? dates[dateKey]
+  const range = dateRange(dateKey, selection, days, todayDate)
+  const cutoff = section === 'review' ? route.reviewUntil || latest
+    : route.track ? temporary?.anchor || latest
+    : daily && owner ? range?.end || latest : latest
+  const business = dateRange('business', dates.business, days, todayDate)!
+  const research = researchMode && dateRange(researchMode, dates[researchMode], days, todayDate)
+  const start = stats ? range?.start || cutoff : cutoff
+  const period = stats && typeof selection.mode === 'number' ? selection.mode : 0
+  const label = !range ? '全部日期' : !range.end ? '暂无交易日' : rangeLabel(range.start, range.end)
+  const dateTitle = locked ? '原发布' : ({
+    today: '查看日', board: '判定日', tracking: '观察至', plans: '试算日', history: '历史名单',
+    rules: '试算日', metrics: '验证日', performance: '判定区间', business: '业务区间', review: '发起区间',
+    local: '收录时间', workspace: '更新时间',
+  })[dateKey]
+  const defaultSelection = defaultDates()[dateKey]
+  const reset = daily ? '最新' : dateKey === 'business' ? '今天' : '全部'
+  const resetSelection = stats ? { mode: options.period, anchor: '' } : daily || dateKey === 'business' ? single : unlimited
+  function quickPeriod(n: number, day = '') {
+    const anchor = day && day !== range?.end ? day : temporary ? selection.anchor : ''
+    choose({ mode: n, anchor })
+  }
+  const highlighted = !!selection.anchor || (!daily && selection.mode !== defaultSelection.mode)
+  const previousDate = shiftSelection(dateKey, selection, days, todayDate, -1)
+  const nextDate = shiftSelection(dateKey, selection, days, todayDate, 1)
   function guard(next: () => void) {
     if (dirty.current) setLeaving(() => next)
     else next()
@@ -278,11 +257,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     setPopup(null)
     // 刚打开工作台时目录可能尚未返回。切换分区也保留已记住的方案身份。
     setRoute({ ...next, planId: next.planId || plan?.id || route.planId })
-    if (date) setDates((old) => ({ ...old, daily: { ...old.daily, anchor: date } }))
-    // 侧栏与方案库从复盘自身的区间开始。看板下钻、同期方案和显式返回各自带日期。
-    else if (next.section === 'performance' && !stats && !next.performance) {
-      const saved = visits.current.performance?.current.date
-      setDates((old) => ({ ...old, daily: saved ?? boardDefault }))
+    if (date) {
+      setTemporary({ mode: 'day', anchor: date })
+    } else if (timeMode(next, researchMode) !== owner || (locked && !next.evaluationId)) {
+      setTemporary(undefined)
     }
     if (next.section === 'board' && next.planId) saveSurfacePreference('monitor-board', next.planId, surface)
   }
@@ -294,11 +272,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
         scroll.push({ selector, top: el.scrollTop, left: el.scrollLeft })
       }
     }
-    return { route, date: dates.daily, view, scroll }
+    return { route, temporary, view, scroll }
   }
   function rememberPage(current: Visit) {
     // 只保留本次工作台内的浏览状态。未保存的编辑和待确认的跟踪不能从侧栏重新进入。
-    if (route.edit || route.source || route.track) return
+    if (route.edit || route.source || route.track || temporary) return
     last.current[page] = section
     // 临时参数只跟随显式下钻与返回，侧栏再次进入时需要重新核对。
     const saved = (visit: Visit) => {
@@ -312,14 +290,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   }
   function restorePage(saved: Visit) {
     replace(saved.route)
-    if (saved.route.section !== 'business' && saved.route.section !== 'research') {
-      setDates((old) => ({ ...old, daily: saved.date }))
-    }
+    setTemporary(saved.temporary)
     if (saved.route.section === 'board') setView(saved.view)
     previousScroll.current = saved.scroll
     viewport.current?.scrollTo?.(0, 0)
   }
-  function go(next: Location, date?: string) {
+  function go(next: Location, date?: string, interval?: { start: string; end: string }) {
     guard(() => {
       const current = snapshot()
       rememberPage(current)
@@ -330,8 +306,19 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       if (review && section === 'board' && !route.evaluationId && next.performance?.originId) {
         current.route = { ...route, resumeId: next.performance.originId }
       }
-      setStack(drill ? [...stack.slice(-19), { ...current, date: { ...dates.daily, anchor: cutoff } }] : [])
+      setStack(drill ? [...stack.slice(-19), current] : [])
       replace(next, date)
+      if (interval) {
+        setTemporary({ mode: 'custom', start: interval.start, anchor: interval.end })
+      } else if (review && section === 'board') {
+        const length = dates.performance.mode
+        setTemporary({ mode: typeof length === 'number' ? length : options.period, anchor: cutoff })
+      } else if (next.section === 'review' && section !== 'review' && next.batchId) {
+        setTemporary(unlimited)
+        setRoute(old => ({ ...old, reviewUntil: cutoff }))
+      } else if (!date && (next.evaluationId || next.track || (next.section === 'tracking' && next.batchId && section !== 'tracking'))) {
+        setTemporary({ mode: 'day', anchor: cutoff })
+      }
       if (next.section === 'board' && view === 2) setView(1)
       viewport.current?.scrollTo?.(0, 0)
     })
@@ -346,13 +333,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   }
   function navigate(next: Section, restore = false) {
     const target = restore ? last.current[parent(next)] ?? next : next
-    if (target === section && !route.edit && !route.source && !route.track) return
+    if (target === section && !temporary && !route.edit && !route.source && !route.track) return
     guard(() => {
       rememberPage(snapshot())
       const saved = visits.current[target]
       setStack(saved?.stack ?? [])
       if (saved) return restorePage(saved.current)
       viewport.current?.scrollTo?.(0, 0)
+      setTemporary(undefined)
       replace({ section: target })
     })
   }
@@ -363,6 +351,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       const list = !next.detail && parent(next.section) === 'creation' && lists.current[next.section]
       if (list) return restorePage(list)
       viewport.current?.scrollTo?.(0, 0)
+      setTemporary(undefined)
       replace(next)
     })
   }
@@ -379,6 +368,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       replace,
       reload,
       date: cutoff,
+      started: section === 'review' ? range : undefined,
+      trialDate: dates.plans.anchor || latest,
       refresh: refresh + (props.factsToken ?? 0),
       guard: (value) => {
         dirty.current = value
@@ -392,107 +383,52 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     acceptedTrack.current = track
     go({ section: 'tracking', track }, track.start ?? catalog.latest ?? undefined)
   }, [props.active, props.trackRequest, catalog])
-  const days = calendar.dates
-  const index = days.indexOf(cutoff)
-  const period = dates.daily.mode
-  // 规则统计只看截止交易日及以前。日历上的周、月不向后扩展到未来。
-  const first = !cutoff
-    ? ''
-    : period === 'week'
-      ? weekRange(cutoff).start
-      : period === 'month'
-        ? monthRange(cutoff).start
-        : period === 'custom'
-          ? dates.daily.start || cutoff
-          : cutoff
-  const start =
-    typeof period === 'number'
-      ? days[Math.max(0, index - period + 1)] || cutoff
-      : days.find((day) => day >= first && day <= cutoff) || cutoff
-  const range = daily ? { start: stats ? start : cutoff, end: cutoff } : page === 'business' ? business : research
-  const label = !range ? '全部日期' : !range.end ? '暂无交易日' : rangeLabel(range.start, range.end)
-  const reset = daily ? '最新' : page === 'business' ? `近 ${BUSINESS_DAYS} 日` : '全部'
-  const defaultDates = daily ? boardDefault : page === 'business' ? businessDefault : naturalDefault
-  const highlighted = daily
-    ? !!cutoff && (cutoff !== calendar.latest || (stats && mode !== boardDefault.mode))
-    : page === 'business'
-      ? mode !== BUSINESS_DAYS || business.end !== beijingDate()
-      : !!research
   function choose(value: Selection) {
-    setDates((prev) => ({ ...prev, [daily ? 'daily' : page]: value }))
-    // 区间选择可能同时进入方案表现，只重置留在原页面的单日定位。
-    if (route.evaluationId || route.resumeId || (section === 'board' && route.version) || section === 'today') {
-      setRoute((current) => current.section === section ? {
-        ...current, evaluationId: undefined, resumeId: undefined, page: 0,
-        ...(section === 'board' ? { version: undefined, slice: undefined, securityId: undefined } : {}),
-      } : current)
+    if (!owner || locked) return
+    if (temporary) setTemporary(value)
+    else {
+      const next = { ...dates, [owner]: value }
+      setDates(next)
+      writeDates(surface, next)
+      if (stats && typeof value.mode === 'number') rememberDisplay({ period: value.mode })
+    }
+    if (section === 'board' && (route.resumeId || route.version)) {
+      setRoute({ ...route, resumeId: undefined, version: undefined, tab: undefined, slice: undefined, securityId: undefined, page: 0 })
+    } else if (section === 'today' || section === 'tracking' || section === 'review' || stats) {
+      setRoute({
+        ...route, page: 0, selectedId: undefined,
+        ...(section === 'today' ? { securityId: undefined } : {}),
+        ...(stats && route.performance ? { performance: { ...route.performance, observe: undefined, notice: undefined } } : {}),
+      })
     }
     setPopup(null)
   }
-  function chooseMode(next: RangeMode, anchor = selection.anchor) {
-    if (daily && !stats && next === 'day') return
-    if (next === 'custom') {
-      setPopup('range')
-      return
-    }
-    if (daily && !stats) switchView(2)
-    if (daily && typeof next === 'number') rememberDisplay({ period: next })
-    choose({ anchor: daily ? anchor : anchor || beijingDate(), mode: next })
+  function applyDates(from: string | null, to: string | null) {
+    if (!from) return choose(defaultSelection)
+    if (rangeAllowed && to && to !== from) return choose({ anchor: to, mode: 'custom', start: from })
+    choose({ anchor: from, mode: 'day' })
   }
   function quickActions(day: string) {
-    // 沿用最新交易日时继续跟随后续收盘，手动选中的历史截止日才固定下来。
-    const anchor = day && day !== range?.end ? day : selection.anchor
     return (
       <>
-        <button type="button" onClick={() => choose(defaultDates)}>
+        <button type="button" onClick={() => choose(resetSelection)}>
           {reset}
         </button>
-        <select
+        {rangeAllowed && <select
           aria-label="快捷区间"
           value=""
           onChange={(e) => {
             const value = e.target.value
-            if (value === 'today') return choose(naturalDefault)
-            chooseMode(value === 'week' || value === 'month' ? value : Number(value), anchor)
+            if (value === 'today') return choose(single)
+            quickPeriod(Number(value), day)
           }}
         >
-          <option value="" disabled hidden>
-            快捷区间
-          </option>
-          {!daily && page === 'business' && <option value="today">今天</option>}
-          <option value="week">所在周</option>
-          <option value="month">所在月</option>
-          {daily &&
-            recentPeriods.map((n) => (
-              <option key={n} value={n}>
-                近 {n} 个交易日
-              </option>
-            ))}
-        </select>
+          <option value="" disabled hidden>快捷区间</option>
+          {!daily && dateKey !== 'business' && <option value="today">今天</option>}
+          {shortcuts.map(n => <option key={n} value={n}>近 {n} {daily ? '个交易日' : '日'}</option>)}
+        </select>}
       </>
     )
-  }
-  function applyDates(from: string | null, to: string | null) {
-    if (!from) return choose(defaultDates)
-    if (to) {
-      if (daily && !stats && to === from) return choose({ ...selection, anchor: from })
-      if (daily) switchView(2)
-      return choose({ anchor: to, mode: 'custom', start: from })
-    }
-    if (!daily || stats) return choose({ anchor: from, mode: 'day' })
-    choose({
-      ...selection,
-      anchor: from,
-      start: selection.start && selection.start > from ? from : selection.start,
-    })
-  }
-  function step(by: number) {
-    if (!range) return
-    if (!daily) return choose(adjacent(range, mode, by))
-    const next = days[index + by]
-    if (!next) return
-    const custom = selection.mode === 'custom' ? days[Math.max(0, days.indexOf(start) + by)] : undefined
-    choose({ ...selection, anchor: next, start: custom })
   }
   return (
     <div ref={root} className="ds-monitor-page" role="region" aria-label="投研中枢" hidden={!props.active}>
@@ -501,7 +437,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       )}
       <div className="ih-shell" data-rail={rail} data-mode={modeNav}>
         <HubNavigation hub={hub} page={page} section={section} options={options}
-          today={today && today.day === cutoff && today.refresh === hub?.refresh ? today.count : undefined}
+          today={today && today.day === (dates.today.anchor || latest) && today.refresh === hub?.refresh ? today.count : undefined}
           mode={modeNav} drawer={props.active && !wide && drawer}
           toggle={() => wide ? setFolded(!folded) : setDrawer(!drawer)}
           navigate={navigate} select={selectObject} onSettings={props.onSettings}/>
@@ -513,21 +449,22 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                 <HubIcon name="panel" size={18}/>
               </button>}
               <h2>{sections[section]}</h2>
-              {narrow && (daily || page === 'business') && (
+              {owner && narrow && (
                 <span className="ih-day">
                   {range && range.start !== range.end && range.start.slice(0, 4) === range.end.slice(0, 4)
                     ? rangeLabel(range.start, range.end.slice(5))
                     : label}
                 </span>
               )}
-              <div className="ds-monitor-range">
+              {owner && <div className="ds-monitor-range" aria-label={dateTitle}>
+                {!narrow && <span className="ih-time-kind">{dateTitle}{temporary && !locked && ' · 临时'}</span>}
                 <div className="ds-monitor-steps">
                   {!narrow && (
                     <button
                       type="button"
                       aria-label={daily ? '前一交易日' : '上一周期'}
-                      disabled={daily ? index <= 0 : !range}
-                      onClick={() => step(-1)}
+                      disabled={locked || !previousDate}
+                      onClick={() => previousDate && choose(previousDate)}
                     >
                       ‹
                     </button>
@@ -541,8 +478,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                     data-end={range?.end}
                     aria-expanded={!!popup}
                     aria-haspopup="dialog"
-                    disabled={daily && !cutoff}
+                    disabled={locked || (daily && !cutoff)}
                     aria-description={label}
+                    data-owner={owner}
+                    data-temporary={!!temporary || undefined}
                     onClick={() => setPopup(popup ? null : 'date')}
                   >
                     <svg
@@ -566,9 +505,10 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                         start={range?.start || null}
                         end={range?.end || null}
                         latest={daily ? (calendar.latest ?? undefined) : beijingDate()}
-                        rangeSupported
+                        rangeSupported={rangeAllowed}
+                        singleOnly={!rangeAllowed}
                         tradingDays={daily ? days : undefined}
-                        publishedDates={daily ? calendar.publishedDates : undefined}
+                        publishedDates={section === 'board' ? calendar.publishedDates : undefined}
                         quickActions={narrow ? quickActions : undefined}
                         startInRange={popup === 'range'}
                         onApply={applyDates}
@@ -580,51 +520,27 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                       <button
                         type="button"
                         aria-label={daily ? '后一交易日' : '下一周期'}
-                        disabled={daily ? index < 0 || index >= days.length - 1 : !range}
-                        onClick={() => step(1)}
+                        disabled={locked || !nextDate}
+                        onClick={() => nextDate && choose(nextDate)}
                       >
                         ›
                       </button>
-                      <button type="button" onClick={() => choose(defaultDates)}>
-                        {reset}
-                      </button>
+                      {!locked && <button type="button" onClick={() => choose(resetSelection)}>{reset}</button>}
                     </>
                   )}
                 </div>
-                {!narrow && (!daily || activeBoard) && (
-                  <div className="ds-monitor-seg" role="group" aria-label="汇总周期">
-                    {(Object.keys(periods) as (keyof typeof periods)[]).map((value) => (
-                      <button
-                        key={value}
-                        type="button"
-                        aria-pressed={mode === value}
-                        disabled={daily && !cutoff}
-                        aria-description={daily && !stats && value !== 'day' ? '查看区间统计' : undefined}
-                        onClick={() => chooseMode(value)}
-                      >
-                        {periods[value]}
-                      </button>
+                {!narrow && rangeAllowed && (
+                  <div className="ds-monitor-seg" role="group" aria-label="快捷周期">
+                    {shortcuts.map(n => (
+                      <button key={n} type="button" disabled={daily && !cutoff}
+                        aria-pressed={selection.mode === n}
+                        onClick={() => quickPeriod(n)}>{n}日</button>
                     ))}
+                    <button type="button" aria-pressed={selection.mode === 'custom'}
+                      disabled={daily && !cutoff} onClick={() => setPopup('range')}>自定义</button>
                   </div>
                 )}
-                {!narrow && stats && (
-                  <select
-                    aria-label="统计范围"
-                    aria-description="按交易日选择最近区间"
-                    value={typeof mode === 'number' ? mode : ''}
-                    onChange={(e) => chooseMode(Number(e.target.value))}
-                  >
-                    <option value="" disabled hidden>
-                      快捷区间
-                    </option>
-                    {recentPeriods.map((n) => (
-                      <option key={n} value={n}>
-                        近 {n} 日
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
+              </div>}
             </div>
             {problem && (
               <div role="alert">
@@ -676,23 +592,22 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                     && (stack[i + 1]?.route ?? route).section === 'performance')}
                   keepComparison={stack.some(s=>s.route.tab==='compared') ||
                     (!stats && visits.current.performance?.current.route.tab === 'compared')}
-                  day={dates.daily.anchor}
+                  day={section === 'board' ? selection.anchor : ''}
                   view={stats ? 2 : view === 2 ? 1 : view}
                   setView={switchView}
                   reviewSource={boardReview}
                   rememberDisplay={rememberDisplay}
-                  period={typeof period === 'number' ? period : 0}
+                  period={period}
                   start={start}
                   onCalendar={receiveCalendar}
-                  onLatest={() => choose(boardDefault)}
+                  onLatest={() => choose(single)}
                 />
               </div>
               <div hidden={section !== 'business'}>
                 <BusinessStats
                   catalog={catalog}
                   onPeriod={(planId,start,end,notice)=>{
-                    go({section:'performance',planId,performance:{notice}},end)
-                    setDates(prev=>({...prev,daily:{mode:'custom',start,anchor:end}}))
+                    go({ section: 'performance', planId, performance: { notice } }, undefined, { start, end })
                   }}
                   active={props.active && section === 'business'}
                   factsToken={props.factsToken ?? 0}
@@ -703,6 +618,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
               <div hidden={page !== 'research'}>
                 <ResearchWorkspace
                   range={research}
+                  onMode={setResearchMode}
                   active={props.active && page === 'research'}
                   factsToken={props.factsToken ?? 0}
                 />

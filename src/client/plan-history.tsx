@@ -65,10 +65,10 @@ function Changes({ row, names, hub }: { row: Result; names: History['names']; hu
 }
 
 export function PlanHistory({ hub, plan }: { hub: Hub; plan: Plan }) {
-  const [open, setOpen] = React.useState(false)
+  const open = !!hub.route.history
   return (
     <section className="ih-plan-history">
-      <button aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button aria-expanded={open} onClick={() => hub.replace({ ...hub.route, history: !open })}>
         <HubIcon name="tracking" />
         历史名单
         <HubIcon name="next" size={14} />
