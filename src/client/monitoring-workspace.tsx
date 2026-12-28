@@ -5,7 +5,7 @@ import type { TrackSource } from './tracking-model.ts'
 import { TrackingWorkspace } from './tracking-workspace.tsx'
 import { StudioLibrary } from './studio-workspace.tsx'
 import { DailyBoards } from './daily-boards.tsx'
-import { BusinessStats } from './business-stats.tsx'
+import { BUSINESS_DAYS, BusinessStats } from './business-stats.tsx'
 import { ResearchWorkspace } from './research-workspace.tsx'
 import { ToolbarPopup } from './toolbar-popup.tsx'
 import { CandidateCalendar } from './candidate-calendar.tsx'
@@ -45,6 +45,7 @@ const scrollAreas = ['', '.ih-metric-directory', '.ih-samples', '.ih-details', '
 type Range = { start: string; end: string }
 const periods = { day: '日', week: '周', month: '月', custom: '自定义' } as const
 const naturalDefault: Selection = { anchor: '', mode: 'day' }
+const businessDefault: Selection = { anchor: '', mode: BUSINESS_DAYS }
 
 export interface MonitoringWorkspaceProps {
   surface: PreferenceSurface
@@ -89,12 +90,14 @@ function rangeLabel(start: string, end: string): string {
 
 function naturalRange({ anchor, mode, start }: Selection): Range {
   const end = anchor || beijingDate()
+  if (typeof mode === 'number') return { start: shiftDate(end, 1 - mode), end }
   if (mode === 'week') return weekRange(end)
   if (mode === 'month') return monthRange(end)
   return { start: mode === 'custom' && start ? start : end, end }
 }
 
 function adjacent(range: Range, mode: RangeMode, step: number): Selection {
+  if (typeof mode === 'number') return { anchor: shiftDate(range.end, step * mode), mode }
   const edge = step < 0 ? range.start : range.end
   if (mode !== 'custom') return { anchor: shiftDate(edge, step), mode }
   const length = (Date.parse(range.end) - Date.parse(range.start)) / 86400000 + 1
@@ -202,7 +205,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const [dates, setDates] = React.useState<Record<PageId, Selection>>({
     daily: boardDefault,
     creation: naturalDefault,
-    business: naturalDefault,
+    business: businessDefault,
     research: naturalDefault,
   })
   const [view, setView] = React.useState(options.view)
@@ -276,6 +279,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     // 刚打开工作台时目录可能尚未返回。切换分区也保留已记住的方案身份。
     setRoute({ ...next, planId: next.planId || plan?.id || route.planId })
     if (date) setDates((old) => ({ ...old, daily: { ...old.daily, anchor: date } }))
+    // 侧栏与方案库从复盘自身的区间开始。看板下钻、同期方案和显式返回各自带日期。
+    else if (next.section === 'performance' && !stats && !next.performance) {
+      const saved = visits.current.performance?.current.date
+      setDates((old) => ({ ...old, daily: saved ?? boardDefault }))
+    }
     if (next.section === 'board' && next.planId) saveSurfacePreference('monitor-board', next.planId, surface)
   }
   function snapshot(): Visit {
@@ -403,11 +411,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       : days.find((day) => day >= first && day <= cutoff) || cutoff
   const range = daily ? { start: stats ? start : cutoff, end: cutoff } : page === 'business' ? business : research
   const label = !range ? '全部日期' : !range.end ? '暂无交易日' : rangeLabel(range.start, range.end)
-  const reset = daily ? '最新' : page === 'business' ? '今天' : '全部'
+  const reset = daily ? '最新' : page === 'business' ? `近 ${BUSINESS_DAYS} 日` : '全部'
+  const defaultDates = daily ? boardDefault : page === 'business' ? businessDefault : naturalDefault
   const highlighted = daily
-    ? !!cutoff && (cutoff !== calendar.latest || (stats && mode !== 'day' && mode !== boardDefault.mode))
+    ? !!cutoff && (cutoff !== calendar.latest || (stats && mode !== boardDefault.mode))
     : page === 'business'
-      ? mode !== 'day' || business.end !== beijingDate()
+      ? mode !== BUSINESS_DAYS || business.end !== beijingDate()
       : !!research
   function choose(value: Selection) {
     setDates((prev) => ({ ...prev, [daily ? 'daily' : page]: value }))
@@ -435,7 +444,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     const anchor = day && day !== range?.end ? day : selection.anchor
     return (
       <>
-        <button type="button" onClick={() => choose(daily ? boardDefault : naturalDefault)}>
+        <button type="button" onClick={() => choose(defaultDates)}>
           {reset}
         </button>
         <select
@@ -443,12 +452,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
           value=""
           onChange={(e) => {
             const value = e.target.value
+            if (value === 'today') return choose(naturalDefault)
             chooseMode(value === 'week' || value === 'month' ? value : Number(value), anchor)
           }}
         >
           <option value="" disabled hidden>
             快捷区间
           </option>
+          {!daily && page === 'business' && <option value="today">今天</option>}
           <option value="week">所在周</option>
           <option value="month">所在月</option>
           {daily &&
@@ -462,7 +473,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     )
   }
   function applyDates(from: string | null, to: string | null) {
-    if (!from) return choose(daily ? boardDefault : naturalDefault)
+    if (!from) return choose(defaultDates)
     if (to) {
       if (daily && !stats && to === from) return choose({ ...selection, anchor: from })
       if (daily) switchView(2)
@@ -574,7 +585,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                       >
                         ›
                       </button>
-                      <button type="button" onClick={() => choose(daily ? boardDefault : naturalDefault)}>
+                      <button type="button" onClick={() => choose(defaultDates)}>
                         {reset}
                       </button>
                     </>

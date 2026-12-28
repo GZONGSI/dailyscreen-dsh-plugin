@@ -632,6 +632,11 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('返回单方案统计')
     await click('业务统计')
     await click('业务概览')
+    if (surface === 'session') await check(`const range=find('.ds-monitor-date')?.dataset
+      const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date())
+      return range?.end===today && Date.parse(today)-Date.parse(range.start)===29*86400000 &&
+        page.querySelectorAll('[aria-label=业务分期记录] tbody tr').length===30`,
+      'C1 首次打开业务统计即按含今天的近 30 个自然日读取')
     const dates=await pickMonitoringDates(evaluate,'2026-12-19','2026-12-23',surface)
     assert(dates?.join('/')==='2026-12-19/2026-12-23',label+' · C2 周末开始的业务区间')
     await check(`const week=buttons.find(b=>b.closest('[aria-label=统计粒度]')&&b.textContent.trim()==='周')

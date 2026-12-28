@@ -76,10 +76,13 @@ function useReport(ruleKey: string, input: object, refresh: number) {
   }
 }
 
-function Indicators({ report, open }: { report: Report; open: OpenGroup }) {
+function Indicators({ report, open, hub }: { report: Report; open: OpenGroup; hub: Hub }) {
   const h = report.primary
   const r = report.performance[h]!
   const total = r.count + r.excludedIds.length
+  const pending = total > 0 && r.excluded['未到期'] === total
+  const canExtend = hub.catalog.latest && report.targetDate < hub.catalog.latest
+  const missingHistory = !hub.route.performance?.version && report.days.slice(0, -h).some(d => d.missing)
   const metrics = [
     ['有效 / 总数', r.count + ' / ' + total, report.list, total],
     ['涨跌中位', fmt(r.median, '%', true), h + ':valid', r.count],
@@ -105,7 +108,7 @@ function Indicators({ report, open }: { report: Report; open: OpenGroup }) {
           </div>
         ))}
       </div>
-      {(r.excludedIds.length > 0 || !total || !r.relativeCount) && (
+      {(r.excludedIds.length > 0 || !total || !r.relativeCount) && report.days.some(d => !d.missing) && (
         <div className="db-tools ps-exclusions">
           {r.excludedIds.length > 0 && (
             <button className="db-link" onClick={() => open('未到期与排除', h + ':excludedIds')}>
@@ -113,7 +116,14 @@ function Indicators({ report, open }: { report: Report; open: OpenGroup }) {
             </button>
           )}
           {!total && <span>所选名单没有样本，可更换名单或清除筛选。</span>}
-          {!!total && !r.count && <span>尚无完整窗口。可延长截止日或仅看到期区间。</span>}
+          {pending && (
+            <span>
+              样本判定后均未满 {h} 个交易日。
+              {canExtend ? '可将观察截止日延长至最新。' : missingHistory
+                ? '可按版本回算更早的未发布日期。'
+                : '可扩大判定区间或等待后续行情。'}
+            </span>
+          )}
           {!!r.count && !r.relativeCount && <span>缺少完整范围基准，仍计入绝对表现。</span>}
         </div>
       )}
@@ -134,6 +144,7 @@ function Basis({ hub, report, change }: { hub: Hub; report: Report; change: Chan
         <span>观察至 {report.targetDate}</span>
         <small>
           覆盖 {covered}/{report.days.length} 日
+          {!options.version && covered < report.days.length && ` · ${report.days.length - covered} 日未发布`}
         </small>
         <button
           className="db-link"
@@ -179,7 +190,7 @@ function Basis({ hub, report, change }: { hub: Hub; report: Report; change: Chan
           </details>
           {!options.version && (
             <button className="db-link" onClick={() => change({ version: plan.version })}>
-              按此版本回算
+              全区间回算 v{plan.version}
             </button>
           )}
         </div>
@@ -190,7 +201,14 @@ function Basis({ hub, report, change }: { hub: Hub; report: Report; change: Chan
           {pointer ? '历史实际采用 ' + pointer : '不在本次区间内或没有生效发布'}。返回看板仍可查看原份。
         </small>
       )}
-      {!covered && <p>区间没有可用发布，可切换统一回算。</p>}
+      {!covered && !options.version && (
+        <div className="db-line">
+          <span>区间内没有正式发布。可用当前方案回算，结果仅供复盘。</span>
+          <button className="db-link" onClick={() => change({ version: hub.plan.version })}>
+            全区间回算 v{hub.plan.version}
+          </button>
+        </div>
+      )}
       {Array.from(new Set(report.warnings)).map((w) => (
         <p key={w}>{w}</p>
       ))}
@@ -495,7 +513,7 @@ export function DailyStatistics({ hub, period, start, horizons, rememberDisplay,
             </>
           ) : (
             <>
-              <Indicators report={report} open={open} />
+              <Indicators report={report} open={open} hub={hub} />
               <PeriodTrend report={report} open={open} options={options} change={change} />
               <Outcomes report={report} open={open} />
               <Grouping hub={hub} report={report} open={open} change={change} />

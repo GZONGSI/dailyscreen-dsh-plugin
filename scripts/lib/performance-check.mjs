@@ -37,7 +37,8 @@ export async function verifyCustomPerformance({ check, click, has, fill, fits, c
   await click('全部符合')
   await check(
     `return find('.ps-main-kpis .db-link')?.innerText==='0 / 8'
-    && text.includes('未到期 8') && text.includes('覆盖 2/')`,
+    && text.includes('未到期 8') && text.includes('覆盖 2/20 日 · 18 日未发布')
+    && text.includes('样本判定后均未满 5 个交易日') && text.includes('全区间回算 v1')`,
     'A2 同日更正只计算生效的一份，已发布零命中与未发布分开',
   )
   await check(

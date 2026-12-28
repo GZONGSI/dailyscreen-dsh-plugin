@@ -572,11 +572,14 @@ async function verifyMonitoringAndStats({ origin, cookie, label, assert, evaluat
     return 'clicked'
   })()`)
   assert(statsOpened === 'clicked', `${label}：监控页「业务统计」页签可点击`)
-  // 监控样本是历史行情，导入与观察动作则在本轮发生；明确选中本轮的业务日期。
+  // 在操作日历前验证默认值，避免手动选区间掩盖首次只查今天的问题。
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
   const startDay = new Date(Date.parse(today) - 29 * 86400000).toISOString().slice(0, 10)
-  const applied = await pickMonitoringDates(evaluate, startDay, today)
-  assert(applied?.[0] === startDay && applied[1] === today, `${label}：业务统计通过共享日历选择最近 30 天`)
+  const applied = await poll(() => evaluate(`(() => {
+    const range = document.querySelector('[data-dailyscreen-surface="main"] .ds-monitor-date')?.dataset
+    return range?.start === '${startDay}' && range.end === '${today}'
+  })()`), 5000)
+  assert(applied === true, `${label}：业务统计首次读取含今天的最近 30 个自然日`)
   const statsReady = await poll(() => evaluate(`(() => {
     const panel = document.querySelector('[aria-label="业务统计"]')
     if (panel === null) return false
