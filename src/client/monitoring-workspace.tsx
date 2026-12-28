@@ -502,7 +502,13 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                 <HubIcon name="panel" size={18}/>
               </button>}
               <h2>{sections[section]}</h2>
-              {narrow && daily && <span className="ih-day">{cutoff}</span>}
+              {narrow && (daily || page === 'business') && (
+                <span className="ih-day">
+                  {range && range.start !== range.end && range.start.slice(0, 4) === range.end.slice(0, 4)
+                    ? rangeLabel(range.start, range.end.slice(5))
+                    : label}
+                </span>
+              )}
               <div className="ds-monitor-range">
                 <div className="ds-monitor-steps">
                   {!narrow && (
@@ -651,6 +657,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                 <DailyBoards
                   {...props}
                   narrow={narrow}
+                  showPlanPicker={!rail}
                   hub={hub}
                   options={options}
                   active={props.active && activeBoard && !!hub}

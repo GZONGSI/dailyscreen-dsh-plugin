@@ -611,14 +611,19 @@
 .dailyscreen-workbench .ds-monitor-page .ih.ih-compare {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 8px;
   & .ih-head {
     margin: 0;
   }
+  & .ih-comparison-heading {
+    justify-content: flex-start;
+    gap: 8px 16px;
+    & > button { margin-left: auto; }
+  }
   & .ih-comparison-options {
-    padding: 16px;
+    padding: 12px;
     display: grid;
-    gap: 12px;
+    gap: 8px;
     grid-template-columns: minmax(0, 1fr);
   }
   & .ih-comparison-plans {
@@ -656,7 +661,7 @@
   }
   & .ih-comparison-options .ih-head {
     border-top: var(--ih-line);
-    padding-top: 12px;
+    padding-top: 8px;
   }
   & .ih-comparison-options .ih-head > p {
     flex: 1 1 280px;
@@ -774,8 +779,21 @@
     }
   }
 }
+@container daily (min-width: 541px) {
+  .dailyscreen-workbench .ds-monitor-page .ih.ih-compare .ih-comparison-options[data-versions] .ih-fields {
+    grid-template-columns: 1.6fr 1fr 1fr;
+    & label { grid-column: auto; }
+    &:has(> :only-child), &:has(> :nth-child(2):last-child) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+}
 @container daily (max-width:540px) {
   .dailyscreen-workbench .ds-monitor-page .ih.ih-compare {
+    & .ih-comparison-heading > .ps {
+      order: 1;
+      width: 100%;
+    }
     & .ih-comparison-options,
     & .ih-comparison-summary,
     & .ih-comparison-row {

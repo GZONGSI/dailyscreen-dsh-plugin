@@ -266,25 +266,25 @@ export function PlanComparison({
   }
   return (
     <div className="ih ih-board-head ih-compare">
-      <div className="ih-head">
+      <div className="ih-head ih-comparison-heading">
         <h2>方案比较</h2>
+        <div className="ps">
+          <div className="db-tools ps-tabs" role="group" aria-label="方案比较视图">
+            {Object.entries({ coverage: '覆盖与重叠', misses: '漏选分析', versions: '参数与版本对照' }).map(
+              ([id, title]) => (
+                <button key={id} aria-pressed={id === view} onClick={() => switchView(id)}>
+                  {title}
+                </button>
+              ),
+            )}
+          </div>
+        </div>
         <button onClick={back}>
           <HubIcon name="prev" size={15} />
           返回单方案统计
         </button>
       </div>
-      <div className="ps">
-        <div className="db-tools ps-tabs" role="group" aria-label="方案比较视图">
-          {Object.entries({ coverage: '覆盖与重叠', misses: '漏选分析', versions: '参数与版本对照' }).map(
-            ([id, title]) => (
-              <button key={id} aria-pressed={id === view} onClick={() => switchView(id)}>
-                {title}
-              </button>
-            ),
-          )}
-        </div>
-      </div>
-      <section className="ih-list ih-comparison-options" aria-label="跨方案比较">
+      <section className="ih-list ih-comparison-options" aria-label="跨方案比较" data-versions={versions || undefined}>
         {versions && (
           <div className="ih-actions">
             <button aria-pressed={!fixed} onClick={() => edit({ pair: 'plans' })}>

@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { HubIcon } from './hub-icons.tsx'
 import { dailyRules } from './api.ts'
 import { usePlanVersions } from './use-plan-versions.ts'
 import { readStatistics } from './statistics-reader.ts'
@@ -104,14 +105,18 @@ function Indicators({ report, open }: { report: Report; open: OpenGroup }) {
           </div>
         ))}
       </div>
-      {r.excludedIds.length > 0 && (
-        <button className="db-link" onClick={() => open('未到期与排除', h + ':excludedIds')}>
-          {exclusions(r)}　查看原因
-        </button>
+      {(r.excludedIds.length > 0 || !total || !r.relativeCount) && (
+        <div className="db-tools ps-exclusions">
+          {r.excludedIds.length > 0 && (
+            <button className="db-link" onClick={() => open('未到期与排除', h + ':excludedIds')}>
+              {exclusions(r)}　查看原因
+            </button>
+          )}
+          {!total && <span>所选名单没有样本，可更换名单或清除筛选。</span>}
+          {!!total && !r.count && <span>尚无完整窗口。可延长截止日或仅看到期区间。</span>}
+          {!!r.count && !r.relativeCount && <span>缺少完整范围基准，仍计入绝对表现。</span>}
+        </div>
       )}
-      {!total && <p>所选名单没有样本，可更换名单或清除筛选。</p>}
-      {!!total && !r.count && <p>尚无完整窗口。可延长观察截止日，或选择「仅看到期区间」。</p>}
-      {!!r.count && !r.relativeCount && <small>缺少完整范围基准，仍计入绝对表现。</small>}
     </section>
   )
 }
@@ -152,7 +157,7 @@ function Basis({ hub, report, change }: { hub: Hub; report: Report; change: Chan
           <span>
             方案 v{plan.version} · 规则 v{plan.ruleVersion}
           </span>
-          <small>
+          <small className="ps-version-info">
             {scopeName(plan.scope, hub.catalog.groups)} · {dates[0]} 至 {dates.at(-1)} · {dates.length} 日 ·{' '}
             {count} 个证券日
           </small>
@@ -194,59 +199,78 @@ function Basis({ hub, report, change }: { hub: Hub; report: Report; change: Chan
 }
 
 function FilterBar({ hub, change, kinds }: { hub: Hub; change: ChangePerformance; kinds: string[] }) {
+  const [expanded, setExpanded] = React.useState(false)
   const filters = hub.route.performance?.filters ?? clearFilters
+  const count = Object.values(filters).filter(Boolean).length
   const set = (key: string, value: string) => change({ filters: { ...filters, [key]: value } })
   const groups = { '@observed': '已观察', '@unobserved': '未观察', ...hub.catalog.groups } as Record<
     string,
     string
   >
   return (
-    <div className="db-tools ps-filters">
-      <input
-        type="search"
-        placeholder="名称或代码"
-        aria-label="统计名称或代码"
-        value={filters.query}
-        onChange={(e) => set('query', e.target.value)}
-      />
-      <select aria-label="判定日归类" value={filters.state} onChange={(e) => set('state', e.target.value)}>
-        <option value="">全部归类</option>
-        {Object.entries(states).map(([k, n]) => (
-          <option key={k} value={k}>
-            {n}
-          </option>
-        ))}
-      </select>
-      <select aria-label="判定日观察组" value={filters.group} onChange={(e) => set('group', e.target.value)}>
-        <option value="">不限观察组</option>
-        {Object.entries(groups).map(([k, n]) => (
-          <option key={k} value={k}>
-            {n}
-          </option>
-        ))}
-      </select>
-      <select aria-label="判定日类型" value={filters.kind} onChange={(e) => set('kind', e.target.value)}>
-        <option value="">全部类型</option>
-        {Array.from(new Set([...kinds, filters.kind]))
-          .filter(Boolean)
-          .map((k) => (
-            <option key={k}>{k}</option>
+    <>
+      <button
+        className="ps-toggle-filters"
+        aria-label="筛选判定日样本"
+        aria-expanded={expanded}
+        data-active={!!count}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <HubIcon name="filter" />
+        <span>筛选</span>
+        {count > 0 && <b>{count}</b>}
+      </button>
+      <div className="db-tools ps-filters" role="group" aria-label="判定日筛选" data-expanded={expanded}>
+        <input
+          type="search"
+          placeholder="名称或代码"
+          aria-label="统计名称或代码"
+          value={filters.query}
+          onChange={(e) => set('query', e.target.value)}
+        />
+        <select aria-label="判定日归类" value={filters.state} onChange={(e) => set('state', e.target.value)}>
+          <option value="">全部归类</option>
+          {Object.entries(states).map(([k, n]) => (
+            <option key={k} value={k}>
+              {n}
+            </option>
           ))}
-      </select>
-      {Object.entries(filters).map(
-        ([k, v]) =>
-          v && (
-            <button key={k} onClick={() => set(k, '')}>
-              {k === 'group'
-                ? '判定日 · ' + (groups[v] ?? v)
-                : k === 'state'
-                  ? '判定日 · ' + (states[v] ?? v)
-                  : v}{' '}
-              ×
-            </button>
-          ),
+        </select>
+        <select aria-label="判定日观察组" value={filters.group} onChange={(e) => set('group', e.target.value)}>
+          <option value="">不限观察组</option>
+          {Object.entries(groups).map(([k, n]) => (
+            <option key={k} value={k}>
+              {n}
+            </option>
+          ))}
+        </select>
+        <select aria-label="判定日类型" value={filters.kind} onChange={(e) => set('kind', e.target.value)}>
+          <option value="">全部类型</option>
+          {Array.from(new Set([...kinds, filters.kind]))
+            .filter(Boolean)
+            .map((k) => (
+              <option key={k}>{k}</option>
+            ))}
+        </select>
+      </div>
+      {count > 0 && (
+        <div className="db-tools ps-applied" role="group" aria-label="已应用筛选">
+          {Object.entries(filters).map(
+            ([k, v]) =>
+              v && (
+                <button key={k} aria-description="清除此筛选条件" onClick={() => set(k, '')}>
+                  {k === 'group'
+                    ? '判定日 · ' + (groups[v] ?? v)
+                    : k === 'state'
+                      ? '判定日 · ' + (states[v] ?? v)
+                      : v}{' '}
+                  ×
+                </button>
+              ),
+          )}
+        </div>
       )}
-    </div>
+    </>
   )
 }
 
@@ -327,109 +351,114 @@ export function DailyStatistics({ hub, period, start, horizons, rememberDisplay,
   }
   return (
     <div className="db-stats ps" ref={panel}>
-      <div className="db-tools ps-tabs" role="group" aria-label="方案表现分析">
-        <button aria-pressed={view === 'overview'} onClick={() => tab('overview')}>
-          表现概览
-        </button>
-        <button aria-pressed={view === 'conditions'} onClick={() => tab('conditions')}>
-          条件分析
-        </button>
-        <button aria-pressed={view === 'ranking'} onClick={() => tab('ranking')}>
-          排序验证
-        </button>
-        <button
-          aria-label="按每日名额比较方案"
-          aria-describedby="ps-compare-hint"
-          onClick={() =>
-            hub.replace({
-              ...route,
-              tab: 'compare',
-              filter: { ...route.filter, capacity: String(options.capacity ?? 10) },
-            })
-          }
-        >
-          方案比较
-        </button>
-        <small id="ps-compare-hint">
-          比较使用各方案完整范围，暂不带入单方案筛选、分组和试调。返回后恢复。
-        </small>
-      </div>
       <div className="ps-controls">
+        <div className="ps-toolbar">
+          <div className="db-tools ps-tabs" role="group" aria-label="方案表现分析">
+            <button aria-pressed={view === 'overview'} onClick={() => tab('overview')}>
+              表现概览
+            </button>
+            <button aria-pressed={view === 'conditions'} onClick={() => tab('conditions')}>
+              条件分析
+            </button>
+            <button aria-pressed={view === 'ranking'} onClick={() => tab('ranking')}>
+              排序验证
+            </button>
+            <button
+              aria-label="按每日名额比较方案"
+              aria-description="按各方案完整范围比较，不带入单方案筛选、分组和试调。返回后恢复。"
+              onClick={() =>
+                hub.replace({
+                  ...route,
+                  tab: 'compare',
+                  filter: { ...route.filter, capacity: String(options.capacity ?? 10) },
+                })
+              }
+            >
+              <span className="ps-compare-prefix">方案</span>比较<span className="ps-compare-scope">全范围</span>
+            </button>
+          </div>
+          <FilterBar hub={hub} change={change} kinds={report?.kinds ?? []} />
+        </div>
         {options.notice && <small>{options.notice}</small>}
         {stale && <p role="status">当前方案已更新。本次按原基准回算，重新确认参数后再试算。</p>}
-        <div className="db-tools">
-          <select
-            aria-label="统计依据"
-            value={version ?? ''}
-            onChange={(e) =>
-              change({ version: +e.target.value || undefined, condition: undefined, adjust: undefined })
-            }
-          >
-            <option value="">历史实际</option>
-            {versions.map((v) => (
-              <option key={v} value={v}>
-                统一回算 v{v}
-              </option>
-            ))}
-          </select>
-          {view !== 'conditions' ? (
-            <div className="db-segment">
-              <button aria-pressed={list === 'changed'} onClick={() => change({ list: 'changed' })}>
-                当日信号
-              </button>
-              <button aria-pressed={list === 'matched'} onClick={() => change({ list: 'matched' })}>
-                全部符合
-              </button>
-            </div>
-          ) : (
-            <span>全部可判定范围</span>
-          )}
-          <label>
-            观察至{' '}
+        <div className="ps-query">
+          <div className="db-tools ps-source">
             <select
-              aria-label="观察截止日"
-              value={targetDate}
-              onChange={(e) => change({ observe: e.target.value })}
+              aria-label="统计依据"
+              value={version ?? ''}
+              onChange={(e) =>
+                change({ version: +e.target.value || undefined, condition: undefined, adjust: undefined })
+              }
             >
-              {catalog.dates
-                .filter((d) => d >= date && (!catalog.latest || d <= catalog.latest))
-                .map((d) => (
-                  <option key={d}>{d}</option>
-                ))}
+              <option value="">历史实际</option>
+              {versions.map((v) => (
+                <option key={v} value={v}>
+                  统一回算 v{v}
+                </option>
+              ))}
             </select>
-          </label>
-          {catalog.latest && targetDate < catalog.latest && (
-            <button onClick={() => change({ observe: catalog.latest! })}>延长至最新</button>
-          )}
-          <label>
-            <input
-              type="checkbox"
-              checked={!!options.matureOnly}
-              onChange={(e) => change({ matureOnly: e.target.checked })}
-            />{' '}
-            仅看到期区间
-          </label>
+            {view !== 'conditions' ? (
+              <div className="db-segment">
+                <button aria-pressed={list === 'changed'} onClick={() => change({ list: 'changed' })}>
+                  当日信号
+                </button>
+                <button aria-pressed={list === 'matched'} onClick={() => change({ list: 'matched' })}>
+                  全部符合
+                </button>
+              </div>
+            ) : (
+              <span>全部可判定范围</span>
+            )}
+          </div>
+          <div className="db-tools ps-observe">
+            <label>
+              观察至{' '}
+              <select
+                aria-label="观察截止日"
+                value={targetDate}
+                onChange={(e) => change({ observe: e.target.value })}
+              >
+                {catalog.dates
+                  .filter((d) => d >= date && (!catalog.latest || d <= catalog.latest))
+                  .map((d) => (
+                    <option key={d}>{d}</option>
+                  ))}
+              </select>
+            </label>
+            {catalog.latest && targetDate < catalog.latest && (
+              <button onClick={() => change({ observe: catalog.latest! })}>延长至最新</button>
+            )}
+            <label>
+              <input
+                type="checkbox"
+                checked={!!options.matureOnly}
+                onChange={(e) => change({ matureOnly: e.target.checked })}
+              />{' '}
+              仅看到期区间
+            </label>
+          </div>
+          <div className="ps-horizons" role="group" aria-label="观察期（交易日，可多选）">
+            <span>观察期</span>
+            {periods.map((h) => (
+              <button
+                key={h}
+                aria-label={h + ' 日'}
+                aria-pressed={terms.includes(h)}
+                disabled={terms.length === 1 && terms.includes(h)}
+                onClick={() => {
+                  const next = terms.includes(h)
+                    ? terms.filter((n) => n !== h)
+                    : [...terms, h].sort((a, b) => a - b)
+                  setTerms(next)
+                  rememberDisplay({ horizons: next })
+                }}
+              >
+                {h}
+              </button>
+            ))}
+            <span>日</span>
+          </div>
         </div>
-        <div className="db-tools">
-          <span>观察期</span>
-          {periods.map((h) => (
-            <button
-              key={h}
-              aria-pressed={terms.includes(h)}
-              disabled={terms.length === 1 && terms.includes(h)}
-              onClick={() => {
-                const next = terms.includes(h)
-                  ? terms.filter((n) => n !== h)
-                  : [...terms, h].sort((a, b) => a - b)
-                setTerms(next)
-                rememberDisplay({ horizons: next })
-              }}
-            >
-              {h} 日
-            </button>
-          ))}
-        </div>
-        <FilterBar hub={hub} change={change} kinds={report?.kinds ?? []} />
         {problem && <p role="alert">{problem}</p>}
         {updating && !error && (
           <p role="status">

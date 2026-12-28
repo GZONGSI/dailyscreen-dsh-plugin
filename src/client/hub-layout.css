@@ -68,6 +68,9 @@
   }
   & .ih button.ih-origin-link:hover { background: var(--ds-hover); }
   & .ih-day {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--ds-muted);
     font-size: var(--ds-size-caption);
     margin-left: auto;

@@ -81,8 +81,21 @@
     background: var(--ds-control-border);
     opacity: 0.5;
   }
+  & .ih-tracking[data-review] {
+    gap: 8px;
+    & > .ih-heading {
+      gap: 4px 12px;
+      & p { margin: 0; }
+      & > .ih-actions:empty { display: none; }
+    }
+    & .ih-review-range {
+      margin-inline-start: auto;
+      & label { display: flex; align-items: center; gap: 4px; }
+      & button { padding-inline: 8px; }
+    }
+  }
   & .ih-review {
-    padding: 12px 16px;
+    padding: 8px 12px;
     display: grid;
     grid-template-columns: minmax(300px, 0.9fr) minmax(0, 1fr);
     align-items: center;
@@ -94,13 +107,13 @@
   & .ih-batches > .ih-watch-tools {
     grid-template-columns: minmax(0, 1fr) minmax(280px, 36%);
     align-items: center;
-    padding: 16px;
+    padding: 12px;
   }
   & .ih-batches .ih-chips {
     grid-column: 1/-1;
   }
   & .ih-batch {
-    padding: 16px;
+    padding: 12px;
     display: grid;
     gap: 8px;
   }
@@ -466,6 +479,17 @@
   .dailyscreen-workbench .ds-monitor-page .ih {
     & .ih-start .ih-start-grid {
       grid-template-columns: 1fr;
+    }
+  }
+}
+@container hub (max-width: 850px) {
+  .dailyscreen-workbench .ds-monitor-page .ih .ih-tracking[data-review] > .ih-heading {
+    & > div:first-child { display: block; }
+    & .ih-review-range {
+      margin-inline-start: 0;
+      order: 1;
+      flex-basis: 100%;
+      & label { flex: 0 1 auto; }
     }
   }
 }

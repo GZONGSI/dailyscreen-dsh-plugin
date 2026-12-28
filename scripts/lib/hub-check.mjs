@@ -636,6 +636,19 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     assert(dates?.join('/')==='2026-12-19/2026-12-23',label+' · C2 周末开始的业务区间')
     await check(`const week=buttons.find(b=>b.closest('[aria-label=统计粒度]')&&b.textContent.trim()==='周')
       if(!week)return false;week.click();return true`,'C1 选择周分期')
+    await check(`const tab=buttons.find(b=>b.closest('[aria-label=业务统计分类切换]')&&b.innerText==='归类')
+      if(!tab || page.querySelectorAll('[aria-label=业务分期记录] tbody tr').length!==2)return false
+      tab.click();return true`, 'C1 查看归类统计')
+    await check(`const period=find('.bs-status select')
+      const states=[...page.querySelectorAll('.bs-status .ds-monitor-kpis > *')]
+      if (period?.options.length!==2 || states.length!==7 ||
+        new Set(states.map(el=>el.offsetTop)).size>(find('.bs-status').clientWidth>680?1:2)) return false
+      period.selectedIndex=0;period.dispatchEvent(new Event('change',{bubbles:true}));return true`,
+      'C1 七项状态随栏宽排成一到两行，切换期末时点')
+    await check(`return find('.bs-status select')?.selectedIndex===0 &&
+      find('[aria-label=归类统计] .ds-review-count')?.innerText==='2026-12-20'`,
+      'C1 状态分布与下方占比图共用该周末日期')
+    await click('业务概览')
     await check(`const rows=page.querySelectorAll('[aria-label=业务分期记录] tbody tr')
       if(rows.length!==2||!rows[1].innerText.includes('12-21'))return false
       rows[0].querySelector('button').click();return true`,'C1 首尾周截到业务范围')
@@ -648,6 +661,13 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
       if(!option||!text.includes('3 个交易日'))return false
       el.value=option.value;el.dispatchEvent(new Event('change',{bubbles:true}));return true`, 'C2 仅传承业务日期')
     await fits()
+    await check(`const box=find('.ds-business-range')
+      if (!box || box.scrollWidth>box.clientWidth+1) return false
+      const y=s=>box.querySelector(s).getBoundingClientRect().top
+      return Math.abs(y('.bs-toolbar nav')-y('.bs-refresh'))<5 &&
+        (box.clientWidth<800 || (Math.abs(y('.bs-grain')-y('.bs-refresh'))<5 &&
+          Math.abs(y('[aria-label=同期区间]')-y('.bs-period button'))<5 &&
+          y('.bs-period button')>y('.bs-refresh')))`, 'C1 业务分类与刷新同行，宽栏分期和同期方案合计两行')
     await capture('业务分期-'+surface)
     await click('查看同期方案')
     await check(`return text.includes('候选池回踩') && text.includes('回到业务统计') && text.includes('覆盖 2/3 日')

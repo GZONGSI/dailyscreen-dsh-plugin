@@ -12,6 +12,7 @@ import {
 import { BarChart, PieChart } from './stats-charts.tsx'
 import type { StatsPalette } from './stats-options.ts'
 import type { Catalog } from './hub-model.ts'
+import { HubIcon } from './hub-icons.tsx'
 import { tradingPeriod } from './business-period.ts'
 
 export type OpenPeriod = (planId: string, start: string, end: string, notice: string) => void
@@ -56,9 +57,9 @@ export function SamePeriod({
           )
         }
       >
-        查看同期方案
+        查看同期方案<HubIcon name="arrow" size={14} />
       </button>
-      <small>{message}</small>
+      <small data-available={!!start && !!end}>{message}</small>
     </div>
   )
 }

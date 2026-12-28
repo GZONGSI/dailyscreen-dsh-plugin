@@ -9,6 +9,7 @@
 
 import { renderPager } from './pagination.tsx'
 import * as React from 'react'
+import { HubIcon } from './hub-icons.tsx'
 import { GroupColors, GroupMark } from './group-colors.tsx'
 
 import { candidateStateName } from './labels.ts'
@@ -160,8 +161,10 @@ function shiftDate(value: string, days: number): string {
   return date.toISOString().slice(0, 10)
 }
 
-function periodRange(period: StatsPeriod): string {
-  return period.start === period.end ? period.start : `${period.start} 至 ${period.end}`
+function periodRange(period: StatsPeriod, omitYear = false): string {
+  const start = omitYear ? period.start.slice(5) : period.start
+  const end = omitYear ? period.end.slice(5) : period.end
+  return start === end ? start : `${start} 至 ${end}`
 }
 
 /** 简表：标签与数值；数字可由调用方包成按钮。 */
@@ -500,6 +503,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   const themeVersion = useThemeVersion()
   const palette = React.useMemo(() => resolveStatsPalette(), [view?.generatedAt, themeVersion])
   const periods = view?.periods ?? []
+  const yearInHeader = !!props.range && startDate.slice(0, 4) === endDate.slice(0, 4)
   const partialPeriods = periods.filter((period) => period.partial)
 
   const importBarSeries = view === null ? [] : [
@@ -559,14 +563,20 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
       }))
   })()
 
-  const classificationPieSlices = (() => {
-    if (view === null || activePeriod === null) return []
-    const entry = view.classification.series.find((item) => item.periodKey === activePeriod.key)
-    if (entry === undefined || entry.states === null) return []
-    return STATS_STATE_KEYS
-      .map((key) => ({ key, label: STATS_STATE_LABELS[key], value: entry.states?.[key] ?? 0 }))
-      .filter((slice) => slice.value > 0)
-  })()
+  const classificationAt = view?.classification.series.find(item => item.periodKey === statePeriodKey)
+  const classificationPieSlices = STATS_STATE_KEYS
+    .map(key => ({ key, label: STATS_STATE_LABELS[key], value: classificationAt?.states?.[key] ?? 0 }))
+    .filter(slice => slice.value > 0)
+  const periodPicker = () => (
+    <label className="ds-monitor-field">
+      期末时点
+      <select value={statePeriodKey} onChange={event => setStatePeriodKey(event.target.value)}>
+        {periods.map(period => (
+          <option key={period.key} value={period.key}>{periodRange(period, yearInHeader)}</option>
+        ))}
+      </select>
+    </label>
+  )
 
   const groupRows = summary?.view.observation.totals.groups ?? []
   const groupOptions: ObservationGroup[] = groupRows.map((group) => ({
@@ -912,6 +922,9 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
     )
   }
 
+  const incomplete = view && (domain === 'overview'
+    ? [view.import, view.classification, view.observation]
+    : [view[domain]]).some(section => !section.coverage.complete)
   const detailView = detail?.view ?? null
   const detailTotal = detailView?.total ?? 0
   const detailPageEnd = detail === null ? 0 : Math.min(detail.offset + DETAIL_PAGE, detailTotal)
@@ -919,94 +932,104 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
   return (
     <div className="ds-business-stats" role="region" aria-label="业务统计" style={{ display: props.active ? 'block' : 'none' }}>
       <div className="ds-monitor-flow">
-        <section className="ds-monitoring-status ds-business-range" aria-label="统计范围">
-          <div className="ds-monitor-summary ds-business-range-title">
-            <h2>业务统计范围</h2>
-            <div className="ds-monitor-toolbar">
-            <button type="button" style={button(false)} disabled={loading} onClick={() => void load()}>
-              {loading ? '正在读取…' : '重新读取统计'}
-            </button>
-            </div>
-          </div>
-          <div className="ds-monitor-toolbar">
-            <div className="ds-monitor-periods" role="group" aria-label="统计粒度">
-              {(Object.keys(GRANULARITY_LABELS) as StatsGranularity[]).map((value) => (
+        {!props.range && <h2 style={cardTitle}>业务统计</h2>}
+        <section className="ds-business-range" aria-label="统计范围">
+          <div className="bs-toolbar">
+            <nav className="ds-monitor-toolbar" aria-label="业务统计分类切换">
+              {([
+                ['overview', '业务概览'],
+                ['import', '导入'],
+                ['classification', '归类'],
+                ['observation', '观察组'],
+              ] as Array<[Domain, string]>).map(([value, label]) => (
                 <button key={value} type="button"
                   className="ds-monitor-tab"
-                  aria-pressed={granularity === value}
-                  onClick={() => { setGranularity(value); closeDetail() }}>
-                  {GRANULARITY_LABELS[value]}
+                  aria-pressed={domain === value}
+                  onClick={() => { setDomain(value); closeDetail() }}>
+                  {label}
                 </button>
               ))}
-            </div>
-            {domain === 'observation' ? <label className="ds-monitor-field">
-              <span style={note}>观察组</span>
-              <select value={groupId} onChange={(event) => { setGroupId(event.target.value); closeDetail() }}>
-                <option value="">全部观察组（按证券去重）</option>
-                {groupOptions.map((group) => (
-                  <option key={group.groupId} value={group.groupId}>
-                    {group.name}{groupRows.find((row) => row.groupId === group.groupId)?.deleted ? '（已删除）' : ''}
-                  </option>
+            </nav>
+            <div className="bs-grain">
+              <span>分期</span>
+              <div className="ds-monitor-periods" role="group" aria-label="统计粒度">
+                {(Object.keys(GRANULARITY_LABELS) as StatsGranularity[]).map((value) => (
+                  <button key={value} type="button"
+                    className="ds-monitor-tab"
+                    aria-pressed={granularity === value}
+                    onClick={() => { setGranularity(value); closeDetail() }}>
+                    {GRANULARITY_LABELS[value]}
+                  </button>
                 ))}
-              </select>
-            </label> : null}
-          </div>
-          {view === null ? null : (
-            <details className="ds-monitor-disclosure">
-              <summary>统计口径与覆盖{(domain==='overview'?[view.import,view.classification,view.observation]:[view[domain]]).some(v=>!v.coverage.complete) ? ' · 当前分类历史有缺口' : ''}{partialPeriods.length > 0 ? ` · ${partialPeriods.length} 个部分周期` : ''}</summary>
-              <div style={{ ...stack, gap: 2 }}>
-              <span style={note}>导入按导入日，归类与观察组按操作日（含周末）。</span>
-              <span style={note}>
-                分桶：{view.periods.length} 个；周/月被范围截断时显示实际起止日。
-                {partialPeriods.length === 0
-                  ? ''
-                  : ` 当前范围包含 ${partialPeriods.length} 个部分周期：${partialPeriods
-                    .slice(0, 4)
-                    .map((period) => period.label)
-                    .join('、')}${partialPeriods.length > 4 ? ' 等' : ''}。`}
-              </span>
-              {coverageLine('导入', view.import.coverage)}
-              {coverageLine('归类', view.classification.coverage)}
-              {coverageLine('观察组', view.observation.coverage)}
-              {view.observation.groupsTruncated ? <span style={{ ...note, color: color.warn }}>观察组较多，只列出前若干组。</span> : null}
               </div>
-            </details>
-          )}
-          {error === null ? null : <p style={errorText} role="alert">{error}</p>}
-        </section>
-
-        <nav className="ds-monitor-toolbar" aria-label="业务统计分类切换">
-          {([
-            ['overview','业务概览'],
-            ['import', '导入'],
-            ['classification', '归类'],
-            ['observation', '观察组'],
-          ] as Array<[Domain, string]>).map(([value, label]) => (
-            <button key={value} type="button"
-              className="ds-monitor-tab"
-              aria-pressed={domain === value}
-              onClick={() => { setDomain(value); closeDetail() }}>
-              {label}
+            </div>
+            {view && (
+              <details className="bs-coverage">
+                <summary>
+                  统计口径与覆盖
+                  {incomplete && <span> · 历史有缺口</span>}
+                  {partialPeriods.length > 0 && ` · ${partialPeriods.length} 期不全`}
+                </summary>
+                <div style={{ ...stack, gap: 2 }}>
+                  <span style={note}>导入按导入日，归类与观察组按操作日（含周末）。</span>
+                  <span style={note}>
+                    分桶：{view.periods.length} 个；周/月被范围截断时显示实际起止日。
+                    {partialPeriods.length === 0
+                      ? ''
+                      : ` 当前范围包含 ${partialPeriods.length} 个部分周期：${partialPeriods
+                        .slice(0, 4)
+                        .map((period) => period.label)
+                        .join('、')}${partialPeriods.length > 4 ? ' 等' : ''}。`}
+                  </span>
+                  {coverageLine('导入', view.import.coverage)}
+                  {coverageLine('归类', view.classification.coverage)}
+                  {coverageLine('观察组', view.observation.coverage)}
+                  {view.observation.groupsTruncated ? <span style={{ ...note, color: color.warn }}>观察组较多，只列出前若干组。</span> : null}
+                </div>
+              </details>
+            )}
+            <button type="button" className="bs-refresh" disabled={loading} onClick={() => void load()}
+              aria-label={loading ? '正在读取…' : '重新读取统计'}>
+              <HubIcon name={loading ? 'wait' : 'refresh'} />
+              <span>{loading ? '正在读取…' : '重新读取统计'}</span>
             </button>
-          ))}
-          {view === null || domain === 'import' || domain==='overview' ? null : (
-            <label className="ds-monitor-field">
-              <span style={note}>期末时点</span>
-              <select value={statePeriodKey} onChange={(event) => setStatePeriodKey(event.target.value)}>
-                {periods.map((period) => (
-                  <option key={period.key} value={period.key}>{periodRange(period)}</option>
-                ))}
-              </select>
-            </label>
+          </div>
+          {error && <p style={errorText} role="alert">{error}</p>}
+          {view && domain === 'observation' && (
+            <div className="ds-monitor-toolbar bs-domain">
+              <div className="ds-monitor-periods" role="group" aria-label="观察组统计视图">
+                <button type="button" aria-pressed={observationView === 'operations'} className="ds-monitor-tab"
+                  onClick={() => { setObservationView('operations'); closeDetail() }}>操作概览</button>
+                <button type="button" aria-pressed={observationView === 'market'} className="ds-monitor-tab"
+                  onClick={() => { setObservationView('market'); closeDetail() }}>行情概览</button>
+              </div>
+              {periodPicker()}
+              <label className="ds-monitor-field">
+                观察组
+                <select value={groupId} onChange={(event) => { setGroupId(event.target.value); closeDetail() }}>
+                  <option value="">全部观察组（按证券去重）</option>
+                  {groupOptions.map((group) => (
+                    <option key={group.groupId} value={group.groupId}>
+                      {group.name}{groupRows.find((row) => row.groupId === group.groupId)?.deleted ? '（已删除）' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           )}
-        </nav>
-        {periodRangeForPlan && props.catalog && props.onPeriod && <div className="ds-monitor-toolbar bs-period-bar">
-          {!detail && <select aria-label="同期区间" value={chosenPeriod?.key??''} onChange={e=>setPeriodKey(e.target.value)}>
-            <option value="">整个业务区间</option>
-            {periods.map(p=><option value={p.key} key={p.key}>{periodRange(p)}</option>)}
-          </select>}
-          <SamePeriod range={periodRangeForPlan} catalog={props.catalog} open={props.onPeriod} plan={planId} setPlan={setPlanId}/>
-        </div>}
+          {periodRangeForPlan && props.catalog && props.onPeriod && (
+            <div className="ds-monitor-toolbar bs-period-bar">
+              {!detail && (
+                <select aria-label="同期区间" value={chosenPeriod?.key ?? ''} onChange={e => setPeriodKey(e.target.value)}>
+                  <option value="">整个业务区间</option>
+                  {periods.map(p => <option value={p.key} key={p.key}>{periodRange(p, yearInHeader)}</option>)}
+                </select>
+              )}
+              <SamePeriod range={periodRangeForPlan} catalog={props.catalog} open={props.onPeriod}
+                plan={planId} setPlan={setPlanId} />
+            </div>
+          )}
+        </section>
         {props.active && batchId && <BatchDialog id={batchId} onClose={()=>openBatch('')}/>}
         {props.active && history && <BusinessRecords {...history} end={recordEnd} close={()=>openHistory(undefined)}/>}
 
@@ -1023,7 +1046,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               backlog={openBacklog} observations={openObservation} members={openObservationMembers}/>}
             {domain === 'import' ? (
               <section style={stack} aria-label="导入统计">
-                <section style={card}>
+                <section className="bs-summary">
                   <div className="ds-monitor-kpis">
                     <MetricCard label="发布批次" tone="rule" value={importTotals?.batches ?? null} onClick={() => openImport('batches')} />
                     <MetricCard label="去重证券" tone="subject" value={importTotals?.securities ?? null} onClick={() => openImport('securities')} hint="区间内按证券身份去重" />
@@ -1076,7 +1099,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
 
             {domain === 'classification' ? (
               <section style={stack} aria-label="归类统计">
-                <section style={card}>
+                <section className="bs-summary">
                   <div className="ds-monitor-kpis">
                     <MetricCard label="成功动作" tone="rule" value={view.classification.totals.actions} onClick={() => openActions()} />
                     <MetricCard label="涉及证券" tone="subject" value={view.classification.totals.securities} onClick={() => openClassificationList('securities')} />
@@ -1096,49 +1119,31 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                     </div>
                   </details>
                 </section>
-                <section style={card}>
-                  <div style={cardHeader}>
+                <section className="bs-status">
+                  <div className="ds-monitor-toolbar">
                     <span style={cardTitle}>期末状态分布</span>
-                    <span style={{ flex: 1 }} />
-                    <span style={note}>
-                      {(() => {
-                        const entry = view.classification.series.find((item) => item.periodKey === statePeriodKey)
-                        return entry?.stateTotal === null || entry?.stateTotal === undefined
-                          ? '点扇区查看该时点的状态清单'
-                          : `共 ${entry.stateTotal} 只；点扇区查看该时点的状态清单`
-                      })()}
-                    </span>
+                    {classificationAt?.stateTotal != null && <span style={note}>共 {classificationAt.stateTotal} 只</span>}
+                    {periodPicker()}
                   </div>
                   <div className="ds-monitor-kpis">
-                    {STATS_STATE_KEYS.map((key) => {
-                      const entry = view.classification.series.find((item) => item.periodKey === statePeriodKey)
-                      const value = entry?.states?.[key] ?? null
+                    {STATS_STATE_KEYS.map(key => {
+                      const value = classificationAt?.states?.[key] ?? null
                       return (
                         <MetricCard
                           key={key}
                           label={STATS_STATE_LABELS[key]}
                           value={value}
-                          onClick={value === null || activePeriod === null
-                            ? undefined
-                            : () => openStates(key, activePeriod.end)}
+                          onClick={value === null || !activePeriod ? undefined : () => openStates(key, activePeriod.end)}
                         />
                       )
                     })}
                   </div>
-                  {(() => {
-                    const entry = view.classification.series.find((item) => item.periodKey === statePeriodKey)
-                    if (entry?.states === null) {
-                      return <span style={note}>该时点早于可核对的处理记录，期末状态未知。</span>
-                    }
-                    if ((entry?.states?.other ?? 0) > 0) {
-                      return (
-                        <span style={{ ...note, color: color.warn }}>
-                          有 {entry?.states?.other} 只候选处于未识别的历史状态，已计入「其他」与总数。
-                        </span>
-                      )
-                    }
-                    return null
-                  })()}
+                  {classificationAt?.states === null && <span style={note}>该时点早于可核对的处理记录，期末状态未知。</span>}
+                  {!!classificationAt?.states?.other && (
+                    <span style={{ ...note, color: color.warn }}>
+                      有 {classificationAt.states.other} 只候选处于未识别的历史状态，已计入「其他」与总数。
+                    </span>
+                  )}
                 </section>
                 <div className="ds-stats-charts">
                   <section style={card}>
@@ -1173,7 +1178,7 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
                     />
                   </details>
                   <details className="ds-hit-table ds-monitor-disclosure">
-                    <summary>期末状态占比</summary>
+                    <summary>期末状态占比{activePeriod && <span className="ds-review-count">{activePeriod.end}</span>}</summary>
                     <PieChart
                       slices={classificationPieSlices}
                       ariaLabel="归类期末状态占比饼图"
@@ -1190,20 +1195,14 @@ export function BusinessStats(props: BusinessStatsProps): React.ReactElement {
               </section>
             ) : null}
 
-            {domain === 'observation' ? <div className="ds-monitor-periods" role="group" aria-label="观察组统计视图">
-              <button type="button" aria-pressed={observationView === 'operations'} className="ds-monitor-tab"
-                onClick={() => { setObservationView('operations'); closeDetail() }}>操作概览</button>
-              <button type="button" aria-pressed={observationView === 'market'} className="ds-monitor-tab"
-                onClick={() => { setObservationView('market'); closeDetail() }}>行情概览</button>
-            </div> : null}
             {domain === 'observation' && observationView === 'market' && props.active ? (
                 <ObservationMarketOverview key={`${activePeriod?.end ?? endDate}|${groupId}`}
                   at={activePeriod?.end ?? endDate} groupId={groupId} factsToken={props.factsToken ?? 0} />
             ) : null}
             {domain === 'observation' && observationView === 'operations' ? (
               <section style={stack} aria-label="观察组统计">
-                <section style={card}>
-                  <div className="ds-monitor-kpis">
+                <section className="bs-summary">
+                  <div className="ds-monitor-kpis bs-members">
                     <MetricCard label="期末观察证券（去重）" tone="subject" value={view.observation.totals.endSecurities}
                       onClick={view.observation.totals.endSecurities === null ? undefined : () => openObservationMembers()} />
                     <MetricCard label="加入" value={view.observation.totals.joins}

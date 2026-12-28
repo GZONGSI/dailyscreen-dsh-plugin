@@ -40,7 +40,43 @@ export async function verifyCustomPerformance({ check, click, has, fill, fits, c
     && text.includes('未到期 8') && text.includes('覆盖 2/')`,
     'A2 同日更正只计算生效的一份，已发布零命中与未发布分开',
   )
+  await check(
+    `const bar=find('.ps-controls')
+     if (!bar || bar.scrollWidth>bar.clientWidth+1 || find('.db-tabs')?.offsetWidth) return false
+     if (bar.clientWidth<780) {
+       return find('.ps-toggle-filters')?.offsetWidth && !find('.ps-filters')?.offsetWidth &&
+         find('.ih-board-title h3')?.innerText==='候选池回踩' && find('.ps-plan-switch')?.offsetWidth
+     }
+     const y=selector=>bar.querySelector(selector).getBoundingClientRect().top
+     return find('.ps-filters')?.offsetWidth && Math.abs(y('.ps-tabs')-y('.ps-filters'))<5 &&
+       Math.abs(y('.ps-source')-y('.ps-horizons'))<5`,
+    'A1 方案表现宽栏筛选与页签同行、查询项同行，窄栏保留独立方案切换',
+  )
   await capture('表现概览-' + surface)
+  if (surface === 'session') {
+    await click('切换方案')
+    await check(
+      `const choices=[...page.querySelectorAll('.db-tabs button')].filter(el=>el.offsetWidth)
+       return choices.some(el=>el.innerText.includes('量价异动')) &&
+         choices.some(el=>el.ariaPressed==='true'&&el.innerText.includes('候选池回踩'))`,
+      'A1 展开快捷栏可读内置方案与当前自定义方案',
+    )
+    await click('切换方案')
+    await click('筛选判定日样本')
+    await fill('[aria-label=统计名称或代码]', '001306')
+    await click('筛选判定日样本')
+    await check(
+      `const clear=find('.ps-applied button')
+       if (!clear?.innerText.includes('001306') || find('.ps-filters').offsetWidth ||
+         find('.ps-main-kpis .db-link')?.innerText!=='0 / 0') return false
+       clear.click();return true`,
+      'A2 收起筛选后仍可见当前条件，点击即可清除',
+    )
+    await check(
+      `return !find('.ps-applied') && find('.ps-main-kpis .db-link')?.innerText==='0 / 8'`,
+      'A2 清除条件后恢复八只名单',
+    )
+  }
   await click('按月')
   await check(
     `const table=find('[aria-label=分期趋势]')

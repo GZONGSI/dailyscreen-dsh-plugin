@@ -359,26 +359,6 @@
 .dailyscreen-workbench .ds-monitor-settings-head .ds-monitor-quiet { justify-self: start; }
 
 .dailyscreen-workbench .ds-monitor-page > .ds-business-stats { min-width: 0; }
-.dailyscreen-workbench .ds-business-stats .ds-business-range {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 4px 16px;
-  border-radius: 8px;
-  padding: 8px 12px;
-}
-.dailyscreen-workbench .ds-business-range-title { display: contents; }
-.dailyscreen-workbench .ds-business-range-title h2 { grid-column: 1; margin: 0; font-size: var(--ds-size-body); }
-.dailyscreen-workbench .ds-business-range-title .ds-monitor-toolbar { justify-self: end; grid-column: 2; grid-row: 1; }
-.dailyscreen-workbench .ds-business-range > .ds-monitor-toolbar,
-.dailyscreen-workbench .ds-business-range > .ds-monitor-disclosure,
-.dailyscreen-workbench .ds-business-range > [role] { grid-column: 1 / -1; }
-.dailyscreen-workbench .ds-business-stats nav[aria-label='业务统计分类切换'] {
-  padding: 4px 8px;
-  border: 1px solid var(--ds-border);
-  border-radius: 8px;
-  background: var(--ds-surface);
-}
 .dailyscreen-workbench .ds-business-stats .ds-monitor-kpis button { border-radius: 8px; }
 .dailyscreen-workbench .ds-monitor-page :is(button, input, select, summary):focus-visible {
   outline: 2px solid var(--ds-accent);

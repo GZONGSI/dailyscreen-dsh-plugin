@@ -305,6 +305,7 @@ export function buildPieOption(input: StatsPieInput): EChartsCoreOption {
   for (const slice of slices) {
     valueByLabel.set(slice.label, (valueByLabel.get(slice.label) ?? 0) + (Number.isFinite(slice.value) ? slice.value : 0))
   }
+  const ring = { right: 0, center: ['36%', '50%'], radius: ['42%', '70%'] }
   return {
     backgroundColor: 'transparent',
     textStyle: baseText(palette),
@@ -338,12 +339,19 @@ export function buildPieOption(input: StatsPieInput): EChartsCoreOption {
         return `${name} ${formatWith(formatValue, value)}（${percentText(value, total)}）`
       },
     },
+    // 窄图中给右侧的数量和占比留出独立空间，拉宽后恢复原尺寸。
+    media: [
+      {
+        query: { maxWidth: 365 },
+        option: { series: [{ right: '52%', center: ['50%', '50%'], radius: ['46%', '78%'] }] },
+      },
+      { option: { series: [ring] } },
+    ],
     series: [
       {
         name: '状态占比',
         type: 'pie',
-        center: ['36%', '50%'],
-        radius: ['42%', '70%'],
+        ...ring,
         avoidLabelOverlap: true,
         selectedMode: 'single',
         itemStyle: { borderColor: palette.surface, borderWidth: 2 },

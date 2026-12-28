@@ -927,7 +927,7 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
     </div>
   )
   return (
-    <div className="ih-tracking">
+    <div className="ih-tracking" data-review={review || undefined}>
       <header className="ih-head ih-heading">
         <div>
           <p>
@@ -936,6 +936,40 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
             {new Set(subset.map((r) => r.batchId)).size} 批
           </p>
         </div>
+        {review && !route.batchId && (
+          <div className="ih-actions ih-review-range">
+            <label>
+              发起区间{' '}
+              <input
+                aria-label="发起起日"
+                type="date"
+                value={startedFrom}
+                max={startedTo || hub.date}
+                onChange={(e) => apply({ startedFrom: e.target.value })}
+              />
+            </label>
+            <label>
+              至{' '}
+              <input
+                aria-label="发起终日"
+                type="date"
+                value={startedTo}
+                min={startedFrom}
+                onChange={(e) => apply({ startedTo: e.target.value })}
+              />
+            </label>
+            <select aria-label="发起来源" value={source} onChange={(e) => apply({ source: e.target.value })}>
+              <option value="">全部来源</option>
+              <option value="manual">手动发起</option>
+              <option value="automatic">自动发起</option>
+            </select>
+            <button aria-label="全部发起日与来源" aria-description="清除发起区间和来源限制"
+              disabled={!startedFrom && !startedTo && !source}
+              onClick={() => apply({ startedFrom: '', startedTo: '', source: '' })}>
+              重置
+            </button>
+          </div>
+        )}
         <div className="ih-actions">
           <OriginLink hub={hub} />
           {(route.batchId || route.securityId) && !(review && hub.origin?.section === 'review') && (
@@ -975,38 +1009,6 @@ export function TrackingWorkspace({ hub }: { hub: Hub }) {
           )}
         </div>
       </header>
-      {review && !route.batchId && (
-        <div className="ih-actions ih-review-range">
-          <label>
-            发起区间{' '}
-            <input
-              aria-label="发起起日"
-              type="date"
-              value={startedFrom}
-              max={startedTo || hub.date}
-              onChange={(e) => apply({ startedFrom: e.target.value })}
-            />
-          </label>
-          <label>
-            至{' '}
-            <input
-              aria-label="发起终日"
-              type="date"
-              value={startedTo}
-              min={startedFrom}
-              onChange={(e) => apply({ startedTo: e.target.value })}
-            />
-          </label>
-          <select aria-label="发起来源" value={source} onChange={(e) => apply({ source: e.target.value })}>
-            <option value="">全部来源</option>
-            <option value="manual">手动发起</option>
-            <option value="automatic">自动发起</option>
-          </select>
-          <button onClick={() => apply({ startedFrom: '', startedTo: '', source: '' })}>
-            全部发起日与来源
-          </button>
-        </div>
-      )}
       {problem && (
         <p role="alert">
           {problem} <button onClick={hub.reload}>重新读取</button>

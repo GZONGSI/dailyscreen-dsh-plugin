@@ -124,6 +124,7 @@ function BoardSort({ model, sort, asc, onChange }: BoardOrder & {
 
 export function DailyBoards(props: MonitoringWorkspaceProps & {
   hub?: Hub
+  showPlanPicker?: boolean
   keepTrial?: boolean
   keepComparison?: boolean
   options: MonitorPreferences
@@ -319,6 +320,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   const pinned = hub?.route.evaluationId || hub?.route.version
   const rescreen = hub?.route.tab === 'rescreen' && !!hub.route.version
   const shownPlan = view === 2 ? hub?.plan : board?.meta?.plan ?? hub?.plan
+  const planTabs = hub && view === 2 ? choices.visible : choices.tabs
+  const [plansOpen, setPlansOpen] = React.useState(false)
+  React.useEffect(() => setPlansOpen(false), [view, key, props.active, props.showPlanPicker])
   const signalLabel = dayLabel + '信号'
   const views = [
     { label: signalLabel, hint: custom ? '完整条件从不符合变为符合才提示，前值未知不新增。' : signalHints[ruleId] },
@@ -515,6 +519,12 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
         <div className="ih-board-title">
           <div>
             <h3>{shownPlan?.name}{hub.plan.enabled ? '' : '（暂停）'}</h3>
+            {view === 2 && props.showPlanPicker && planTabs.length > 0 && (
+              <button type="button" className="ps-plan-switch" aria-label="切换方案"
+                aria-expanded={plansOpen} onClick={() => setPlansOpen(!plansOpen)}>
+                切换<HubIcon name="next" size={14} />
+              </button>
+            )}
             <small>
               {adjust ? '临时试调 · ' : rescreen ? '重新筛选预览 · ' : historical && count ? '当日名单 · ' : ''}
               {view===2 && '现行范围 · '}
@@ -558,14 +568,16 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           <button onClick={()=>hub.replace({section:'board',planId:key})}>{rescreen ? '返回当日名单' : '查看当前结果'}<HubIcon name="next" size={14}/></button>
         </div>}
       </div>}
-      {!!choices.tabs.length && <div className="db-tabs" data-count={choices.tabs.length} style={{'--db-count': choices.tabs.length} as React.CSSProperties}>
-        {choices.tabs.map(k => planButton({
+      {!!planTabs.length && <div className="db-tabs" data-count={planTabs.length}
+        data-expanded={hub && view === 2 ? plansOpen : undefined}
+        style={{'--db-count': planTabs.length} as React.CSSProperties}>
+        {planTabs.map(k => planButton({
           plan: tabPlan(k),
           tab: true,
           selected: key === k,
           hint: customs?.[k] ? customs[k]!.name + ' · v' + customs[k]!.version : signalHints[k],
           onSelect: () => {
-            setLoading(true)
+            if (view !== 2) setLoading(true)
             setKey(k)
           },
           counts: view!==2 && (
