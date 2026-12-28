@@ -94,6 +94,7 @@ python -I ./cleanup.py purge "$HOME/.dsh/dailyscreen"
 | 宿主接入、导入、归类、观察、笔记 | 打包后运行 `pnpm run verify:smoke`，两端并行 | 接口验证业务写入与回读，浏览器验证工作台、诊断调用和当前候选卡 |
 | 归类、观察、笔记等页面操作与恢复 | 打包后直接运行 `pnpm run verify:workbench` | 两端覆盖列表与卡片切换、批量操作、丢响应后按原请求核对、编辑冲突与跨页回读。涉及 Web 原生会话引用或完整启停流程时另跑 `pnpm run host:verify` |
 | 投研中枢、业务统计、研究成果 | 打包后运行 `pnpm run verify:stats`，两端并行 | 包括 CSV 导入、主区、会话右栏、可见图表和明细。有本地样本时追加方案、工坊、跟踪和跨页返回 |
+| 插件打包与已启用插件覆盖升级 | 打包后运行 [`pnpm run verify:replace`](#覆盖升级验收) | 在 Web 和桌面内置宿主分别核对安装文件、运行版本与进程连续性 |
 | 启停、共享 Core、升级恢复 | 停用重装用 `node scripts/isolated-host.mjs smoke --reinstall`，跨进程用 `pnpm run core:verify`，升级用 `pnpm run migration:verify` | 涉及原生窗口、guest 或会话时再用实际 Electron 窗口核对。问财连接与交接先用 `pnpm run wencai:verify` |
 
 全量测试与双端验收分开运行。一次只对同一组隔离 Profile 启动一轮验收。命令依赖、数据目录和不安装 pytest 时的运行方式见[开发与打包](development.md)。
@@ -101,6 +102,12 @@ python -I ./cleanup.py purge "$HOME/.dsh/dailyscreen"
 合并重复用例时，按风险保留判断依据。旧 Research 路由的 11 个拒绝用例与同源路由共享 HTTP 服务，协议注册和旧库迁移各自由对应测试保护。新研究成果的文件、方法和预览仍做页面验收。重放、版本冲突、停机收尾和恢复涉及写入可靠性，即使功能长期稳定也要保留。
 
 验收脚本等待可验证的状态。工作台等可见入口和激活的页签，新会话等新的会话 ID。升级后核对目标版本、维护恢复和备份，再等榜单发布、补算空闲。比对操作前后的评估编号时，先确认基线读数稳定。这样可省掉每轮固定的十几秒启动等待，也能在机器较慢时给出具体失败环节。
+
+### 覆盖升级验收
+
+在 `.local/pkgs/` 保留 `dailyscreen-dsh-plugin-0.9.0-core.231.tgz` 和当前候选包。运行 `pnpm run verify:replace`，也可用环境变量 `DAILYSCREEN_REPLACE_FROM` 指定已有的旧包版本，例如 `0.9.0-core.230`。两端各用自己的隔离 Profile 和本轮数据目录，按需单跑 `pnpm run host:replace` 或 `pnpm run desktop:replace`。
+
+[覆盖测试](../scripts/lib/replace-check.mjs)先通过 CLI 安装旧包，启动后打开旧版工作台。随后在同一宿主的插件管理器选择本地候选包，安装并立即启用。测试逐文件核对安装结果，再检查 `/dailyscreen/api/status` 的 `plugin.version` 已切换且宿主 PID 不变。中途不刷新页面、不停用插件、不重启宿主。Python 载荷相同时共享 Core 可继续沿用旧版本。
 
 ### 投研中枢回放和旧榜升级
 

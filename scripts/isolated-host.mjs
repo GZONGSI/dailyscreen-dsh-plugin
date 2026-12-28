@@ -389,6 +389,13 @@ async function exercise(label, { smoke = false, previous = null } = {}) {
  */
 
 const commands = {
+  async replace() {
+    dataDir = ownRunDataDir('data-replace', Date.now())
+    checkTargets()
+    const { verifyReplacement } = await import('./lib/replace-check.mjs')
+    await verifyReplacement({ dsh, devRoot, launchHost, meta })
+  },
+
   async profile() {
     checkTargets()
     mkdirSync(devRoot, { recursive: true })

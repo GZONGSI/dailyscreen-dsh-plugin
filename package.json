@@ -1,6 +1,6 @@
 {
   "name": "dailyscreen-dsh-plugin",
-  "version": "0.9.0-core.231",
+  "version": "0.9.0-core.232",
   "description": "DailyScreen Lite 的 DSH 插件：共用工作台（主区与会话右栏）、隔离的 Python 领域 Core worker 与最小可信调用闭环",
   "type": "module",
   "license": "MIT",
@@ -65,6 +65,9 @@
     "host:smoke": "node scripts/isolated-host.mjs smoke",
     "desktop:smoke": "node scripts/isolated-desktop.mjs smoke",
     "verify:smoke": "node scripts/parallel.mjs smoke",
+    "verify:replace": "node scripts/parallel.mjs replace",
+    "host:replace": "node scripts/isolated-host.mjs replace",
+    "desktop:replace": "node scripts/isolated-desktop.mjs replace",
     "verify:workbench": "node scripts/parallel.mjs workbench",
     "verify:stats": "node scripts/parallel.mjs stats",
     "host:verify": "node scripts/isolated-host.mjs verify",

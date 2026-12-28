@@ -127,8 +127,17 @@ try {
   const retired = entries.filter(file => file.includes('dailyscreen-research/') || file.includes('dailyscreen-knowledge/'))
   if (retired.length) throw new Error(`包内仍含已退役的 Research/知识 Skill：${retired.join('、')}`)
 
+  // 检查归档中的实际入口，避免漏跑 prepare 时发布带旧版本标记的宿主代码。
+  const archive = path.join(staging, result.filename)
+  const host = spawnSync('tar', ['-xOzf', archive, 'package/dist/index.js'], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  })
+  if (host.status !== 0) throw new Error(`无法读取包内宿主入口：${host.error?.message ?? host.stderr.trim()}`)
+  const marker = `// ${result.name}@${result.version}`
+  if (!host.stdout.startsWith(marker + '\n')) throw new Error(`包内 dist/index.js 缺少当前版本标记：${marker}`)
   const tarball = path.join(destination, result.filename)
-  renameSync(path.join(staging, result.filename), tarball)
+  renameSync(archive, tarball)
+  console.log(`宿主入口版本核对通过（${result.version}）`)
   console.log(`包内容核对通过（${entries.length} 个文件）`)
   console.log(`插件包：${tarball}`)
 } finally {

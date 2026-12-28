@@ -17,6 +17,8 @@ await mkdir(dist, { recursive: true })
 await build({
   entryPoints: [path.join(root, 'src', 'index.ts')],
   outfile: path.join(dist, 'index.js'),
+  // DSH 只重载发生变化的已加载模块。仅更新前端时也要让宿主重新执行 apply。
+  banner: { js: `// ${meta.name}@${meta.version}` },
   bundle: true,
   format: 'esm',
   platform: 'node',

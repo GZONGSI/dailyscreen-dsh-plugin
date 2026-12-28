@@ -383,6 +383,13 @@ async function exercise(label, { smoke = false } = {}) {
 }
 
 const commands = {
+  async replace() {
+    dataDir = ownRunDataDir('data-replace', Date.now())
+    checkInstallation()
+    const { verifyReplacement } = await import('./lib/replace-check.mjs')
+    await verifyReplacement({ dsh, devRoot, launchHost: launchDesktopHost, meta })
+  },
+
   async profile() {
     checkInstallation()
     ensureProfile()

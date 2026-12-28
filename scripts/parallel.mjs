@@ -8,6 +8,7 @@ const group = process.argv[2]
 const scripts = {
   test: ['typecheck', 'test', 'test:python:parallel'],
   smoke: ['host:smoke', 'desktop:smoke'],
+  replace: ['host:replace', 'desktop:replace'],
   workbench: ['host:verify', 'desktop:verify'],
   stats: ['host:verify', 'desktop:verify'],
 }[group]

@@ -273,7 +273,7 @@ export function createDshCli({ root, devRoot, dshVersion, home, profile, env, pa
     console.log(tailLines(result.stdout))
   }
 
-  return { cliEntry, profileDir, tarball, runDsh, hostVersion, readProfile, ensureProfile, installPlugin, installTarball, removePlugin }
+  return { cliEntry, profileDir, tarball, runDsh, hostVersion, readProfile, ensureProfile, installPlugin, installTarball, checkInstalled, removePlugin }
 }
 
 function tailLines(text, count = 4) {

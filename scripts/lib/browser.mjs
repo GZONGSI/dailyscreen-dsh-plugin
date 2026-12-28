@@ -407,7 +407,7 @@ async function verifyImportAndDataLayout({ origin, cookie, label, assert, evalua
 }
 
 /** 独立浏览器初次进入宿主时，关闭可能挡住真实点击的引导弹窗。 */
-const dismissHostPrompt = (evaluate) => poll(() => evaluate(`(() => {
+export const dismissHostPrompt = (evaluate) => poll(() => evaluate(`(() => {
   const heading = [...document.querySelectorAll('h1, h2, [role="heading"]')]
     .find((element) => ['预览版说明', '开始使用'].includes(element.textContent.trim()))
   if (!heading) return true

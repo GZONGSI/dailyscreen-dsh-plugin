@@ -137,6 +137,8 @@ python/src/dailyscreen_plugin/   # 随包分发的 Core（不 pip 安装）
 
 在仓库根目录运行 `pnpm run pack:plugin`。脚本构建 Host 和 Client，核对包内容，再按 `package.json` 中的版本生成 `.local/pkgs/dailyscreen-dsh-plugin-<版本>.tgz`。
 
+每次发布都要递增包版本，包括只修改前端的发布。[构建脚本](../scripts/build.mjs)在 `dist/index.js` 首行写入 `// 包名@版本`，使 DSH 能识别宿主入口变化并重新执行 `apply`。同版本重复构建的标记保持一致。[打包脚本](../scripts/pack.mjs)用 `tar` 读取实际归档的入口，版本标记缺失或不符时保留原候选包并报错。覆盖安装用 [双端专项](testing-and-recovery.md#覆盖升级验收) 核对。
+
 安装包按 [package.json 的 `files` 清单](../package.json) 收录运行所需的代码和资源，包括 Python Core、证券名单、问财页面助手和随插件注册的 Skills。打包脚本检查运行文件是否齐全，并在发现 `resources/samples/` 下的文件时终止打包。
 
 仓库通过 [`.gitattributes`](../.gitattributes) 把所有文本文件按 LF 检出，避免 Windows Git 安装（`core.autocrlf`）与 Linux 发布包生成字节不同的 Python/资源内容。`pnpm run pack:plugin` 打包前会检查 `python/src`、`python/pyproject.toml` 与 `resources/securities.json` 不含 CR 行尾，旧工作树或行尾转换产物会直接失败。数据目录的运行版本目录按完整内容摘要复用，同一插件版本号内容不同时不会替换已准备的目录，会提示“已有内容不同的完整目录；请提升插件包版本号后再准备候选”；此时提升插件版本号，或改用同一发布渠道的预构建 tarball/指定版本重装即可。
