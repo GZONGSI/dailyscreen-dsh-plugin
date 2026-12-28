@@ -37,8 +37,9 @@ import { PlanLibrary } from './hub-plans.tsx'
 import { messageOf } from './error.ts'
 
 import {
-  dateRange, defaultDates, intervals, readDates, shiftSelection, single, timeMode, trading, unlimited, writeDates,
-  type ResearchMode, type Selection,
+  continuousDays, dateRange, defaultDates, following, intervals, marketNotice, pinRange, readDates,
+  shiftSelection, single, timeMode, trading, unlimited, writeDates,
+  type ResearchMode, type Selection, type TimeMode,
 } from './hub-time.ts'
 
 type ScrollPosition = { selector: string; top: number; left: number }
@@ -160,6 +161,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   const activeBoard = section === 'board' || stats
   const plan = catalog?.plans?.find((p) => p.id === route.planId) ?? catalog?.plans?.[0]
   const [dates, setDates] = React.useState(() => readDates(surface))
+  // 手动翻日或框选的日期仅在本次工作台、当天有效，切页仍可继续复盘。
+  const todayDate = beijingDate()
+  const [manual, setManual] = React.useState<Partial<Record<TimeMode, Selection>>>({})
+  React.useEffect(() => setManual({}), [todayDate])
+  const current = (key: TimeMode) => manual[key] ?? dates[key]
   const [researchMode, setResearchMode] = React.useState<ResearchMode>('local')
   // 来源页带入的区间只存在于这次浏览链中，返回或从侧栏重新进入时恢复自主选择。
   const [temporary, setTemporary] = React.useState<Selection>()
@@ -214,21 +220,28 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       ignore = true
     }
   }, [props.active, props.factsToken, refresh])
-  const [popup, setPopup] = React.useState<'date' | 'range' | null>(null)
+  const [popup, setPopup] = React.useState<'date' | 'range' | 'time' | null>(null)
   const days = calendar.dates
   const latest = calendar.latest || ''
-  const todayDate = beijingDate()
   const daily = trading(dateKey)
   const locked = !!route.evaluationId
   const rangeAllowed = dateKey in intervals
   const shortcuts = rangeAllowed ? intervals[dateKey as keyof typeof intervals] : []
-  const selection = temporary ?? dates[dateKey]
-  const range = dateRange(dateKey, selection, days, todayDate)
+  const saved = dates[dateKey]
+  const selection = temporary ?? current(dateKey)
+  const browsing = !!(temporary || manual[dateKey])
+  const state = locked ? '原发布' : browsing ? '临时查看' : saved.anchor ? '已固定' : '跟随最新'
+  const rolling = following(dateKey, saved)
+  const windowDays = daily ? continuousDays(days, catalog?.calendarMonths, selection.anchor || latest) : days
+  const range = dateRange(dateKey, selection, windowDays, todayDate)
+  const unavailable = !!(daily && owner && catalog && selection.anchor && range &&
+    (!windowDays.includes(range.start) || !windowDays.includes(range.end)))
+  const notice = (daily || section === 'review') && !locked ? marketNotice(catalog?.marketClock, latest) : undefined
   const cutoff = section === 'review' ? route.reviewUntil || latest
     : route.track ? temporary?.anchor || latest
     : daily && owner ? range?.end || latest : latest
-  const business = dateRange('business', dates.business, days, todayDate)!
-  const research = researchMode && dateRange(researchMode, dates[researchMode], days, todayDate)
+  const business = dateRange('business', current('business'), days, todayDate)!
+  const research = researchMode && dateRange(researchMode, current(researchMode), days, todayDate)
   const start = stats ? range?.start || cutoff : cutoff
   const period = stats && typeof selection.mode === 'number' ? selection.mode : 0
   const label = !range ? '全部日期' : !range.end ? '暂无交易日' : rangeLabel(range.start, range.end)
@@ -239,14 +252,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
   })[dateKey]
   const defaultSelection = defaultDates()[dateKey]
   const reset = daily ? '最新' : dateKey === 'business' ? '今天' : '全部'
-  const resetSelection = stats ? { mode: options.period, anchor: '' } : daily || dateKey === 'business' ? single : unlimited
+  const resetSelection = daily ? rolling : dateKey === 'business' ? single : unlimited
   function quickPeriod(n: number, day = '') {
     const anchor = day && day !== range?.end ? day : temporary ? selection.anchor : ''
     choose({ mode: n, anchor })
   }
   const highlighted = !!selection.anchor || (!daily && selection.mode !== defaultSelection.mode)
-  const previousDate = shiftSelection(dateKey, selection, days, todayDate, -1)
-  const nextDate = shiftSelection(dateKey, selection, days, todayDate, 1)
+  const previousDate = shiftSelection(dateKey, selection, windowDays, todayDate, -1)
+  const nextDate = shiftSelection(dateKey, selection, windowDays, todayDate, 1)
   function guard(next: () => void) {
     if (dirty.current) setLeaving(() => next)
     else next()
@@ -311,7 +324,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       if (interval) {
         setTemporary({ mode: 'custom', start: interval.start, anchor: interval.end })
       } else if (review && section === 'board') {
-        const length = dates.performance.mode
+        const length = following('performance', dates.performance).mode
         setTemporary({ mode: typeof length === 'number' ? length : options.period, anchor: cutoff })
       } else if (next.section === 'review' && section !== 'review' && next.batchId) {
         setTemporary(unlimited)
@@ -369,7 +382,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       reload,
       date: cutoff,
       started: section === 'review' ? range : undefined,
-      trialDate: dates.plans.anchor || latest,
+      trialDate: current('plans').anchor || latest,
       refresh: refresh + (props.factsToken ?? 0),
       guard: (value) => {
         dirty.current = value
@@ -383,14 +396,21 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     acceptedTrack.current = track
     go({ section: 'tracking', track }, track.start ?? catalog.latest ?? undefined)
   }, [props.active, props.trackRequest, catalog])
-  function choose(value: Selection) {
+  function choose(value: Selection, action: 'select' | 'pin' | 'restore' = 'select') {
     if (!owner || locked) return
-    if (temporary) setTemporary(value)
+    if (temporary && action === 'select') setTemporary(value)
+    else if (value.anchor && action === 'select') setManual(old => ({ ...old, [owner]: value }))
     else {
+      setTemporary(undefined)
+      setManual(old => ({ ...old, [owner]: undefined }))
       const next = { ...dates, [owner]: value }
       setDates(next)
       writeDates(surface, next)
       if (stats && typeof value.mode === 'number') rememberDisplay({ period: value.mode })
+    }
+    if (action === 'pin') {
+      setPopup(null)
+      return
     }
     if (section === 'board' && (route.resumeId || route.version)) {
       setRoute({ ...route, resumeId: undefined, version: undefined, tab: undefined, slice: undefined, securityId: undefined, page: 0 })
@@ -404,14 +424,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
     setPopup(null)
   }
   function applyDates(from: string | null, to: string | null) {
-    if (!from) return choose(defaultSelection)
+    if (!from) return choose(rolling, 'restore')
     if (rangeAllowed && to && to !== from) return choose({ anchor: to, mode: 'custom', start: from })
     choose({ anchor: from, mode: 'day' })
   }
   function quickActions(day: string) {
     return (
       <>
-        <button type="button" onClick={() => choose(resetSelection)}>
+        <button type="button" onClick={() => choose(resetSelection, 'restore')}>
           {reset}
         </button>
         {rangeAllowed && <select
@@ -437,7 +457,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
       )}
       <div className="ih-shell" data-rail={rail} data-mode={modeNav}>
         <HubNavigation hub={hub} page={page} section={section} options={options}
-          today={today && today.day === (dates.today.anchor || latest) && today.refresh === hub?.refresh ? today.count : undefined}
+          today={today && today.day === (current('today').anchor || latest) && today.refresh === hub?.refresh ? today.count : undefined}
           mode={modeNav} drawer={props.active && !wide && drawer}
           toggle={() => wide ? setFolded(!folded) : setDrawer(!drawer)}
           navigate={navigate} select={selectObject} onSettings={props.onSettings}/>
@@ -457,7 +477,35 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                 </span>
               )}
               {owner && <div className="ds-monitor-range" aria-label={dateTitle}>
-                {!narrow && <span className="ih-time-kind">{dateTitle}{temporary && !locked && ' · 临时'}</span>}
+                {!narrow && <span className="ih-time-kind">{dateTitle}</span>}
+                {(!locked || narrow) && <button type="button" className="ih-time-state"
+                  aria-label={'时间状态 · ' + state} aria-expanded={popup === 'time'} aria-haspopup="dialog"
+                  aria-description={[dateTitle, label, state, notice?.detail].filter(Boolean).join(' · ')}
+                  data-follow={!browsing && !saved.anchor || undefined}
+                  onClick={() => setPopup(popup === 'time' ? null : 'time')}>
+                  {notice && <span>{narrow ? notice.short : notice.label}</span>}
+                  {narrow && !locked ? (browsing ? '临时' : saved.anchor ? '固定' : '跟随') : state}
+                  <HubIcon name="next" size={12}/>
+                </button>}
+                {popup === 'time' && props.active && (
+                  <ToolbarPopup label="日期与跟随设置" onClose={() => setPopup(null)}>
+                    <div className="ih-time-panel">
+                      <strong>{dateTitle} · {label}</strong>
+                      {notice && <span>{notice.detail}</span>}
+                      <span>{locked ? '原发布保留当时的判定日期。' : browsing
+                        ? '临时查看不改变原有偏好。需要保留时可固定日期。'
+                        : saved.anchor ? '日期已固定，不随新数据移动。'
+                        : daily ? '自动跟随最近可用的收盘日。' : '按北京时间自动更新。'}</span>
+                      {!locked && !remember('display') && <span>显示记忆已关闭，固定仅本次有效。</span>}
+                      {!locked && <>
+                        {browsing && saved.anchor && <button onClick={() => choose(saved, 'restore')}>回到已固定日期</button>}
+                        {(browsing || saved.anchor) && <button onClick={() => choose(rolling, 'restore')}>恢复跟随</button>}
+                        {range?.end && !unavailable && (browsing || !saved.anchor) &&
+                          <button onClick={() => choose(pinRange(dateKey, saved, range), 'pin')}>固定当前日期</button>}
+                      </>}
+                    </div>
+                  </ToolbarPopup>
+                )}
                 <div className="ds-monitor-steps">
                   {!narrow && (
                     <button
@@ -476,13 +524,14 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                     data-highlight={(narrow && highlighted) || undefined}
                     data-start={range?.start}
                     data-end={range?.end}
-                    aria-expanded={!!popup}
+                    aria-expanded={popup === 'date' || popup === 'range'}
                     aria-haspopup="dialog"
                     disabled={locked || (daily && !cutoff)}
                     aria-description={label}
                     data-owner={owner}
-                    data-temporary={!!temporary || undefined}
-                    onClick={() => setPopup(popup ? null : 'date')}
+                    data-temporary={browsing || undefined}
+                    data-time-state={state}
+                    onClick={() => setPopup(popup === 'date' ? null : 'date')}
                   >
                     <svg
                       width="15"
@@ -498,7 +547,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                     </svg>
                     {!narrow && label}
                   </button>
-                  {popup && props.active && (
+                  {popup && popup !== 'time' && props.active && (
                     <ToolbarPopup label="统计日期" calendar onClose={() => setPopup(null)}>
                       <CandidateCalendar
                         key={popup}
@@ -525,7 +574,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                       >
                         ›
                       </button>
-                      {!locked && <button type="button" onClick={() => choose(resetSelection)}>{reset}</button>}
+                      {!locked && <button type="button" onClick={() => choose(resetSelection, 'restore')}>{reset}</button>}
                     </>
                   )}
                 </div>
@@ -542,6 +591,11 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                 )}
               </div>}
             </div>
+            {unavailable && <div className="ih-time-warning" role="alert">
+              所选日期超出可用收盘范围或交易日历不完整，请补齐行情和日历。
+              {!locked && <button onClick={() => choose(rolling, 'restore')}>恢复跟随</button>}
+              {locked && previous && <button onClick={back}>回到来源</button>}
+            </div>}
             {problem && (
               <div role="alert">
                 {problem} <button onClick={reload}>重新读取</button>
@@ -560,12 +614,12 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
           <div className="ih-viewport" ref={viewport}>
             <div className="ih-content">
               {!hub && !problem && <p role="status">正在读取研究方案…</p>}
-              {hub && section === 'today' && (
+              {hub && !unavailable && section === 'today' && (
                 <div className="ih">
                   <TodayWorkspace hub={hub} onCount={setToday} />
                 </div>
               )}
-              {hub && (section === 'tracking' || section === 'review') && (
+              {hub && !unavailable && (section === 'tracking' || section === 'review') && (
                 <div className="ih">
                   <TrackingWorkspace key={[section, route.batchId, route.securityId, route.detail].join('.')} hub={hub} />
                 </div>
@@ -587,7 +641,7 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                   showPlanPicker={!rail}
                   hub={hub}
                   options={options}
-                  active={props.active && activeBoard && !!hub}
+                  active={props.active && activeBoard && !!hub && !unavailable}
                   keepTrial={props.active && stack.some((visit, i) => visit.route.section === 'board'
                     && (stack[i + 1]?.route ?? route).section === 'performance')}
                   keepComparison={stack.some(s=>s.route.tab==='compared') ||
@@ -600,7 +654,8 @@ export function MonitoringWorkspace(props: MonitoringWorkspaceProps) {
                   period={period}
                   start={start}
                   onCalendar={receiveCalendar}
-                  onLatest={() => choose(single)}
+                  onLatest={() => choose(single, 'restore')}
+                  onPublished={date => choose({ mode: 'day', anchor: date })}
                 />
               </div>
               <div hidden={section !== 'business'}>

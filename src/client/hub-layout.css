@@ -82,6 +82,42 @@
     font-size: var(--ds-size-secondary);
     white-space: nowrap;
   }
+  & .ih-time-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 30px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--ds-selected);
+    color: var(--ds-accent);
+    font: inherit;
+    font-size: var(--ds-size-caption);
+    white-space: nowrap;
+    cursor: pointer;
+    & > span { color: var(--ds-warn-value); }
+    & > svg { transform: rotate(90deg); }
+    &[data-follow] { color: var(--ds-muted); background: transparent; }
+    &:hover, &[aria-expanded=true] { background: var(--ds-hover); }
+  }
+  & .ih-time-panel {
+    display: grid;
+    grid-column: 1/-1;
+    gap: 8px;
+    padding: 8px;
+    color: var(--ds-muted);
+    font-size: var(--ds-size-secondary);
+    line-height: 1.5;
+    & strong { color: var(--ds-ink); }
+    & button { color: var(--ds-accent); background: var(--ds-selected); }
+  }
+  & .ih-time-warning {
+    padding: 8px var(--ih-pad);
+    color: var(--ds-warn-value);
+    font-size: var(--ds-size-secondary);
+    & button { color: var(--ds-accent); background: transparent; border: 0; cursor: pointer; }
+  }
   & .ds-monitor-date[data-temporary] {
     color: var(--ds-accent);
     background: var(--ds-selected);

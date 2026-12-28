@@ -52,8 +52,12 @@ class MonitoringService:
         preferences = list(map(tuple, conn.execute("SELECT id,body FROM hub_preferences ORDER BY id")))
         revisions = list(map(tuple, conn.execute(
             "SELECT id,max(version) FROM indicator_versions WHERE json_type(body,'$.definition.measures')='array' GROUP BY id")))
+        # 跨日、到达收盘门槛、行情先于方案发布或日历补齐时也要唤醒可见工作台。
+        now = self._clock().astimezone(BEIJING)
+        clock = (now.date().isoformat(), now.time() >= CLOSE_AT, market.latest_trade_date(conn),
+                 sorted(market.calendar_months(conn)), [d.isoformat() for d in market.trade_dates(conn)])
         return daily._digest(
-            [ids, version, revisions, job, state.get('policy'), self.calendar_status, hub, preferences, rounds])
+            [ids, version, revisions, job, state.get('policy'), self.calendar_status, hub, preferences, rounds, clock])
 
     def start(self):
         if self._thread is None and not self._stop.is_set() and self._auto_check:

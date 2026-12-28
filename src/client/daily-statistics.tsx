@@ -115,7 +115,9 @@ function Indicators({ report, open, hub }: { report: Report; open: OpenGroup; hu
               {exclusions(r)}　查看原因
             </button>
           )}
-          {!total && <span>所选名单没有样本，可更换名单或清除筛选。</span>}
+          {!total && <span>{report.days.length && report.days.every(d => d.missing)
+            ? '判定区间内尚未发布名单，可扩大区间或选择版本回算。'
+            : '所选名单没有样本，可更换名单或清除筛选。'}</span>}
           {pending && (
             <span>
               样本判定后均未满 {h} 个交易日。

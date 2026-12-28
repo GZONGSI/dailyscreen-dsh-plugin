@@ -703,18 +703,36 @@ test('评估入口区分首次与零命中重评，窄栏操作保留图标和�
   let day = '2026-12-23'
   const stub = stubFetch(() => ({
     latest: '2026-12-24', targetDate: day, groups: {}, gaps: [], items: [], job: { state: 'idle' },
+    dates: ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24'],
+    publishedDates: ['2026-12-24', '2026-12-22', '2026-12-21'],
     counts: day === '2026-12-23' ? {} : { volumeMove: { subjects: 5, evaluated: 5, matched: 0, changed: 0 } },
   }))
   try {
     const onCalendar = () => {}
-    const draw = (narrow: boolean) => collectElements(hooks.render(DailyBoards, { ...boardProps, active: true, day, view: 0, narrow, onCalendar }))
+    let picked = ''
+    const draw = (narrow: boolean) => collectElements(hooks.render(DailyBoards, {
+      ...boardProps, active: true, day, view: 0, narrow, onCalendar,
+      onPublished: (value: string) => { picked = value },
+    }))
     for (const [date, label] of [['2026-12-23', '评估'], ['2026-12-24', '重新评估']] as const) {
       day = date
       draw(false)
       hooks.runPendingEffects()
       await new Promise(resolve => setImmediate(resolve))
       for (const narrow of [false, true]) {
-        const actions = draw(narrow).find(n => n.props?.className === 'db-actions')!
+        const nodes = draw(narrow)
+        const empty = elementText(nodes.find(n => n.props?.className === 'db-empty'))
+        const previous = nodes.find(n => n.type === 'button' && elementText(n).includes('查看上次发布'))
+        if (label === '评估') {
+          assert.match(empty, /2026-12-23 尚未发布/)
+          assert.ok(previous)
+          ;(previous.props!.onClick as () => void)()
+          assert.equal(picked, '2026-12-22')
+        } else {
+          assert.match(empty, /评估完成，当日没有符合条件的股票/)
+          assert.equal(previous, undefined)
+        }
+        const actions = nodes.find(n => n.props?.className === 'db-actions')!
         const [search, button] = actions.children as [ElementLike, ElementLike]
         assert.equal(search.props?.['aria-label'], '名称或代码')
         assert.equal(button.props?.['aria-label'], label)
@@ -2520,6 +2538,56 @@ test('固定名单编辑和切回固定范围均按证券去重，保留第一�
   change('select', 'pool')
   change('select', 'fixed')
   assert.deepEqual(scope.securityIds, ['600519.SH', '000001.SZ'])
+})
+
+test('时间状态跟随新增收盘日，临时查看不覆盖固定日期，解除固定恢复原周期', async t => {
+  t.after(stubBrowserGlobals())
+  const runtime = createHookRuntime()
+  const { MonitoringWorkspace } = await buildWorkbenchModule(runtime.react)
+  const nodes = () => collectElements(runtime.render(withNavigation(MonitoringWorkspace), { ...monitorProps, active: true }))
+  const board = () => nodes().find(n => n.props?.onCalendar)!.props!
+  const bar = () => nodes().find(n => n.props?.className === 'ds-monitor-date')!.props!
+  function click(name: string) {
+    const b = nodes().find(n => n.type === 'button' &&
+      (n.props?.['aria-label'] === name || elementText(n.children).trim() === name))
+    assert.ok(b && !b.props?.disabled, name)
+    ;(b.props?.onClick as () => void)()
+  }
+  function calendar(...dates: string[]) {
+    ;(board().onCalendar as (v: unknown) => void)({ latest: dates.at(-1), dates, publishedDates: dates.slice(0, 1) })
+  }
+  const fri = '2026-12-18', mon = '2026-12-21', tue = '2026-12-22', wed = '2026-12-23'
+  calendar(fri)
+  click('方案看板')
+  assert.equal(bar()['data-time-state'], '跟随最新')
+  calendar(fri, mon)
+  assert.equal(bar()['data-end'], mon)
+  ;(board().onPublished as (day: string) => void)(fri)
+  assert.equal(bar()['data-end'], fri)
+  click('时间状态 · 临时查看')
+  click('固定当前日期')
+  calendar(fri, mon, tue)
+  assert.equal(bar()['data-end'], fri)
+  click('后一交易日')
+  assert.equal(bar()['data-end'], mon)
+  click('时间状态 · 临时查看')
+  click('回到已固定日期')
+  assert.equal(bar()['data-end'], fri)
+  click('时间状态 · 已固定')
+  click('恢复跟随')
+  assert.equal(bar()['data-end'], tue)
+  click('展开统计复盘')
+  click('方案表现')
+  click('120日')
+  click('时间状态 · 跟随最新')
+  click('固定当前日期')
+  calendar(fri, mon, tue, wed)
+  assert.equal(bar()['data-end'], tue)
+  assert.equal(board().period, 0)
+  click('时间状态 · 已固定')
+  click('恢复跟随')
+  assert.equal(board().period, 120)
+  assert.equal(bar()['data-end'], wed)
 })
 
 test('原发布切换区间统计可逐级回到原发布和今日关注', async t => {

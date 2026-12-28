@@ -101,6 +101,12 @@ export type Catalog = {
   latest: string | null
   dates: string[]
   calendarMonths?:string[]
+  marketClock?: {
+    today: string
+    session: 'unknown' | 'rest' | 'beforeClose' | 'closed'
+    expected?: string
+    missingMonth?: string
+  }
   preferences: Record<string, { favorite: boolean; events: string[] }>
 }
 export type Location = {

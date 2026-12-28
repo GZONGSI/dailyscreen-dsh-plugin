@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dateRange, defaultDates, shiftSelection, timeMode, readDates, writeDates } from '../src/client/hub-time.ts'
+import { continuousDays, following, pinRange, marketNotice, dateRange, defaultDates, shiftSelection, timeMode, readDates, writeDates } from '../src/client/hub-time.ts'
 import { preferenceKey } from '../src/client/preferences.ts'
 import { saveMonitor } from '../src/client/monitor-preferences.ts'
 
@@ -30,12 +30,15 @@ test('日期偏好按模式与工作台面独立恢复，滚动窗口跟随新�
   t.after(()=>prior ? Object.defineProperty(globalThis,'localStorage',prior) : Reflect.deleteProperty(globalThis,'localStorage'))
   const main = readDates('main')
   main.business = { mode: 90, anchor:'' }
-  main.performance = { mode:'custom', start:'2026-12-18',anchor:'2026-12-21' }
+  main.performance = pinRange('performance', { mode:120, anchor:'' }, { start:'2026-12-18',end:'2026-12-21' })
+  main.board = pinRange('board', main.board, { start:'2026-12-18',end:'2026-12-18' })
   main.local = {mode:30,anchor:''}
   main.review = {mode:'all',anchor:''}
   writeDates('main', main)
   const restored=readDates('main')
   assert.deepEqual(restored,main)
+  assert.deepEqual(following('performance',restored.performance), {mode:120,anchor:''})
+  assert.deepEqual(following('board',restored.board), {mode:'day',anchor:''})
   assert.deepEqual(dateRange('business',restored.business,days,'2027-01-01'),{start:'2026-10-04',end:'2027-01-01'})
   assert.deepEqual(dateRange('performance',restored.performance,days,'2027-01-01'),{start:'2026-12-18',end:'2026-12-21'})
   assert.equal(restored.workspace.mode,'all')
@@ -45,6 +48,31 @@ test('日期偏好按模式与工作台面独立恢复，滚动窗口跟随新�
   writeDates('main',defaultDates())
   store.delete(preferenceKey('remember-display'))
   assert.deepEqual(readDates('main'),main)
+  store.set(preferenceKey('hub-dates','main'),JSON.stringify({
+    board:{mode:'day',anchor:'2026-12-18'}, performance:{mode:20,anchor:'2026-12-18'}
+  }))
+  assert.deepEqual(readDates('main').board,{mode:'day',anchor:''})
+  assert.deepEqual(readDates('main').performance,{mode:20,anchor:''})
   saveMonitor('main')
   assert.deepEqual(readDates('main'),defaultDates())
+})
+
+test('方案表现不跨缺失月份凑数，已失效的锚点不能往后翻到最早一天', () => {
+  const all = ['2026-10-30', ...days]
+  const usable = continuousDays(all, ['2026-10', '2026-12'], days[2]!)
+  assert.deepEqual(usable, days)
+  assert.deepEqual(dateRange('performance', defaultDates().performance, usable, '2026-12-28'),
+    { start: days[0], end: days[2] })
+  assert.deepEqual(continuousDays(all, ['2026-10','2026-11','2026-12'], days[2]!), all)
+  assert.equal(shiftSelection('board',{ mode:'day', anchor:'2026-11-27' },all,'2026-12-28',1), null)
+})
+
+test('休市不等于行情延迟，日历缺失时不能推断休市', () => {
+  const clock = {today:'2026-12-20',session:'rest' as const,expected:'2026-12-18'}
+  assert.equal(marketNotice(clock,'2026-12-18')?.label, '今日休市')
+  assert.equal(marketNotice(clock,'2026-12-17')?.label, '行情延迟')
+  assert.equal(marketNotice({...clock,session:'beforeClose'},'2026-12-18')?.label, '收盘前')
+  assert.equal(marketNotice({...clock,session:'unknown',missingMonth:'2026-12'},'2026-12-17')?.label, '日历缺失')
+  assert.equal(marketNotice(clock,'')?.label, '暂无行情')
+  assert.equal(marketNotice({...clock,session:'closed'},'2026-12-18'), undefined)
 })

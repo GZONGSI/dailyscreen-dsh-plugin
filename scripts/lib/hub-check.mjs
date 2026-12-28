@@ -437,9 +437,25 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
     await click('查看当前结果')
     await check(`return find('.ds-monitor-date')?.dataset.end==='2026-12-22'`,
       '退出原发布恢复看板原先选择，今日关注仍是 23 日')
-    await pickMonitoringDates(evaluate, '2026-12-23', undefined, surface)
+    await click('时间状态 · 临时查看')
+    await click('固定当前日期')
+    await check(`const d=find('.ds-monitor-date')?.dataset
+      return d?.timeState==='已固定' && d.end==='2026-12-22'`, '固定看板判定日')
+    await check(`return !find('.db-root[aria-busy=true]') && text.includes('评估完成，当日没有符合条件的股票。')`,
+      '22 日已发布零命中')
+    await capture('固定判定日-' + surface)
+    await pickMonitoringDates(evaluate, '2026-12-21', undefined, surface)
+    await check(`return text.includes('2026-12-21 尚未发布') && !text.includes('评估完成，当日没有符合条件的股票。')`,
+      '21 日未发布，不当作零命中')
+    await capture('尚未发布-' + surface)
+    await click('时间状态 · 临时查看')
+    await click('回到已固定日期')
+    await check(`return find('.ds-monitor-date')?.dataset.end==='2026-12-22'`, '临时查看后能回到固定日')
+    await click('时间状态 · 已固定')
+    await click('恢复跟随')
     await check(`return find('.ds-monitor-date')?.dataset.end==='2026-12-23' &&
-      !find('.db-root[aria-busy=true]') && text.includes('显示 8 只')`, '看板切到 23 日并读回 8 只证券')
+      find('.ds-monitor-date')?.dataset.timeState==='跟随最新' &&
+      !find('.db-root[aria-busy=true]') && text.includes('显示 8 只')`, '看板恢复跟随 23 日并读回 8 只证券')
     if (surface === 'main') {
       await check(
         `const nav=find('.ih-nav')

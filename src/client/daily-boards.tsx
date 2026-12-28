@@ -137,6 +137,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   start: string
   onCalendar: (board: Board) => void
   onLatest: () => void
+  onPublished?: (day: string) => void
 }) {
   const { day, view, setView, onCalendar, options, surface } = props
   const [choice, selectRule] = React.useState(() => monitorChoice('board', surface))
@@ -314,6 +315,8 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
   }, [day, key, options.chartDays, revision, props.active, view, props.factsToken, onCalendar, inspecting,hub?.refresh,hub?.route.evaluationId,hub?.route.version,slice,adjust])
   const date = board?.targetDate ?? ''
   const count = board?.counts[key]
+  const lastPublished = !count && !hub?.route.evaluationId && !hub?.route.version && !adjust &&
+    board?.publishedDates?.filter(d => d < date && board.dates.includes(d)).sort().at(-1)
   const evaluateLabel = busy ? '评估中…' : count ? '重新评估' : '评估'
   const dayLabel = date && board?.latest && date < board.latest ? '当日' : '今日'
   const historical = !!hub && dayLabel === '当日' && view !== 2
@@ -452,9 +455,9 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
     />
   )
   const empty = !board?.latest
-    ? calendar ? '正在等待交易日历，暂时无法确定收盘日。' : '尚无已收盘行情，请先更新行情。'
+    ? calendar || hub?.catalog.marketClock?.missingMonth ? '正在等待交易日历，暂时无法确定收盘日。' : '尚无已收盘行情，请先更新行情。'
     : !count
-      ? '当日尚未评估或规则已停用。'
+      ? date + ' 尚未发布。' + (hub && !hub.plan.enabled ? '方案已暂停。' : historical ? '可按当前条件重新筛选。' : '可手动评估或等待发布。')
       : !count.subjects
         ? '当日监控范围为空。'
         : !count.evaluated
@@ -750,7 +753,7 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
           start={props.start}
           narrow={props.narrow}
           onChanged={props.onSecurityChanged}
-        /> : <p>尚无已收盘交易日，请先补齐交易日历。</p>)
+        /> : <p>{hub.catalog.marketClock?.missingMonth ? '请先补齐交易日历。' : '尚无已收盘行情，请先更新行情。'}</p>)
       ) : (
         props.active && !loading &&
         board && (
@@ -786,7 +789,10 @@ export function DailyBoards(props: MonitoringWorkspaceProps & {
               detail.loading?<p role="status">正在读取第 {page+1} 页走势与依据…</p>:
               !rows.length ? (
               <div className="db-empty">
-                <span>{filtered&&board.items.length?'当前筛选没有匹配的股票。':slice==='insufficient'&&board.meta?'当日没有样本不足的股票。':hub?.route.slice&&board.meta?'当前名单没有股票。':empty}</span>
+                <span>{filtered&&board.items.length?'当前筛选没有匹配的股票。':slice==='insufficient'&&board.meta?'当日没有样本不足的股票。':hub?.route.slice&&count?.matched?'当前名单没有股票。':empty}</span>
+                {lastPublished && props.onPublished && <button onClick={() => props.onPublished?.(lastPublished)}>
+                  查看上次发布 · {lastPublished}
+                </button>}
                 {filtered&&!!board.items.length?<button onClick={()=>filter(clearFilters)}>清除筛选</button>:
                   !view && !!count?.matched && <button onClick={() => chooseSlice('matched')}>查看全部符合 {count.matched} 只</button>}
                 {hub && !filtered && !count?.matched && board.funnel?.some(f=>f.near>0) && (

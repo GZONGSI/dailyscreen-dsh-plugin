@@ -157,6 +157,39 @@ class RuleTest(unittest.TestCase):
 
 
 class DailyCoreTest(MonitoringTestBase):
+    def test_hub_clock_separates_rest_close_delayed_quotes_and_unknown_month(self):
+        from dailyscreen_plugin.market import store
+        from dailyscreen_plugin.monitoring import hub
+
+        self.import_codes(["600519"])
+        self.refresh_market()
+        conn = self.core.storage.connection
+        # 13 日已有行情，16 日是交易日，17 日模拟工作日休市。
+        def calendar(extra):
+            store.replace_calendar_month(conn, "2026-11", (date(2026, 11, 13), *extra),
+                                         source="test", updated_at="2026-11-13")
+
+        def read(stamp):
+            self.clock.value = beijing("2026-11-" + stamp + ":00+08:00")
+            return self.core.read(hub.READ, {"op": "catalog"})
+
+        calendar((date(2026, 11, 16),))
+        weekend = read("15T18:00")
+        self.assertEqual(weekend["marketClock"], dict(today="2026-11-15", session="rest", expected=TARGET))
+        before = read("16T16:29")
+        self.assertEqual(before["marketClock"], dict(today="2026-11-16", session="beforeClose", expected=TARGET))
+        after = read("16T16:30")
+        self.assertNotEqual(before["publishedSignature"], after["publishedSignature"])
+        self.assertEqual(after["marketClock"]["expected"], "2026-11-16")
+        self.assertEqual(after["latest"], TARGET)
+        self.assertEqual(read("17T18:00")["marketClock"]["session"], "rest")
+        previous = self.core.monitoring.signal()
+        calendar((date(2026, 11, 16), date(2026, 11, 17)))
+        self.assertNotEqual(previous, self.core.monitoring.signal())
+        conn.execute("DELETE FROM market_calendar_months WHERE month='2026-11'")
+        self.assertEqual(read("17T18:00")["marketClock"],
+                         dict(today="2026-11-17", session="unknown", missingMonth="2026-11"))
+
     def publish(self, target=TARGET):
         return self.command(daily.RUN, {"targetDate": target})["evaluations"]
 

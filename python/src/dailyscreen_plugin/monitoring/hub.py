@@ -3,14 +3,15 @@
 import json
 from copy import deepcopy
 from uuid import uuid4
-from datetime import date
+from datetime import date, timedelta
 from typing import NamedTuple
 
 from ..classification.models import CANDIDATE_STATES
 from ..domain import DomainError
 from ..market import store as market
+from ..market.calendar import latest_closed_trade_date
 from ..statistics.store import current_groups
-from ..timekit import beijing_day, utc_stamp
+from ..timekit import BEIJING, beijing_day, utc_stamp
 from . import creation, custom, daily, history, parameters as p
 from .models import invalid, normalize_date
 from . import studio, studio_templates, tracking
@@ -84,6 +85,21 @@ def plans(conn):
     return result
 
 
+def market_clock(conn, now):
+    """用已核实的日历判断应有收盘日，不能用已有行情反推休市。"""
+    local = now.astimezone(BEIJING)
+    today = local.date()
+    first, dates = market.calendar_window(conn, today)
+    if today.isoformat()[:7] not in market.calendar_months(conn):
+        return dict(today=today.isoformat(), session="unknown", missingMonth=today.isoformat()[:7])
+    expected = latest_closed_trade_date(local, dates)
+    session = "rest" if today not in dates else "closed" if expected == today else "beforeClose"
+    if not expected:
+        missing = (first - timedelta(days=1)).isoformat()[:7]
+        return dict(today=today.isoformat(), session=session, missingMonth=missing)
+    return dict(today=today.isoformat(), session=session, expected=expected.isoformat())
+
+
 def catalog(conn, now):
     latest = p.latest(conn, now)
     months = market.calendar_months(conn)
@@ -103,6 +119,7 @@ def catalog(conn, now):
         latest=latest,
         dates=dates,
         calendarMonths=sorted(months),
+        marketClock=market_clock(conn, now),
     )
 
 
