@@ -40,6 +40,8 @@ export interface SecurityDetailCardProps {
   onExpand?: () => void
   onCollapse?: () => void
   onReload: () => void | Promise<void>
+  onRefresh?: () => void | Promise<void>
+  refreshing?: boolean
   onFeedback: (message: string, error?: boolean) => void
   /** 交付时固定的观察条件（当前组与排序）。 */
   deliverFilters?: ScopeFilters | null
@@ -58,6 +60,8 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
   const id = React.useId()
   const groups = candidate.groups ?? []
   const group = groups.find((item) => item.groupId === props.groupId)
+  const monitoring = !!(props.signalDate || props.onRefresh)
+  const groupNames = groups.map(item => item.name).join('、')
   const market = candidate.exchange === 'SH' ? '沪市' : candidate.exchange === 'SZ' ? '深市' : candidate.exchange === 'BJ' ? '北交所' : candidate.exchange
   const membership = group === undefined ? (groups.length === 0 ? '未加入观察组' : null)
     : group.name
@@ -68,21 +72,29 @@ export function SecurityDetailCard(props: SecurityDetailCardProps): React.ReactE
           <h3>{candidate.name || candidate.code}</h3>
           <div className="ds-observation-identity-meta">
             <span>{candidate.code} · {market}</span>
-            {props.signalDate || membership === null ? null : (
+            {monitoring ? (
+              <span className="ds-observation-membership" aria-live="polite"
+                aria-description={groupNames ? '当前观察组 ' + groupNames : '未加入观察组'}>
+                {groupNames ? '观察组 ' + groupNames : '未加入观察组'}
+              </span>
+            ) : membership === null ? null : (
               <span className="ds-observation-membership" style={badge('idle')} aria-description={membership}>{group && <GroupMark id={group.groupId} />}{membership}</span>
             )}
           </div>
-          {props.signalDate && (
+          {monitoring && (
             <div className="ds-observation-identity-meta ds-board-current-state">
               {props.signalClassification && props.signalClassification !== candidate.state && (
-                <span aria-description={props.signalDate}>判定日状态 {candidateStateName(props.signalClassification)} →</span>
+                <span aria-description={props.signalDate}>判定日归类 {candidateStateName(props.signalClassification)} →</span>
               )}
-              <span>当前状态 <strong>{candidateStateName(candidate.state)}</strong></span>
+              <span aria-description="候选归类与观察组归属分别记录">当前归类 <strong>{candidateStateName(candidate.state)}</strong></span>
             </div>
           )}
         </div>
         <ObservationClosingSummary quote={candidate.closingQuote === undefined ? props.listedQuote : candidate.closingQuote} />
         <div className="ds-observation-heading-actions">
+          {props.onRefresh && <button type="button" className="ds-observation-header-control ds-detail-icon"
+            aria-label="刷新证券详情" aria-description="重新读取当前归类、观察组和笔记" aria-busy={!!props.refreshing}
+            disabled={props.busy || props.refreshing} onClick={() => void props.onRefresh?.()}><DetailIcon name="update" /></button>}
           {props.onBack === undefined ? null : <button className="ds-observation-header-control ds-detail-icon"
             type="button" aria-label="返回观察列表" aria-description="返回观察列表" onClick={props.onBack}><DetailIcon name="back" /></button>}
           {props.onExpand === undefined ? null : <button className="ds-observation-header-control ds-detail-icon" data-expand-observation

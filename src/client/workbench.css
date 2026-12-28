@@ -1877,6 +1877,7 @@
 .dailyscreen-workbench .ds-board-current-state { margin-top: 2px; flex-wrap: wrap; white-space: nowrap; }
 .dailyscreen-workbench .ds-board-current-state strong { color: var(--ds-ink); font-weight: 600; }
 .dailyscreen-workbench .ds-observation-membership { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dailyscreen-workbench .ds-observation-membership[aria-live] { white-space: nowrap; color: var(--ds-ink); }
 .dailyscreen-workbench .ds-observation-heading-actions { grid-area: actions; display: flex; align-items: center; gap: 4px; }
 .dailyscreen-workbench .ds-observation-closing {
   grid-area: closing;
@@ -1901,6 +1902,7 @@
 .dailyscreen-workbench .ds-observation-closing .ds-observation-closing-price { font-size: var(--ds-size-headline); font-weight: 700; }
 .dailyscreen-workbench .ds-observation-closing .ds-observation-closing-change { font-size: var(--ds-size-section); font-weight: 600; }
 @container observation-security (max-width: 630px) {
+  .dailyscreen-workbench .ds-observation-identity-meta { flex-wrap: wrap; }
   .dailyscreen-workbench .ds-observation-security-heading {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: 'identity actions' 'closing closing';

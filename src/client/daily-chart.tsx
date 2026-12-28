@@ -194,6 +194,7 @@ export function RuleDetail({
       securityId={s.securityId}
       signalDate={board.targetDate}
       signalClassification={s.scope.classification}
+      factsToken={hub?.refresh}
       navigation={navigation}
       embedded={embedded}
       narrow={!!narrow}

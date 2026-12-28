@@ -19,7 +19,7 @@
 
 **采用 TypeScript DSH 插件、原生 React 工作台、一个持久 Python 领域 worker 和 SQLite。** DSH 管会话、模型、执行、文件和 Skills。DailyScreen 管证券业务事实、行情口径、监控结果、协作授权和业务操作回执。人工操作与 Agent 工具使用同一 Core Interface。
 
-**例行监控由 Core 运行，自由分析在 DSH 会话里进行。** `monitoring` 读取 Market 已提交的行情，按版本化规则评估并发布结果。用户可以从候选、观察组或监控结果打开详情，将页面对象显式引入原生会话，根据分析加星、归类或按需保存带戳文件。按规则查看每日信号、全部符合与统计，历史实际与统一回算分开。榜单筛选、判定依据、历史统计和回算都使用各判定日的归类与观察关系。榜单证券详情标题区读取当前归类。若判定日归类已知且与当前不同，则并列展示两者。正文、排版、个人方法和普通知识由工作区文件与宿主 Skills 承载。
+**例行监控由 Core 运行，自由分析在 DSH 会话里进行。** `monitoring` 读取 Market 已提交的行情，按版本化规则评估并发布结果。用户可以从候选、观察组或监控结果打开详情，将页面对象显式引入原生会话，根据分析加星、归类或按需保存带戳文件。按规则查看每日信号、全部符合与统计，历史实际与统一回算分开。榜单筛选、判定依据、历史统计和回算都使用各判定日的归类与观察关系。投研中枢的证券详情标题区分别展示当前归类和当前观察组。若判定日归类已知且与当前不同，则并列展示两次归类。保存观察关系或中枢刷新时回读详情，弹窗内也可单独刷新，不修改原发布依据或逐日核对日期。正文、排版、个人方法和普通知识由工作区文件与宿主 Skills 承载。
 
 **规则与指标共用确定性表达式。** [策略工坊](../python/src/dailyscreen_plugin/monitoring/studio.py)在同一份目录上试算、验证并保存版本。计算只使用[限定运算](../python/src/dailyscreen_plugin/monitoring/composition.py)、固定的依赖版本及截至判定日已提交的输入。内置三榜的[可编辑条件](../python/src/dailyscreen_plugin/monitoring/rule_graphs.py)和缩量回踩模板通过 `ref` 绑定[指标版本与输出](../python/src/dailyscreen_plugin/monitoring/metric_catalog.py)。试算和日常执行在编译期用同一指标定义解析窗口参数，多项读数按指标版本和实参复用计算。规则保留自己的门槛、组合条件、分类与信号。[装配层](../python/src/dailyscreen_plugin/monitoring/assembly.py)补充窗口状态、拟合系数和缺口说明。新评估按读数 ID 保存 `readings`，今日关注、看板、表现、规则核对和跟踪共用这份结果。[历史读取入口](../python/src/dailyscreen_plugin/monitoring/readings.py)只用原发布保存的 `measurements` 补齐缺少的键，保留新版明确的空值和原因，不回写历史。原内置算法仅在[测试](../python/tests/legacy_daily.py)中作逐股逐日对照。移除门槛后不再叠加原榜判定。临时指标可留在规则内。明确保存的规则和指标在 `studio_versions` 追加定义和报告。
 

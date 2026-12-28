@@ -1675,6 +1675,7 @@ export function Workbench(props: WorkbenchProps): React.ReactElement {
           <SecurityDetailOverlay
             key={`${securityDetail.securityId}:${securityDetail.nonce}`}
             securityId={securityDetail.securityId}
+            factsToken={tab === 'monitoring' ? monitoringFacts : undefined}
             narrow={narrow}
             onClose={() => setSecurityDetail(null)}
             onChanged={() => {

@@ -24,6 +24,8 @@ export interface SecurityDetailOverlayProps {
   embedded?: boolean
   signalDate?: string
   signalClassification?: string | null
+  /** 投研中枢回读当前业务事实，判定日及原发布依据继续由来源页提供。 */
+  factsToken?: number
   navigation?: React.ReactNode
   children?: React.ReactNode
   /** 窄栏（会话右栏或窄主区）：浮层覆盖整个工作区。 */
@@ -40,19 +42,22 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
   const startTracking=React.useContext(TrackingLink)
   const { notify, banner } = useBannerHost()
   const dialog = React.useRef<HTMLDialogElement | null>(null)
-  const [detail, setDetail] = React.useState<ObservationSecurityDetail | null>(null)
+  const [snapshot, setDetail] = React.useState<ObservationSecurityDetail | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const seq = React.useRef(0)
   const { securityId, onChanged } = props
+  const detail = snapshot?.securityId === securityId ? snapshot : null
+  const saving = React.useRef<string | null>(null)
 
-  const load = React.useCallback(async (spinner = true): Promise<void> => {
+  async function load(): Promise<void> {
     const token = ++seq.current
-    if (spinner) setLoading(true)
+    setLoading(true)
     try {
       const next = await fetchObservationSecurity(securityId)
       if (token !== seq.current) return
+      if (next.securityId !== securityId) throw new Error('证券详情与所选证券不一致，请重新读取。')
       setDetail(next)
       setError(null)
     } catch (cause) {
@@ -60,9 +65,12 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
     } finally {
       if (token === seq.current) setLoading(false)
     }
-  }, [securityId])
+  }
 
-  React.useEffect(() => { void load() }, [load])
+  React.useEffect(() => {
+    // 本浮层保存时已主动取数，不重复处理同一次保存触发的中枢回读。
+    if (saving.current !== securityId) void load()
+  }, [securityId, props.factsToken])
 
   // 打开前记下触发入口，关闭后把焦点还回去；页面本身没有被卸载，滚动位置保持原样。
   React.useEffect(() => {
@@ -85,10 +93,11 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
 
   const reload = async (): Promise<void> => {
     setBusy(true)
+    saving.current = securityId
     try {
-      await load(false)
-      await onChanged?.()
+      await Promise.all([load(), onChanged?.()])
     } finally {
+      saving.current = null
       setBusy(false)
     }
   }
@@ -98,7 +107,11 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
       {banner}
       {/* 读完再挂载判定详情，避免外层读取完成时把已经展开的日期核对收起。 */}
       {!loading && detail === null && props.children}
-      {error === null ? null : <p role="alert" style={{ color: 'var(--ds-error, #b91c1c)', margin: 0 }}>{error}</p>}
+      {error === null ? null : <p role="alert" style={{ color: 'var(--ds-error, #b91c1c)', margin: 0 }}>
+        {error}
+        {detail && <> 仍显示上次读取的详情。<button type="button" style={button(false)}
+          disabled={loading || busy} onClick={() => void load()}>重新读取</button></>}
+      </p>}
       {loading && detail === null ? (
         <section style={card} aria-label="正在读取证券详情"><span style={note}>正在读取证券详情…</span></section>
       ) : detail === null ? (
@@ -113,6 +126,8 @@ export function SecurityDetailOverlay(props: SecurityDetailOverlayProps): React.
             chartAside={props.children}
             signalDate={props.signalDate}
             signalClassification={props.signalClassification}
+            onRefresh={props.signalDate || props.factsToken !== undefined ? load : undefined}
+            refreshing={loading}
             busy={busy}
             groupId={null}
             onReload={reload}

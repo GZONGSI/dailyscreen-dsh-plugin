@@ -335,6 +335,25 @@ export async function verifyHub({ evaluate, assert, label, capture }, surface) {
         &&drill.innerText.includes('进入等待缩量')&&drill.innerText.includes('2026-12-22')`,
       '原版单股回算与公开事件跟随日期',
     )
+    const detailReady = `const heading=find('dialog[open] .ds-observation-security-heading')
+      const ready=heading?.querySelector('[aria-label="刷新证券详情"]:enabled')
+        && heading.innerText.includes('当前归类') && heading.innerText.includes('暂不关注')
+        && find('dialog[open] .ih-drill[open] select')?.value==='2026-12-22'
+      return ready && heading.innerText.includes`
+    await check(detailReady + "('未加入观察组')", '详情分别显示当前归类和观察组')
+    if (surface === 'main') {
+      await click('调整观察关系')
+      await click('保存观察关系')
+      await check(detailReady + "('观察组 默认观察组')", '保存后立即显示组名，保留归类与核对日期')
+      await click('刷新证券详情')
+      await check(detailReady + "('观察组 默认观察组')", '手动刷新保留观察组与核对日期')
+      await capture('观察关系-' + surface)
+      await click('调整观察关系')
+      await check(`const box=find('dialog.ds-group-popup[open] input:checked:enabled')
+        if(!box)return false;box.click();return true`, '移出默认观察组')
+      await click('保存观察关系')
+      await check(detailReady + "('未加入观察组')", '移出后立即更新详情')
+    }
     await click('关闭证券详情')
     await check(
       'return find(".db-wall [data-selected=true] .db-wall-name")?.textContent===' + JSON.stringify(picked),

@@ -459,6 +459,7 @@ export function PerformanceSamples({
             <SecurityDetailOverlay
               securityId={focus.securityId}
               signalDate={focus.date}
+              factsToken={hub.refresh}
               narrow={!!narrow}
               onClose={() => setDetail(false)}
               onChanged={onChanged}

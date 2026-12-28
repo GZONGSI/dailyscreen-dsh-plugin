@@ -1431,6 +1431,97 @@ test('多组证券切组时不沿用汇总加入时间，写入结果未知时�
   }
 })
 
+test('详情回读：暂不关注的证券加入观察组后，榜单详情标题展示现有归属', async t => {
+  const runtime = createHookRuntime()
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const props = { embedded: true, securityId: '300092.SZ', signalDate: '2026-12-28',
+    signalClassification: 'dismissed', narrow: false, onClose() {} }
+  let name = ''
+  const api = stubFetch(() => ({
+    securityId: props.securityId, code: '300092', name: '科新机电', exchange: 'SZ', state: 'dismissed',
+    groups: name ? [{ groupId: 'focus', name }] : [], groupIds: name ? ['focus'] : [],
+    selections: [], sources: [], history: [], notes: [], noteTotal: 0, sourceCount: 1,
+  }))
+  t.after(api.restore)
+  const draw = () => collectElements(runtime.render(workspace.SecurityDetailOverlay, props))
+  const card = () => draw().find(n => n.type === workspace.SecurityDetailCard)!.props!
+  draw()
+  await new Promise(resolve => setImmediate(resolve))
+  name = '重点跟踪'
+  await (card().onReload as () => Promise<void>)()
+  assert.equal(api.calls.filter(c => c.url.includes('/observation/security?')).length, 2)
+  assert.deepEqual((card().candidate as {groups: unknown[]}).groups, [{groupId:'focus', name}])
+  const header = collectElements(workspace.SecurityDetailCard(card())).find(n => n.props?.className === 'ds-observation-security-heading')
+  assert.match(elementText(header), /重点跟踪/)
+  assert.match(elementText(header), /暂不关注/)
+})
+
+test('详情回读：投研中枢刷新时已打开的股票跟进观察关系，不触发写入通知', async t => {
+  const runtime = createHookRuntime(true)
+  const workspace = await buildWorkbenchModule(runtime.react)
+  let changed = 0
+  let group = '旧组'
+  const api = stubFetch(() => ({securityId:'300092.SZ', state:'dismissed', groups:[{groupId:'g', name:group}]}))
+  t.after(api.restore)
+  const props = { securityId:'300092.SZ', signalDate:'2026-12-28', narrow:false, onClose() {},
+    onChanged: () => { changed++ }, factsToken:0 }
+  const draw = () => collectElements(runtime.render(workspace.SecurityDetailOverlay,props))
+  const current = () => (draw().find(n => n.props?.candidate)!.props!.candidate as {groups: {name:string}[]}).groups[0]!.name
+  draw()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(current(), '旧组')
+  group = '新组'
+  props.factsToken++
+  draw()
+  runtime.runPendingEffects()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(current(), '新组')
+  group = '手动核对'
+  const refresh = draw().find(n => n.props?.onRefresh)!.props!.onRefresh as () => Promise<void>
+  await refresh()
+  assert.equal(current(), '手动核对')
+  assert.equal(changed, 0)
+  assert.equal(api.calls.length, 3)
+  assert.ok(api.calls.every(call => call.method === 'GET'))
+})
+
+test('详情回读：迟到的旧结果不覆盖新组，读取失败保留原详情并可重试', async t => {
+  const runtime = createHookRuntime(true)
+  const workspace = await buildWorkbenchModule(runtime.react)
+  const props = { securityId: '300092.SZ', narrow: false, onClose() {}, factsToken: 0 }
+  const detail = (name: string) => ({ securityId: props.securityId, groups: [{ groupId: 'g', name }] })
+  let finish!: (value: unknown) => void
+  const slow = new Promise(resolve => { finish = resolve })
+  let reads = 0
+  const api = stubFetch(() => {
+    switch (++reads) {
+      case 1: return slow
+      case 2: return detail('新组')
+      case 3: throw new Error('连接中断')
+      default: return detail('重试后的组')
+    }
+  })
+  t.after(api.restore)
+  const draw = () => collectElements(runtime.render(workspace.SecurityDetailOverlay, props))
+  const card = () => draw().find(el => el.type === workspace.SecurityDetailCard)!.props!
+  draw()
+  props.factsToken++
+  draw()
+  runtime.runPendingEffects()
+  await new Promise(resolve => setImmediate(resolve))
+  finish(detail('旧组'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(card().candidate, detail('新组'))
+  await (card().onRefresh as () => Promise<void>)()
+  assert.deepEqual(card().candidate, detail('新组'))
+  assert.match(elementText(draw().find(el => el.props?.role === 'alert')), /仍显示上次读取的详情/)
+  const retry = draw().find(el => el.type === 'button' && elementText(el) === '重新读取')!
+  ;(retry.props!.onClick as () => void)()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(card().candidate, detail('重试后的组'))
+  assert.ok(!draw().some(el => el.props?.role === 'alert'))
+})
+
 test('独立证券详情：只读读取 security.detail，不写队列位置或查看标记', async () => {
   const runtime = createHookRuntime()
   const workspace = await buildWorkbenchModule(runtime.react, [
@@ -1589,12 +1680,12 @@ test('证券详情标题栏直接提供调整观察关系，不再有重新归�
   assert.doesNotMatch(elementText(groupTree), /理由|已加星|未加星|取消星标/)
   assert.ok(elements.some(element => element.type === workspace.GroupStarSection), '观察详情保留组内星标')
   assert.ok(heading !== undefined, '详情要有标题栏')
-  assert.doesNotMatch(elementText(heading), /当前状态/)
+  assert.doesNotMatch(elementText(heading), /当前归类/)
   for (const [state, signalClassification, expected] of [
-    ['observed', 'observed', '当前状态 已观察'],
-    ['pending', null, '当前状态 待决定'],
-    ['dismissed', 'pending', '判定日状态 待决定 →当前状态 暂不关注'],
-    ['observed', 'later', '判定日状态 稍后处理 →当前状态 已观察'],
+    ['observed', 'observed', '当前归类 已观察'],
+    ['pending', null, '当前归类 待决定'],
+    ['dismissed', 'pending', '判定日归类 待决定 →当前归类 暂不关注'],
+    ['observed', 'later', '判定日归类 稍后处理 →当前归类 已观察'],
   ]) {
     const boardDetail = workspace.SecurityDetailCard({
       candidate: { ...candidate, state, groups: state === 'observed' ? candidate.groups : [] },
@@ -1603,7 +1694,7 @@ test('证券详情标题栏直接提供调整观察关系，不再有重新归�
     const header = collectElements(boardDetail).find(el => el.props?.className === 'ds-observation-security-heading')!
     const status = collectElements(header).find(el => el.props?.className === 'ds-observation-identity-meta ds-board-current-state')!
     assert.equal(elementText(status), expected)
-    assert.doesNotMatch(elementText(header), /未加入观察组/)
+    assert.match(elementText(header), state === 'observed' ? /观察组 默认观察组/ : /未加入观察组/)
   }
   assert.ok(
     collectElements(heading).some(element => element.type === workspace.ObservationGroupEditor),
