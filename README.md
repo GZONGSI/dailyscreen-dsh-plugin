@@ -6,7 +6,7 @@
 
 本插件不提供任何投资建议，股市有风险，投资需谨慎。
 
-[源码版本 `0.9.0-core.211`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.4.0-rc.1`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
+[v0.9.239 更新](#v09239-更新) · [插件包 `0.9.0-core.239`](package.json) · [npm: dailyscreen-dsh-plugin](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · [双端验收版本 DSH `0.4.0-rc.1`](host-lock.json) · [MIT](LICENSE) · [独立版 DailyScreen Lite](https://github.com/GZONGSI/dailyscreen-dsh-plugin/tree/lite)
 
 **推荐使用 DSH Desktop（官方桌面端）。** 在工作台里就能打开问财、读取选股结果，无需另装浏览器扩展。切到候选或观察页后再回来，刚才的问财页面还在。
 
@@ -26,49 +26,46 @@
 
 ## 安装
 
-准备好 DSH 和支持 SQLite 的 Python 3.11 或更高版本。推荐通过 npm 安装 `dailyscreen-dsh-plugin`，不需要拉取仓库源码或在本机运行构建脚本。
+需要 **DSH `0.4.0-rc.1` 或更高版本**，以及支持 SQLite 的 **Python 3.11 或更高版本**。推荐通过 npm 安装 `dailyscreen-dsh-plugin`，不需要拉取仓库源码或在本机运行构建脚本。
+
+> **从 v0.9.113 升级前，请先备份。** 新版会移除旧六条监控规则的专属数据和周期复盘，旧监控引用将失效。候选、归类、观察关系、星标、笔记和行情会保留。请先阅读[更新与回退](#更新与回退)。
 
 ### 让 Agent 帮你安装
 
-> 请用 DSH 的插件安装方式，从 npm 安装 `dailyscreen-dsh-plugin@0.9.0-core.113` 到我正在使用的 DSH Desktop。如果 Profile 仍装有旧包 `dailyscreen-plugin`，先移除旧包再安装新包。核对桌面端的 Profile、Python 和已有版本，保留原设置和数据目录。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
+> 请用 DSH 的插件安装方式，从 npm 安装 `dailyscreen-dsh-plugin@0.9.0-core.239` 到我正在使用的 DSH Desktop。如果 Profile 仍装有旧包 `dailyscreen-plugin`，先移除旧包再安装新包。安装前核对桌面端的 Profile、DSH、Python 和已有版本。升级前先确认已完整备份，保留原设置和数据目录。需要退出桌面端时提醒我正常退出。完成后告诉我插件版本和实际安装的 Profile。
 
-### 使用 DSH CLI
+### DSH Desktop（推荐）
 
-**DSH Desktop（推荐）**　先启动一次桌面端并正常退出，再在已安装 `dsh` 命令的终端运行以下命令。
+1. 在桌面端打开「插件」，点「选择添加插件方式 → 安装第三方插件」。
+2. 在「包名或地址」粘贴 `dailyscreen-dsh-plugin@0.9.0-core.239`，点「安装」，按提示选择「立即启用」。
+3. 从侧栏打开 DailyScreen，在「插件设置 → 运行与诊断」核对插件版本。
+
+DSH `0.4.0-rc.1` 的 npm 版 CLI 不接受 `--profile desktop`，请在桌面应用内管理插件。
+
+### DSH Web
+
+下面以 `web` 为例。请使用启动 DSH 时的 Profile 名称和 `DSH_HOME`。
 
 ```powershell
-dsh plugin --profile desktop add "dailyscreen-dsh-plugin@0.9.0-core.113"
+dsh plugin --profile web add "dailyscreen-dsh-plugin@0.9.0-core.239"
 ```
 
-**DSH Web**　下面以 `web` 为例。请使用启动 DSH 时的 Profile 名称和 `DSH_HOME`。
+### 从旧包名 `dailyscreen-plugin` 升级
+
+已经使用 `dailyscreen-dsh-plugin` 的用户可直接按上面的步骤更新。若仍在使用旧包名 `dailyscreen-plugin`，先在桌面端的「插件」页移除旧包，Web 端则运行 `dsh plugin --profile web remove dailyscreen-plugin`，再安装新版。默认数据目录仍为 `~/.dsh/dailyscreen`。
+
+### 从 GitHub Release 安装
+
+从 [GitHub Release](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.239) 下载 [`dailyscreen-dsh-plugin-0.9.0-core.239.tgz`](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/download/v0.9.239/dailyscreen-dsh-plugin-0.9.0-core.239.tgz) 和 [`SHA256SUMS.txt`](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/download/v0.9.239/SHA256SUMS.txt)。在下载目录运行以下命令，确认插件包的 SHA-256 与校验文件中的值一致。
 
 ```powershell
-dsh plugin --profile web add "dailyscreen-dsh-plugin@0.9.0-core.113"
-```
-
-### 从旧 npm 包升级
-
-新包名为 `dailyscreen-dsh-plugin`，插件 id 同步更新；旧包 `dailyscreen-plugin` 不再更新。已有旧包的 Profile 先移除旧包，再安装新包，避免两个插件包同时加载；数据目录 `~/.dsh/dailyscreen` 不变，无需迁移或删除数据。下面以 `desktop` 为例，Web 端使用自己的 Profile 名称。
-
-```powershell
-dsh plugin --profile desktop remove dailyscreen-plugin
-dsh plugin --profile desktop add "dailyscreen-dsh-plugin@0.9.0-core.113"
-```
-
-不通过 npm 时，也可以直接从 [GitHub Release](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.113) 安装预构建 `.tgz`（同样不需要构建脚本）：
-
-```powershell
-dsh plugin --profile desktop add "https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/download/v0.9.113/dailyscreen-dsh-plugin-0.9.0-core.113.tgz"
-```
-
-也可以下载 `dailyscreen-dsh-plugin-0.9.0-core.113.tgz` 和 `SHA256SUMS.txt`，在下载目录确认两者的哈希值一致后，将上方安装命令中的地址替换为插件包的绝对路径。
-
-```powershell
-Get-FileHash .\dailyscreen-dsh-plugin-0.9.0-core.113.tgz -Algorithm SHA256
+Get-FileHash .\dailyscreen-dsh-plugin-0.9.0-core.239.tgz -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-仅开发或排查源码时再从 Git 仓库安装：Git 安装会拉取源码并执行 `prepare` 构建，pnpm 会要求先在报错指定的 Profile 的 `pnpm-workspace.yaml` 的 `allowBuilds` 中放行提示给出的完整包键（值设为 `true`）再重试；详见 [DSH 官方打包与安装说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.zh.md)。日常安装请优先使用 npm 或 Release 预构建包。
+核验通过后，将安装步骤中的 npm 包名和版本替换为下载的 `.tgz` 文件的绝对路径。桌面端填入「包名或地址」，Web 端将路径放在双引号内。
+
+仅开发或排查源码时再从 Git 仓库安装。Git 安装会拉取源码并执行 `prepare` 构建，详见 [DSH 官方打包与安装说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/user/develop/basic/publish.zh.md)。
 
 安装后在 DSH 侧栏打开 **DailyScreen**。如果工作台提示运行环境未就绪，打开「插件设置 → 运行与诊断」查看 Python 检查结果。
 
@@ -87,9 +84,9 @@ Get-Content .\SHA256SUMS.txt
 
 ## 投研中枢
 
-本节适用于本地候选包 `0.9.0-core.211`，需要 DSH `0.4.0-rc.1` 或更高版本。下方较早的公开发布包不包含这些功能。
-
 主工作台和会话右栏都能打开投研中枢。宽屏用左侧栏，窄栏点「打开投研导航」。点分组名称可回到上次浏览的子页，点箭头可单独展开或收起目录。主区与右栏分别记住浏览位置，界面和图表跟随宿主明暗主题。
+
+顶部时间栏按页面用途分别记住日期。默认跟随最新数据，手动翻日或选区间会进入「临时查看」。想留住这段日期，打开时间栏的状态菜单，点「固定当前日期」。点「恢复跟随」即可回到最新。看板会区分行情延迟、方案尚未发布和已评估但没有股票入选。
 
 ### 选股监控
 
@@ -147,7 +144,7 @@ Get-Content .\SHA256SUMS.txt
 
 输入 `/dailyscreen-method-stock-review` 或请它「写一份复盘报告」，「个人选股体系复盘研究员」先看固定候选池的行情主线、持续走强和走势平稳的代表股，另查期末观察对象的急跌、回撤与修复。统计和筛选由本地 Core 完成，按需展开少量关键量价。指定名单或个股时按指定范围研究。只在明确要求时检验选股方法。观察关系不能推算实际仓位或组合回撤。详见[复盘能回答哪些问题](docs/stock-review-capabilities.md)。
 
-三份内置 Skill 均使用英文指引，默认用中文回答。复盘统一使用原命令 `/dailyscreen-method-stock-review`，原试用版的 `-en` 命令已合并。可以直接使用下面的提示词。
+三份内置 Skill 均使用英文指引，默认用中文回答。此前使用 `/dailyscreen-method-range-review` 的用户，请改用 `/dailyscreen-method-stock-review`。可以直接使用下面的提示词。
 
 > /dailyscreen-method-stock-review 写一份复盘报告
 
@@ -229,7 +226,13 @@ Get-Content .\SHA256SUMS.txt
 
 ## 更新与回退
 
-从 core.181 升级时，schema 43 迁至 44。量价异动、稳步上升、回撤修复和用过的自定义榜保留原身份、版本、启停及发布。只保存过、从未启用的自定义规则留在规则库。请保留升级前的包和完整备份，回退时一并恢复数据库。跨越 core.148 升级仍会移除更早的六规则专属数据和复盘，旧监控引用失效。候选、归类、观察关系、星标、笔记及行情继续保留。
+**从 v0.9.113 升级到 v0.9.239，数据库会从 schema 32 升至 44。** 旧六条监控规则的专属数据和周期复盘会被移除，旧监控引用失效。需要回看的内容请提前另存。候选、归类、观察关系、星标、笔记和行情继续保留。
+
+1. 在「运行与诊断」核对实际数据目录。正常退出共用该目录的 Web 和 Desktop，等 Core 退出后，完整复制数据目录到另一位置，并保留旧版安装包。工作区中的成果原件另行备份。
+2. 将共用数据的宿主都更新至 DSH `0.4.0-rc.1` 或更高版本，按[安装说明](#安装)更新各自 Profile 的插件。重新打开后，到「运行与诊断」核对版本，再到「投研中枢 → 选股监控」查看新方案。
+3. 如需退回 v0.9.113，先停用所有共用端，另存升级后新增的数据，再一并恢复旧版插件和升级前的数据备份。旧版无法直接读取新版数据库。
+
+从开发版 `0.9.0-core.181` 升级时，三项内置方案和启用过的自定义榜会保留原有版本、启停状态和发布记录。只保存过、从未启用的自定义规则留在规则库。
 
 从 `0.9.0-core.85` 起，安装并加载新版插件后，DailyScreen 会自动检查本地业务服务（Core）并自动管理运行版本。
 
@@ -252,19 +255,17 @@ Get-Content .\SHA256SUMS.txt
 
 有些规则只在首次符合、重新符合或进入新阶段时触发。切到「全部符合」可以查看当天仍然满足条件的股票。如果没有当天的发布，先检查方案是否启用、行情是否就绪，以及是否还有待补日期。
 
-## v0.9.113 更新
+## v0.9.239 更新
 
-- 适配 DSH Web 和 Desktop `0.3.0-rc.4`。
-- 候选归类改为固定工作队列：支持筛选、查找、摘要、批量处理和两轮切换；全部完成后显示归类结果页，仍可回看、返回或重新归类。
-- 已完成归类的候选队列首次进入卡片页时默认显示归类结果页；回看、刷新与翻页保留当前查看选择。
-- 自选观察按观察范围记住位置与排序；全局搜索、监控提醒、统计和研究成果中的证券改为打开独立「证券详情」浮层，不再打断当前页。
-- 行情图拖动或缩放到历史边缘时自动加载更早数据，也支持预读相邻证券并复用图表；切换周期、复权方式和指标时保留视口。
-- 导入批次切换、观察组弹窗和连续归类更快：已发布批次先显示结果，观察组提前加载并静默刷新，单股归类自动前进时一并标记下一只已查看。
-- 顶部提示改为可关闭的悬浮横幅，不再挤压工具栏、队列和图表；异常与待核对提示仍会保留提示入口。
-- 统一源码按 LF 检出，并在打包前拦截含 CRLF 的运行文件，避免同一版本在不同安装方式下出现运行目录摘要冲突；插件现可通过 npm 与 GitHub Release 安装。
-- npm 包名与插件 id 统一为 `dailyscreen-dsh-plugin`，与 GitHub 仓库一致；旧 npm 包 `dailyscreen-plugin` 已标记弃用。已有旧包的 Profile 请先移除旧包，再安装新包，业务数据目录不变。
+与 [v0.9.113](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.113) 相比，选股、跟踪和复盘现在都可以围绕同一份研究方案进行。
 
-[下载插件包和校验文件](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.113) · [npm 包主页](https://www.npmjs.com/package/dailyscreen-dsh-plugin) · 使用独立问财页面助手的 Web 用户，请同步更新浏览器扩展并刷新问财结果页。
+- **每天看什么**　[投研中枢](#投研中枢)取代原「统计监控」。「今日关注」合并方案信号和跟踪进展。量价异动、稳步上升、回撤修复三项内置方案都能查看判定依据、名单变化和历史发布。
+- **把想法做成方案**　在[策略工坊](#策略工坊)组合指标和规则，选定股票范围，试算参数变化，再决定是否启用每日评估。新版规则可按方案升级，历史名单仍保留当时的版本。
+- **比较选股效果**　从看板或观察组[发起跟踪](#持续跟踪)，逐日核对变化。[统计复盘](#统计复盘)支持按历史实际或统一回算比较入选、重合与漏选样本。
+- **在普通会话复盘**　用 [`/dailyscreen-method-stock-review`](docs/stock-review-capabilities.md) 分析固定候选池、观察股回撤与修复，或回放导入批次后 5、10、20 个交易日的表现。会话引用与写入授权分开，支持审批、操作记录和撤销部分变更。
+- **日常使用**　修复跨日导入后归类结果丢失、桌面问财登录恢复和行情补取问题。观察表现按连续观察周期计算，观察组可自定义配色。插件设置集中管理行情、自动备份、空间清理和运行诊断。
+
+[下载插件包和校验文件](https://github.com/GZONGSI/dailyscreen-dsh-plugin/releases/tag/v0.9.239) · [升级前必读](#更新与回退) · [完整改动](https://github.com/GZONGSI/dailyscreen-dsh-plugin/compare/v0.9.113...v0.9.239)
 
 ## 开发与验证
 
