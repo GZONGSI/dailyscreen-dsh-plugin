@@ -1357,7 +1357,7 @@ test('三榜参数试算与正式结果沿用输入范围，改参经单个业�
   const reads = calls.filter(c => c.kind?.startsWith('monitoring.daily.'))
   assert.deepEqual(reads.map(c => c.input), [{}, { ruleKey: 'steadyRise' },
     { targetDate: '2026-12-22', variants: [changes], securityIds: ['600000.SH'] },
-    { targetDate: '2026-12-22', securityIds: ['600000.SH'] }])
+    { targetDate: '2026-12-22', securityIds: ['600000.SH'], brief: true }])
   const items = [{ action: 'parameters', changes }]
   await business.execute({ quote, intent: 'specified', items }, { agent, callId: 'update' })
   const plans = calls.filter(c => c.command?.input?.op === 'plan')

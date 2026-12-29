@@ -1111,9 +1111,20 @@ export class CollaborationAdapter implements CollaborationToolHost {
     }
     const offset = clampInteger(args.offset, 0, 0, 1_000_000)
     const range: JsonObject = ids.length ? { securityIds: ids } : { research: true }
+    if (kind === 'poolReview') {
+      if (offset || args.basis !== undefined) {
+        throw new CollaborationToolFailure('invalid-input', 'poolReview 固定同一起点，按条件筛选后取前几只，不接受 offset 或 basis')
+      }
+      const input: JsonObject = { ...range, limit: clampInteger(args.limit, 3, 1, 10) }
+      for (const key of ['start', 'end', 'asOf', 'batchId', 'groupBy', 'metrics', 'where', 'fields', 'orderBy', 'direction'] as const) {
+        if (args[key] !== undefined) input[key] = args[key]
+      }
+      if (args.filter?.groupId !== undefined) input.groupId = args.filter.groupId
+      return this.#core.read('stats.pool-review', input)
+    }
     if (kind === 'batch' || kind === 'performance') {
       const input: JsonObject = {
-        ...range, offset, limit: clampInteger(args.limit, 20, 1, 100),
+        ...range, offset, limit: kind === 'performance' ? clampInteger(args.limit, 5, 1, 10) : clampInteger(args.limit, 20, 1, 20),
         asOf: requireToolString(args.asOf, 'asOf', '需要复盘截止日或带时区的时刻'),
       }
       if (kind === 'batch' || args.batchId !== undefined || !ids.length) {
@@ -1124,9 +1135,10 @@ export class CollaborationAdapter implements CollaborationToolHost {
       input.end = requireToolDate(args.end, 'end')
       if (args.groupBy !== undefined) input.groupBy = args.groupBy
       if (args.basis !== undefined) input.basis = args.basis
+      if (args.view !== 'detail' && !offset) input.brief = true
       return this.#core.read('stats.performance', input)
     }
-    const page = { ...range, offset, limit: clampInteger(args.limit, 50, 1, 200), end: requireToolDate(args.end, 'end') }
+    const page = { ...range, offset, limit: clampInteger(args.limit, 20, 1, 50), end: requireToolDate(args.end, 'end') }
     if (kind === 'securityHistory') {
       const securityId = requireToolString(args.securityId, 'securityId', '需要证券身份')
       if (ids.length) this.#assertInScope(new Set(ids), securityId, false)
@@ -1217,7 +1229,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
       return { items: items.slice(offset, offset + limit), total: items.length, offset }
     }
     if (kind === 'market') return this.#marketRead(args, exec)
-    if (kind === 'batch' || kind === 'performance' || kind === 'securityHistory' ||
+    if (kind === 'poolReview' || kind === 'batch' || kind === 'performance' || kind === 'securityHistory' ||
         kind === 'importItems' || kind === 'classificationItems' || kind === 'observationItems') {
       return this.#reviewRead(args, exec)
     }
@@ -1284,7 +1296,14 @@ export class CollaborationAdapter implements CollaborationToolHost {
         return this.#core.read('monitoring.daily.hub',{...input,scope:{kind:'fixed',selectedAt:input.targetDate,
           source:'父会话分配',securityIds:scope.securities.map(s=>s.securityId)}})
       }
-      return this.#core.read('monitoring.daily.hub',input)
+      if (input.op === 'trends' && args.view !== 'detail') {
+        throw new CollaborationToolFailure('invalid-input', '批量走势请先用 dailyscreen_read 的 poolReview；确需原始序列时传顶层 view=detail')
+      }
+      if (args.view !== 'detail' && (input.op === 'catalog' ||
+          (input.op === 'metric' && !input.securityId && !input.paged))) {
+        return this.#core.read('monitoring.daily.hub', { ...input, brief: true })
+      }
+      return this.#core.read('monitoring.daily.hub', input)
     }
     if (action === 'creation') {
       const sessionId = exec.agent?.id
@@ -1326,6 +1345,12 @@ export class CollaborationAdapter implements CollaborationToolHost {
       }
       if (args.evaluationId !== undefined) input.evaluationId = args.evaluationId
       if (args.securityId !== undefined) input.securityId = args.securityId
+      if (args.view === 'summary' || (!args.securityId && args.view !== 'detail')) input.brief = true
+      else if (!args.securityId) {
+        input.evaluationId = requireToolString(args.evaluationId, 'evaluationId', '先读日评摘要，按原发布分页查看明细')
+        input.itemLimit = clampInteger(args.limit, 3, 1, 10)
+        input.itemOffset = clampInteger(args.offset, 0, 0, 1_000_000)
+      }
       return this.#core.read('monitoring.daily.results', input)
     }
     throw new CollaborationToolFailure('invalid-input', `旧版监控操作已退役：${String(action)}`)
@@ -1566,10 +1591,11 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (period !== 'day' && period !== 'week' && period !== 'month') {
       throw new CollaborationToolFailure('invalid-input', 'period 必须是 day / week / month 之一')
     }
+    const detail = args.view === 'detail' || args.before !== undefined
     const input: JsonObject = {
       securityId,
       period,
-      limit: clampInteger(args.limit, 100, 1, 1000),
+      limit: detail ? clampInteger(args.limit, 20, 1, 100) : 1,
     }
     const start = optionalToolDate(args.start, 'start')
     const end = optionalToolDate(args.end, 'end')
@@ -1587,6 +1613,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (exec.agent !== undefined) {
       this.#rememberMarketRead(exec.agent.id, securityId, start, end, raw)
     }
+    const { bars, window, ...statistics } = raw
     return {
       kind: 'market',
       scope: {
@@ -1594,7 +1621,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
         securityIds: scope.securities.map((security) => security.securityId),
         contextRefs: scope.contextRefs,
       },
-      ...raw,
+      ...(detail || raw.available === false ? raw : { ...statistics, barCount: asRecord(window)?.total, detailAvailable: true }),
     }
   }
 

@@ -550,7 +550,7 @@ export type MarketPeriod = 'day' | 'week' | 'month'
  * `start`/`end` 同时限定分页窗口与统计区间；`before` 是「更早一页」的排他游标。
  */
 export interface DailyscreenReadArgs {
-  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context' | 'market' | 'batch' | 'performance' | 'statistics' | 'importItems' | 'classificationItems' | 'observationItems' | 'securityHistory' | 'research' | 'ranking' | 'refresh' | 'progress'
+  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context' | 'market' | 'batch' | 'performance' | 'poolReview' | 'statistics' | 'importItems' | 'classificationItems' | 'observationItems' | 'securityHistory' | 'research' | 'ranking' | 'refresh' | 'progress'
   securityIds?: string[]
   rankingId?: string
   researchId?: string
@@ -559,6 +559,12 @@ export interface DailyscreenReadArgs {
   runId?: string
   batchId?: string
   asOf?: string
+  view?: 'summary' | 'detail'
+  metrics?: { id: string; version: number; output: string; params?: import('./protocol.ts').JsonObject; key?: string }[]
+  where?: { field: string; op: 'eq' | 'ne' | 'gte' | 'lte' | 'gt' | 'lt'; value: string | number | boolean }[]
+  fields?: string[]
+  orderBy?: string
+  direction?: 'asc' | 'desc'
   snapshot?: string
   basis?: 'cutoff' | 'firstDecision' | 'signal'
   groupBy?: 'classification' | 'selection' | 'observation' | 'none'
@@ -586,6 +592,9 @@ export interface DailyscreenReadArgs {
 }
 
 export interface DailyscreenMonitorArgs {
+  view?: 'summary' | 'detail'
+  limit?: number
+  offset?: number
   action: 'parameters' | 'trial' | 'daily' | 'indicator' | 'creation' | 'hub'
   request?: import('./protocol.ts').JsonObject
   rule?: import('./protocol.ts').JsonObject

@@ -267,6 +267,12 @@ class StudioTests(StudioBase):
         self.assertEqual(trial["units"], dict(change="%", up="是/否", type="分类"))
         self.assertGreater(trial["admission"]["samples"], 0)
         self.save(d)
+        subset = self.core.read("stats.pool-review", dict(
+            research=True, metrics=[dict(id="interval", version=1, output="up")],
+            where=[dict(field="interval.up", op="eq", value=True)], fields=["interval.up"],
+        ))
+        self.assertEqual(subset["ranked"], 2)
+        self.assertTrue(all(r["interval.up"] for r in subset["highlights"]))
         draft = self.template("缩量回踩", "again")
         draft["readings"][1]["expr"] = ["ref", "interval", 1, "change", dict(n="$N")]
         draft["readings"].append(

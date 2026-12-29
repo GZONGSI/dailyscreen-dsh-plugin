@@ -184,6 +184,15 @@ def query(core, data):
         if data.get("op") == "tracking":
             return tracking.report(core, conn, core._clock(), data)
         if data.get("op") == "catalog":
+            if data.get("brief") is True:
+                return dict(
+                    latest=p.latest(conn, core._clock()), marketClock=market_clock(conn, core._clock()),
+                    groups=current_groups(conn),
+                    plans=[{k: r[k] for k in ("id", "name", "version", "ruleId", "enabled")}
+                           for r in plans(conn).values()],
+                    metrics=[{k: r[k] for k in ("id", "name", "version", "params", "units")}
+                             for r in studio.metrics(conn)],
+                )
             # 目录和轮询基线必须属于同一份快照，否则初次进入会漏读或重复读。
             return dict(catalog(conn, core._clock()), publishedSignature=core.monitoring.published_signature(conn))
     raise invalid("未知投研查询")

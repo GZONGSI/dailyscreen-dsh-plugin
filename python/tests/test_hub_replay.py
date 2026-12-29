@@ -46,6 +46,57 @@ class HubReplay(unittest.TestCase):
         )
         return saved["plan"], trial
 
+    def test_review_uses_the_historical_sample_and_compact_results(self):
+        import json
+        from statistics import median
+
+        data = sample()
+        stocks = {r["s"]: r for r in data["stocks"] if r["first"] <= data["days"][-6]}
+        result = self.core.read("stats.pool-review", dict(research=True, limit=5, metrics=[
+            dict(id="priceChange", version=1, params=dict(n=5, offset=0), output="change"),
+            dict(id="priceBreak", version=1, params=dict(n=20), output="high"),
+        ]))
+        self.assertEqual((result["total"], result["newAfterCutoff"]), (len(stocks), len(data["stocks"]) - len(stocks)))
+        returns = {k: (v["p"][-1] / v["p"][-6] - 1) * 100 for k, v in stocks.items()
+                   if all(v["p"][-6:]) and None not in v["v"][-6:]}
+        self.assertEqual(result["overall"]["valid"], len(returns))
+        self.assertAlmostEqual(result["overall"]["medianReturnPct"], median(returns.values()))
+        leaders = sorted(returns, key=lambda sid: (-returns[sid], sid))[:5]
+        self.assertEqual([item["securityId"] for item in result["highlights"]], leaders)
+        for item in result["highlights"]:
+            self.assertAlmostEqual(item["returnPct"], item["priceChange.change"])
+        self.assertLess(len(json.dumps(result, ensure_ascii=False)), 12000)
+
+    def test_review_watched_at_period_end_has_risk_readings_before_forward_returns(self):
+        data = sample()
+        end = data["days"][-1]
+        watched = {r["s"]: r["p"][-6:] for r in data["stocks"]
+                   if r.get("hist") and r["hist"][-1][1] == "observed"}
+        query = dict(research=True, asOf=end, end=end, groupBy="none",
+                     where=[dict(field="state", op="eq", value="observed")],
+                     fields=["day", "dd", "gap"], limit=2, metrics=[
+                         dict(id="priceChange", version=1, output="change", params=dict(n=1), key="day"),
+                         dict(id="priceRange", version=1, output="drawdown", params=dict(n=6), key="dd"),
+                         dict(id="priceRange", version=1, output="fromHigh", params=dict(n=6), key="gap"),
+                     ])
+        result = self.core.read("stats.pool-review", dict(query, orderBy="day", direction="asc"))
+        self.assertIsNone(result["day0"])
+        self.assertEqual(result["overall"]["valid"], 0)
+        self.assertEqual(result["overall"]["raw"], len(watched))
+        self.assertEqual(result["overall"]["metrics"]["day"]["count"], len(watched))
+        daily_moves = {sid: 100 * (p[-1] / p[-2] - 1) for sid, p in watched.items()}
+        self.assertEqual([r["securityId"] for r in result["highlights"]], sorted(daily_moves, key=daily_moves.get)[:2])
+        peak_loss = self.core.read("stats.pool-review", dict(query, orderBy="dd", direction="desc"))
+        losses = {sid: max(100 * (1 - v / max(p[:i+1])) for i, v in enumerate(p))
+                  for sid, p in watched.items()}
+        self.assertAlmostEqual(peak_loss["highlights"][0]["dd"], max(losses.values()))
+        for item in result["highlights"] + peak_loss["highlights"]:
+            sid = item["securityId"]
+            closes = watched[sid]
+            self.assertAlmostEqual(item["day"], daily_moves[sid])
+            self.assertAlmostEqual(item["dd"], losses[sid])
+            self.assertAlmostEqual(item["gap"], 100 * (closes[-1] / max(closes) - 1))
+
     def test_large_board_and_trial_keep_one_snapshot_within_the_host_frame(self):
         from dailyscreen_plugin.monitoring import boards
         from dailyscreen_plugin.protocol import MAX_FRAME_BYTES

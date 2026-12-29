@@ -354,6 +354,27 @@ def metrics(conn):
     return result
 
 
+def distribution_of(values, unit, *, bins=False):
+    """工坊和会话对同一读数共用有效数、分类和数值分布口径。"""
+    from collections import Counter
+    from statistics import median
+
+    known = [v for v in values if v is not None]
+    part = dict(unit=unit, count=len(known), missing=len(values) - len(known))
+    if known and unit not in ("是/否", "分类", "日期"):
+        low, high = min(known), max(known)
+        part.update(min=low, max=high, median=median(known))
+        if bins:
+            counts = [0] * (12 if high > low else 1)
+            for value in known:
+                bucket = int(12 * (value - low) / (high - low)) if high > low else 0
+                counts[min(bucket, len(counts) - 1)] += 1
+            part["bins"] = counts
+    else:
+        part.update(categories=Counter(str(v) for v in known))
+    return part
+
+
 def profile(core, data):
     now = core._clock()
     with core.storage.transaction(read_only=True) as conn:
@@ -389,26 +410,12 @@ def profile(core, data):
     selected = next((item for item in items if item["securityId"] == data.get("securityId")), None)
     if not data.get("securityId") and items:
         selected = items[0]
-    from collections import Counter
-    from statistics import median
-
-    distribution = {}
-    for k, node in program.readings.items():
-        values = [r.get("readings", {}).get(k, {}).get("value") for r in items]
-        known = [v for v in values if v is not None]
-        part = dict(unit=node.unit, count=len(known), missing=len(values) - len(known))
-        if known and node.unit not in ("是/否", "分类", "日期"):
-            low, high = min(known), max(known)
-            part.update(min=low, max=high, median=median(known))
-            if data.get("paged"):
-                bins = [0] * (12 if high > low else 1)
-                for value in known:
-                    bucket = int(12 * (value - low) / (high - low)) if high > low else 0
-                    bins[min(bucket, len(bins) - 1)] += 1
-                part["bins"] = bins
-        else:
-            part.update(categories=Counter(str(v) for v in known))
-        distribution[k] = part
+    distribution = {
+        k: distribution_of([r.get("readings", {}).get(k, {}).get("value") for r in items], node.unit, bins=data.get("paged"))
+        for k, node in program.readings.items()
+    }
+    if data.get("brief") is True:
+        return dict(id=key, version=version, subjects=len(items), targetDate=target, distribution=distribution)
     result = dict(
         stock=selected,
         distribution=distribution,

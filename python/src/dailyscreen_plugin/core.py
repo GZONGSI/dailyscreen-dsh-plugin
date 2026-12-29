@@ -90,7 +90,7 @@ from .observation.service import (
     ObservationService,
 )
 from .securities import SecurityCatalog
-from .statistics import review as stock_review
+from .statistics import pool_review, review as stock_review
 from .statistics.service import (
     READ_BUSINESS as STATS_BUSINESS,
     READ_CLASSIFICATION_ITEMS as STATS_CLASSIFICATION_ITEMS,
@@ -486,6 +486,8 @@ class Core:
             return business.records(self, (payload or {}).get("sessionId"))
         if kind == "business.state":
             return business.state(self, business.required(payload or {}, "sessionId"), (payload or {}).get("view"))
+        if kind == "stats.pool-review":
+            return pool_review.read(self, payload or {})
         if kind in ("import.research-batch", "stats.performance"):
             return stock_review.read(self, payload or {}, performance=kind == "stats.performance")
         if kind == "research.receipts":

@@ -505,12 +505,12 @@ test('普通会话从批次目录回放整批、续读表现，或单独用明�
   await read.execute({ kind: 'performance', securityIds: [SECURITY_A.securityId], basis: 'signal',
     asOf: period.start, end: period.end }, exec)
   assert.deepEqual(calls.find(c => c.kind === 'stats.import.items')?.input,
-    { ...period, research: true, metric: 'batches', limit: 50, offset: 0 })
+    { ...period, research: true, metric: 'batches', limit: 20, offset: 0 })
   assert.deepEqual(calls.find(c => c.kind === 'import.research-batch')?.input,
     { ...batch, research: true, limit: 20, offset: 0 })
   assert.deepEqual(calls.filter(c => c.kind === 'stats.performance').map(c => c.input), [
-    { ...batch, research: true, end: period.end, limit: 20, offset: 2, snapshot: 'abc', groupBy: 'selection' },
-    { securityIds: [SECURITY_A.securityId], asOf: period.start, end: period.end, basis: 'signal', limit: 20, offset: 0 },
+    { ...batch, research: true, end: period.end, limit: 5, offset: 2, snapshot: 'abc', groupBy: 'selection' },
+    { securityIds: [SECURITY_A.securityId], asOf: period.start, end: period.end, basis: 'signal', limit: 5, offset: 0, brief: true },
   ])
   for (const invalid of [
     { kind: 'batch', ...batch, securityIds: [] },
@@ -520,6 +520,75 @@ test('普通会话从批次目录回放整批、续读表现，或单独用明�
     const denied = await read.execute(invalid, exec) as { error: { code: string } }
     assert.equal(denied.error.code, 'invalid-input')
   }
+})
+
+test('复盘从历史池摘要开始，指标组合透传，引用、空集合与子任务都不能扩围', async () => {
+  const { ctx, calls } = makeAdapter()
+  const agent = fakeAgent()
+  const exec = { agent, callId: 'aggregate' }
+  const read = tool(ctx, 'dailyscreen_read')
+  const options = {
+    start: '2026-09-01', end: '2026-09-10', groupBy: 'observation',
+    metrics: [{ id: 'windowVolume', version: 1, params: { n: 2, m: 5 }, output: 'ratio', key: 'v' }],
+    fields: ['v', 'returnPct'], where: [{ field: 'v', op: 'gte', value: 1.1 }], orderBy: 'v', direction: 'asc',
+  }
+  await read.execute({ kind: 'poolReview', ...options }, exec)
+  await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+  await read.execute({ kind: 'poolReview', supplement: true, filter: { groupId: 'g' }, limit: 200 }, exec)
+  for (const ids of [[], [SECURITY_B.securityId]]) {
+    const result = await read.execute({ kind: 'poolReview', securityIds: ids, supplement: true }, exec)
+    assert.ok((result as { error: unknown }).error)
+  }
+  const child = { id: 'unassigned', session: { header: { origin: 'subagent' } } }
+  const denied = await read.execute({ kind: 'poolReview' }, { agent: child, callId: 'child' })
+  assert.equal((denied as {error: {code: string}}).error.code, 'input-not-ready')
+  assert.deepEqual(calls.filter(c => c.kind === 'stats.pool-review').map(c => c.input), [
+    { ...options, research: true, limit: 3 },
+    { securityIds: [SECURITY_A.securityId], limit: 10, groupId: 'g' },
+  ])
+})
+
+test('普通复盘默认不展开行情或逐股表现，显式明细保留完整分页，超限不切半页', async () => {
+  const { ctx, calls } = makeAdapter()
+  const exec = { agent: fakeAgent(), callId: 'small' }
+  const read = tool(ctx, 'dailyscreen_read')
+  const market = { kind: 'market', securityId: SECURITY_A.securityId }
+  const summary = await read.execute(market, exec) as JsonObject
+  assert.ok(summary.statistics)
+  assert.equal(summary.barCount, 52)
+  assert.ok(!('bars' in summary) && !('window' in summary))
+  const page = await read.execute({ ...market, view: 'detail', limit: 15 }, exec) as JsonObject
+  assert.ok(Array.isArray(page.bars) && page.window)
+  const perf = { kind: 'performance', asOf: '2026-09-01', end: '2026-09-10', batchId: 'a', limit: 100 }
+  await read.execute(perf, exec)
+  await read.execute({ ...perf, view: 'detail' }, exec)
+  assert.deepEqual(calls.filter(c => c.kind === 'stats.performance').map(c => [c.input?.brief, c.input?.limit]), [[true, 10], [undefined, 10]])
+  const big = makeAdapter({ analysis: input => ({ ...defaultAnalysis(input), bars: ['x'.repeat(33000)] }) })
+  const refused = await tool(big.ctx, 'dailyscreen_read').execute({ ...market, view: 'detail' }, exec)
+  assert.equal((refused as { error: {code: string} }).error.code, 'response-too-large')
+  assert.ok(!JSON.stringify(refused).includes('xxxx'))
+})
+
+test('日评先看原发布范围内的汇总，详情锚定发布，批量走势必须显式请求', async () => {
+  const { ctx, calls } = makeAdapter()
+  const agent = fakeAgent()
+  const exec = { agent, callId: 'daily' }
+  const monitor = tool(ctx, 'dailyscreen_monitor')
+  const trends = { action: 'hub', request: { op: 'trends', securityIds: [SECURITY_A.securityId] } }
+  await monitor.execute(trends, exec)
+  assert.ok(!calls.some(c => c.kind === 'monitoring.daily.hub'))
+  await monitor.execute({ ...trends, view: 'detail' }, exec)
+  await monitor.execute({ action: 'hub', request: { op: 'catalog' } }, exec)
+  assert.deepEqual(calls.filter(c => c.kind === 'monitoring.daily.hub').map(c => c.input),
+    [trends.request, { op: 'catalog', brief: true }])
+  await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+  const args = { action: 'daily', date: '2026-11-13' }
+  await monitor.execute(args, exec)
+  await monitor.execute({ ...args, view: 'detail' }, exec)
+  await monitor.execute({ ...args, view: 'detail', evaluationId: 'daily-1', offset: 2 }, exec)
+  const base = { targetDate: args.date, securityIds: [SECURITY_A.securityId] }
+  assert.deepEqual(calls.filter(c => c.kind === 'monitoring.daily.results').map(c => c.input),
+    [{ ...base, brief: true }, { ...base, evaluationId: 'daily-1', itemLimit: 3, itemOffset: 2 }])
 })
 
 test('明细、历史与后续表现遵守引用，supplement 和空范围不能放大权限', async () => {

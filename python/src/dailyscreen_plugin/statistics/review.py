@@ -56,9 +56,11 @@ def _members(conn, batch_id, ids, until):
     params = (canonical_json(sorted(selected)), until)
     days = defaultdict(dict)
     for sid, day, stamp, count in conn.execute(
-        """SELECT security_id, import_date, MIN(created_at), COUNT(*) FROM selection_sources
-           WHERE security_id IN (SELECT value FROM json_each(?)) AND created_at<=?
-           GROUP BY security_id, import_date ORDER BY import_date""", params,
+        """SELECT d.security_id, d.import_date, d.created_at, COUNT(s.batch_id) FROM daily_selections d
+           LEFT JOIN selection_sources s ON s.security_id=d.security_id AND s.import_date=d.import_date
+                                        AND s.created_at<=?2
+           WHERE d.security_id IN (SELECT value FROM json_each(?1)) AND d.created_at<=?2
+           GROUP BY d.security_id, d.import_date ORDER BY d.import_date""", params,
     ):
         days[sid][day] = (stamp, count)
 
@@ -109,6 +111,7 @@ def _members(conn, batch_id, ids, until):
         state = "unknown" if missing else last["state"] if last else "pending"
         rows.append(dict(
             securityId=sid, selectedAt=stamp, selectedOn=day, firstSelectedOn=first, sourceCount=count,
+            firstSelectedAt=min((s for s, _ in sources.values()), default=None),
             selection=("first" if day == first else "repeat") if day else "unknown",
             firstAction=episode[0] if episode else None, firstDecision=decision,
             classification=last, state=state, carried=bool(last and stamp and last["actedAt"] < stamp),
@@ -270,6 +273,8 @@ def read(core, payload, *, performance):
     stamp = sha256_text(canonical_json([info, rows]))
     if snapshot is not None and snapshot != stamp:
         raise DomainError(protocol.ERR_STATE_CONFLICT, "复盘依据或范围已变化，请从首页重新读取")
+    if performance and payload.get("brief") is True:
+        return dict(**info, snapshot=stamp, detailAvailable=bool(rows))
     return dict(**info, snapshot=stamp, offset=offset, limit=limit,
                 nextOffset=offset + limit if offset + limit < len(rows) else None,
                 items=rows[offset:offset + limit])

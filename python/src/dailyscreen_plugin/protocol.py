@@ -92,6 +92,7 @@ READ_KINDS = (
     "monitoring.daily.hub",
     "stats.business",
     "stats.performance",
+    "stats.pool-review",
     "stats.import.items",
     "stats.classification.items",
     "stats.observation.items",

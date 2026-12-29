@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
 from .. import policies
@@ -457,9 +457,40 @@ def run(storage, request, payload):
     return result
 
 
+def _brief(items):
+    """按正式发布的读数分开统计持续符合、新进入和信号。没有前值不能推断首次。"""
+    matched = [r for r in items if r["matched"] is True]
+    signals = [r for r in items if r["changed"] is True]
+    entered = sum(r.get("priorMatch") is False for r in matched)
+    continued = sum(r.get("priorMatch") is True for r in matched)
+
+    def direction(row):
+        return row["readings"].get("direction", {}).get("value")
+
+    # 示例如有多个方向优先各取一只，其余按证券代码补齐，避免把代码顺序当成强度。
+    choices = {}
+    for r in signals + matched:
+        choices.setdefault(r["securityId"], r)
+    diverse = {}
+    for r in choices.values():
+        diverse.setdefault(direction(r) or r.get("label"), r)
+    examples = list(dict.fromkeys([r["securityId"] for r in diverse.values()] + list(choices)))[:3]
+    return dict(
+        subjects=len(items), matched=len(matched), changed=len(signals),
+        unknown=sum(r["matched"] is None for r in items),
+        signalUnknown=sum(r["changed"] is None for r in items),
+        entered=entered, continued=continued, priorUnknown=len(matched) - entered - continued,
+        matchedDirections=Counter(direction(r) or "未标方向" for r in matched),
+        signalDirections=Counter(direction(r) or "未标方向" for r in signals),
+        signalLabels=Counter(r.get("label") or "未标注" for r in signals),
+        examples=[dict(securityId=sid, matched=choices[sid]["matched"], changed=choices[sid]["changed"],
+                       direction=direction(choices[sid]), label=choices[sid].get("label")) for sid in examples],
+    )
+
+
 def read(storage, payload):
     target = normalize_date(payload.get("targetDate"), "targetDate")
-    if set(payload) - {"targetDate", "ruleKey", "securityId", "evaluationId", "securityIds", "history", "summary", "matchedOffset"}:
+    if set(payload) - {"targetDate", "ruleKey", "securityId", "evaluationId", "securityIds", "history", "summary", "matchedOffset", "brief", "itemOffset", "itemLimit"}:
         raise invalid("未知的每日评估查询字段")
     allowed = payload.get("securityIds")
     if allowed is not None and (
@@ -477,6 +508,11 @@ def read(storage, payload):
     offset = payload.get("matchedOffset")
     if offset is not None and (not identity or type(offset) is not int or offset < 0 or allowed is not None or sid):
         raise invalid("请指定一次原发布及有效的起始行")
+    page = "itemLimit" in payload or "itemOffset" in payload
+    start, limit = payload.get("itemOffset", 0), payload.get("itemLimit", 3)
+    if page and (not identity or type(start) is not int or start < 0 or type(limit) is not int
+                 or not 1 <= limit <= 10 or payload.get("brief")):
+        raise invalid("分页读取日评明细需要 evaluationId，itemLimit 取 1 至 10")
     evaluations = []
     with storage.transaction(read_only=True) as conn:
         if key is not None and key not in parameters.get(conn)[0]:
@@ -520,6 +556,16 @@ def read(storage, payload):
                 )
                 if allowed is None or r[1] in allowed
             ]
+            if payload.get("brief") is True:
+                evaluations.append(dict(
+                    evaluationId=row["evaluation_id"], publishedAt=row["published_at"],
+                    ruleKey=meta["ruleKey"], source=meta["source"], version=meta["version"], **_brief(items),
+                ))
+                continue
+            if page:
+                meta.update(total=len(items), offset=start,
+                            nextOffset=start + limit if start + limit < len(items) else None)
+                items = items[start:start + limit]
             evaluations.append(
                 dict(
                     **meta,

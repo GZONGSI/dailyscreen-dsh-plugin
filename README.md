@@ -145,7 +145,13 @@ Get-Content .\SHA256SUMS.txt
 
 启用插件后，在普通 DSH 会话中输入 `/dailyscreen-` 就能选择内置 Skill。无需先打开工作台、关联会话或添加引用。
 
-只输入 `/dailyscreen-method-stock-review` 或请它「写一份复盘报告」，「个人选股体系复盘研究员」会先看最近的候选和观察组有哪些整体变化，再用亮眼个股和反例追查原因，留下下次可以验证的问题。附名单时以名单为范围，指定个股时直接复盘这只股票。缺少同期市场资料时，结论限于能核实的个人范围。详见[复盘能回答哪些问题](docs/stock-review-capabilities.md)。
+输入 `/dailyscreen-method-stock-review` 或请它「写一份复盘报告」，「个人选股体系复盘研究员」先看固定候选池的行情主线、持续走强和走势平稳的代表股，另查期末观察对象的急跌、回撤与修复。统计和筛选由本地 Core 完成，按需展开少量关键量价。指定名单或个股时按指定范围研究。只在明确要求时检验选股方法。观察关系不能推算实际仓位或组合回撤。详见[复盘能回答哪些问题](docs/stock-review-capabilities.md)。
+
+三份内置 Skill 均使用英文指引，默认用中文回答。复盘统一使用原命令 `/dailyscreen-method-stock-review`，原试用版的 `-en` 命令已合并。可以直接使用下面的提示词。
+
+> /dailyscreen-method-stock-review 写一份复盘报告
+
+> /dailyscreen-method-stock-review 接着上期的观察点看。哪些股票走得稳？回撤较深的那几只有多少已经收复失地？
 
 > /dailyscreen-method-stock-review 写一份本周复盘。哪些方向多数股票都在走强，哪些只靠少数个股？把上周报告里到期的问题也核对一下。
 
@@ -153,7 +159,7 @@ Get-Content .\SHA256SUMS.txt
 
 直接说导入日期或来源就能查当时的名单，包括后来已移出观察组的股票。插件用本地交易日历和前复权收盘价计算 5、10、20 个交易日的表现。附引用时，批次和表现只覆盖引用范围。未到期、停牌和资料缺口单列。
 
-还可以用 `/dailyscreen-collaboration` 查询资料，或用 `/dailyscreen-creation` 设计和试算规则。AI 也能按任务加载这些指引。调用 Skill 不改变会话权限和业务审批规则。
+还可以用 [`/dailyscreen-collaboration`](skills/dailyscreen-collaboration/SKILL.md) 查询资料，或用 [`/dailyscreen-creation`](skills/dailyscreen-creation/SKILL.md) 设计和试算规则。AI 也能按任务加载这些指引。调用 Skill 不改变会话权限和业务审批规则。
 
 在主工作台选好个股、名单或投研依据，点「添加到会话…」。可以按会话名或工作区搜索，选中后点「添加并打开」，也可以直接「新建会话并添加」。点「查看全部」可按名称或代码核对名单。候选和观察名单每次最多添加 500 只。
 
