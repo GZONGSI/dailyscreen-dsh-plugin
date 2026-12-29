@@ -256,7 +256,7 @@ export type SecurityEvent = { day: string; at: string } & (
       before: StatsStateKey | null
       after: StatsStateKey | null
     }
-  | { kind: 'observation'; id: number; event: 'join' | 'leave'; name: string; reason: string }
+  | { kind: 'observation'; id: number; event: 'join' | 'leave'; groupId: string; name: string; reason: string }
 )
 
 export type BusinessHistory = {

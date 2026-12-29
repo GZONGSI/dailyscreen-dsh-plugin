@@ -27,6 +27,7 @@ from ..classification.models import (
     PENDING_STATE,
     SKIPPED_STATE,
 )
+from ..domain import canonical_json, scoped_security_ids
 from ..securities import SecurityCatalog
 from ..storage import Storage
 from ..timekit import BEIJING, utc_stamp
@@ -88,6 +89,21 @@ _STATE_KEYS = {
 
 #: 归类图表把这几类动作合并成「其他动作」；点该柱必须打开同一组动作，而不是全部动作。
 _OTHER_ACTION_KEYS = ("reclassified", "skipped", "left_groups", "other")
+
+
+def _scope_items(conn, items, payload, *, batches=False):
+    """按会话实际授权范围过滤后再计数、分页。批次的原始计数仍指整批。"""
+    ids = scoped_security_ids(payload or {})
+    if ids is None:
+        return items
+    if not batches:
+        return [item for item in items if item.get("securityId") in ids]
+    counts = dict(conn.execute(
+        """SELECT batch_id, COUNT(*) FROM selection_sources
+           WHERE security_id IN (SELECT value FROM json_each(?)) GROUP BY batch_id""",
+        (canonical_json(sorted(ids)),),
+    ))
+    return [dict(item, scopeCount=counts[item["batchId"]]) for item in items if item["batchId"] in counts]
 
 
 def _empty_states() -> dict[str, int]:
@@ -271,6 +287,9 @@ class StatisticsService:
         if not sid:
             raise invalid("请选择证券")
         end = normalize_date(data.get("end"), "截止日")
+        ids = scoped_security_ids(data)
+        if ids is not None and sid not in ids:
+            raise invalid("证券不在指定范围内")
         offset,limit = page_bounds(data)
         with self._storage.transaction(read_only=True) as conn:
             events = list(store.security_events(conn, sid, end, _utc_bound_after(end)))
@@ -779,6 +798,7 @@ class StatisticsService:
         offset, limit = page_bounds(payload)
         with self._storage.transaction(read_only=True) as conn:
             items = self._import_items(conn, start, end, metric)
+            items = _scope_items(conn, items, payload, batches=metric == "batches")
         return {
             "metric": metric,
             "range": {"start": start, "end": end},
@@ -1000,6 +1020,7 @@ class StatisticsService:
                 items = self._classification_security_items(conn, start, end)
             else:
                 items = self._classification_enqueued_items(conn, start, end)
+            items = _scope_items(conn, items, payload)
         return {
             "kind": kind,
             "range": {"start": start, "end": end},
@@ -1220,6 +1241,7 @@ class StatisticsService:
                 items = self._observation_member_items(scoped, state_at, group_id, store.current_groups(conn))
             else:
                 items = self._observation_event_items(scoped, start, end, kind, store.current_groups(conn))
+            items = _scope_items(conn, items, payload)
         return {
             "kind": kind,
             "range": {"start": start, "end": end},

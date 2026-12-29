@@ -550,7 +550,7 @@ export type MarketPeriod = 'day' | 'week' | 'month'
  * `start`/`end` 同时限定分页窗口与统计区间；`before` 是「更早一页」的排他游标。
  */
 export interface DailyscreenReadArgs {
-  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context' | 'market' | 'batch' | 'statistics' | 'research' | 'ranking' | 'refresh' | 'progress'
+  kind: 'scope' | 'candidate' | 'queue' | 'observation' | 'notes' | 'search' | 'receipt' | 'context' | 'market' | 'batch' | 'performance' | 'statistics' | 'importItems' | 'classificationItems' | 'observationItems' | 'securityHistory' | 'research' | 'ranking' | 'refresh' | 'progress'
   securityIds?: string[]
   rankingId?: string
   researchId?: string
@@ -559,6 +559,14 @@ export interface DailyscreenReadArgs {
   runId?: string
   batchId?: string
   asOf?: string
+  snapshot?: string
+  basis?: 'cutoff' | 'firstDecision' | 'signal'
+  groupBy?: 'classification' | 'selection' | 'observation' | 'none'
+  metric?: import('./statistics.ts').StatsImportMetric
+  detail?: import('./statistics.ts').StatsClassificationDetailKind | import('./statistics.ts').StatsObservationKind
+  stateAt?: string
+  state?: import('./statistics.ts').StatsStateKey
+  action?: import('./statistics.ts').StatsClassificationActionKey
   candidateId?: string
   securityId?: string
   query?: string
@@ -568,12 +576,12 @@ export interface DailyscreenReadArgs {
   filter?: ScopeFilters
   offset?: number
   limit?: number
-  /** kind=market：统计与分页窗口的起止日（YYYY-MM-DD）。 */
+  /** 行情、表现或业务统计的起止日（YYYY-MM-DD）。 */
   start?: string
   end?: string
   /** kind=market：只取该日之前的行情（排他），用于长序列向前翻页。 */
   before?: string
-  /** kind=market：day / week / month，缺省 day。 */
+  /** market 和 statistics 的周期，缺省 day。 */
   period?: MarketPeriod
 }
 

@@ -493,6 +493,66 @@ test('kind=batch 按当前引用和研究日读取同批事实，忽略调用者
   })
 })
 
+test('普通会话从批次目录回放整批、续读表现，或单独用明确清单', async () => {
+  const { ctx, calls } = makeAdapter()
+  const exec = { callId: 'review', agent: fakeAgent() }
+  const read = tool(ctx, 'dailyscreen_read')
+  const period = { start: '2026-09-01', end: '2026-09-12' }
+  const batch = { asOf: '2026-09-01T14:30:00+08:00', batchId: 'original-batch' }
+  await read.execute({ kind: 'importItems', ...period }, exec)
+  await read.execute({ kind: 'batch', ...batch }, exec)
+  await read.execute({ kind: 'performance', ...batch, end: period.end, offset: 2, snapshot: 'abc', groupBy: 'selection' }, exec)
+  await read.execute({ kind: 'performance', securityIds: [SECURITY_A.securityId], basis: 'signal',
+    asOf: period.start, end: period.end }, exec)
+  assert.deepEqual(calls.find(c => c.kind === 'stats.import.items')?.input,
+    { ...period, research: true, metric: 'batches', limit: 50, offset: 0 })
+  assert.deepEqual(calls.find(c => c.kind === 'import.research-batch')?.input,
+    { ...batch, research: true, limit: 20, offset: 0 })
+  assert.deepEqual(calls.filter(c => c.kind === 'stats.performance').map(c => c.input), [
+    { ...batch, research: true, end: period.end, limit: 20, offset: 2, snapshot: 'abc', groupBy: 'selection' },
+    { securityIds: [SECURITY_A.securityId], asOf: period.start, end: period.end, basis: 'signal', limit: 20, offset: 0 },
+  ])
+  for (const invalid of [
+    { kind: 'batch', ...batch, securityIds: [] },
+    { kind: 'performance', asOf: period.start, end: period.end },
+    { kind: 'batch', ...batch, securityIds: ['unknown'] },
+  ]) {
+    const denied = await read.execute(invalid, exec) as { error: { code: string } }
+    assert.equal(denied.error.code, 'invalid-input')
+  }
+})
+
+test('明细、历史与后续表现遵守引用，supplement 和空范围不能放大权限', async () => {
+  const { ctx, calls } = makeAdapter()
+  const agent = fakeAgent()
+  await enterWithReferences(ctx, agent, [pageReference(REF_A, SECURITY_A)])
+  const exec = { agent, callId: 'scoped-history' }
+  const read = tool(ctx, 'dailyscreen_read')
+  const range = { start: '2026-09-01', end: '2026-09-10', supplement: true }
+  await read.execute({ kind: 'importItems', ...range }, exec)
+  await read.execute({ kind: 'classificationItems', ...range, detail: 'states', stateAt: range.start }, exec)
+  await read.execute({ kind: 'observationItems', ...range, filter: { groupId: 'g1' } }, exec)
+  await read.execute({ kind: 'securityHistory', ...range, securityId: SECURITY_A.securityId }, exec)
+  await read.execute({ kind: 'performance', ...range, batchId: 'fixed', asOf: range.start }, exec)
+  const scoped = calls.filter(call => call.kind?.startsWith('stats.'))
+  assert.equal(scoped.length, 5)
+  for (const call of scoped) assert.deepEqual(call.input?.securityIds, [SECURITY_A.securityId])
+  assert.equal(scoped[1]?.input?.stateAt, range.start)
+  assert.equal(scoped[2]?.input?.kind, 'members')
+  assert.equal(scoped[2]?.input?.groupId, 'g1')
+  for (const kind of ['securityHistory', 'performance', 'observationItems']) {
+    const denied = await read.execute({ kind, ...range, securityId: SECURITY_B.securityId,
+      securityIds: [SECURITY_B.securityId] }, exec) as { error: { code: string, nextStep: string } }
+    assert.equal(denied.error.code, 'out-of-scope')
+    assert.doesNotMatch(denied.error.nextStep, /supplement/)
+  }
+  const child = { id: 'child-no-assignment', session: { header: { origin: 'subagent' } } }
+  const denied = await read.execute({ kind: 'batch', batchId: 'fixed', asOf: range.start, supplement: true },
+    { agent: child, callId: 'denied' }) as { error: { code: string } }
+  assert.equal(denied.error.code, 'input-not-ready')
+  assert.equal(calls.filter(call => call.kind?.startsWith('stats.')).length, 5)
+})
+
 test('kind=market 拒绝引用范围外的证券，且不再向 Core 读行情', async () => {
   const { ctx, calls } = makeAdapter()
   const agent = fakeAgent()

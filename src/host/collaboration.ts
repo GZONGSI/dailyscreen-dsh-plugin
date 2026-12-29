@@ -1084,11 +1084,7 @@ export class CollaborationAdapter implements CollaborationToolHost {
     const rankings = this.#rankings.get(sessionId) ?? new Map<string, { ids: string[]; scope: AuthorizedScope }>()
     let rankingId = args.rankingId
     if (args.securityIds !== undefined) {
-      const ids = args.securityIds
-      if (!Array.isArray(ids) || !ids.length || ids.length > 500 || new Set(ids).size !== ids.length ||
-          ids.some(id => typeof id !== 'string' || !isOutcomeSecurityId(id))) {
-        throw new CollaborationToolFailure('invalid-input', '请按原顺序列出 1 至 500 个不重复的证券身份')
-      }
+      const ids = requireSecurityList(args.securityIds)
       const allowed = new Set(scope.securities.map(item => item.securityId))
       if (allowed.size) for (const id of ids) this.#assertInScope(allowed, id)
       rankingId = randomUUID()
@@ -1101,6 +1097,54 @@ export class CollaborationAdapter implements CollaborationToolHost {
     if (!ranking) throw new CollaborationToolFailure('context-unavailable', '缺少唯一排名，请确认原结果', [...rankings.keys()].join('、'))
     return { rankingId, source: ranking.scope, total: ranking.ids.length,
       securityIds: ranking.ids.slice(0, clampInteger(args.limit, ranking.ids.length, 1, 500)) }
+  }
+
+  async #reviewRead(args: DailyscreenReadArgs, exec: CollaborationToolExecution) {
+    // 历史名单和表现不可借 supplement 跳过固定引用、引用失效或子任务分配。
+    const scope = await this.#researchScope({ ...args, supplement: false }, exec)
+    const allowed = new Set(scope.securities.map(item => item.securityId))
+    let ids = [...allowed]
+    const kind = args.kind
+    if (args.securityIds !== undefined && !(kind === 'batch' && allowed.size)) {
+      ids = requireSecurityList(args.securityIds)
+      if (allowed.size) for (const id of ids) this.#assertInScope(allowed, id, false)
+    }
+    const offset = clampInteger(args.offset, 0, 0, 1_000_000)
+    const range: JsonObject = ids.length ? { securityIds: ids } : { research: true }
+    if (kind === 'batch' || kind === 'performance') {
+      const input: JsonObject = {
+        ...range, offset, limit: clampInteger(args.limit, 20, 1, 100),
+        asOf: requireToolString(args.asOf, 'asOf', '需要复盘截止日或带时区的时刻'),
+      }
+      if (kind === 'batch' || args.batchId !== undefined || !ids.length) {
+        input.batchId = requireToolString(args.batchId, 'batchId', '请指定已发布批次 batchId')
+      }
+      if (args.snapshot !== undefined) input.snapshot = args.snapshot
+      if (kind === 'batch') return this.#core.read('import.research-batch', input)
+      input.end = requireToolDate(args.end, 'end')
+      if (args.groupBy !== undefined) input.groupBy = args.groupBy
+      if (args.basis !== undefined) input.basis = args.basis
+      return this.#core.read('stats.performance', input)
+    }
+    const page = { ...range, offset, limit: clampInteger(args.limit, 50, 1, 200), end: requireToolDate(args.end, 'end') }
+    if (kind === 'securityHistory') {
+      const securityId = requireToolString(args.securityId, 'securityId', '需要证券身份')
+      if (ids.length) this.#assertInScope(new Set(ids), securityId, false)
+      return this.#core.read('stats.security.history', { ...page, securityId })
+    }
+    const interval = { ...page, start: requireToolDate(args.start, 'start') }
+    if (kind === 'importItems') {
+      return this.#core.read('stats.import.items', { ...interval, metric: args.metric ?? 'batches' })
+    }
+    const stateAt = optionalToolDate(args.stateAt, 'stateAt') ?? page.end
+    if (kind === 'classificationItems') {
+      return this.#core.read('stats.classification.items', {
+        ...interval, stateAt, kind: args.detail ?? 'actions', action: args.action ?? null, state: args.state ?? null,
+      })
+    }
+    return this.#core.read('stats.observation.items', {
+      ...interval, stateAt, kind: args.detail ?? 'members', groupId: args.filter?.groupId ?? null,
+    })
   }
 
   /** `dailyscreen_read` 的真实实现。 */
@@ -1173,20 +1217,13 @@ export class CollaborationAdapter implements CollaborationToolHost {
       return { items: items.slice(offset, offset + limit), total: items.length, offset }
     }
     if (kind === 'market') return this.#marketRead(args, exec)
+    if (kind === 'batch' || kind === 'performance' || kind === 'securityHistory' ||
+        kind === 'importItems' || kind === 'classificationItems' || kind === 'observationItems') {
+      return this.#reviewRead(args, exec)
+    }
     const scope = await this.#researchScope(args, exec)
     if (kind === 'scope') return { scope, total: scope.securities.length, authorization: { kind: 'read-only' } }
     if (kind === 'ranking') return this.#ranking(agent.id, args, scope)
-    if (kind === 'batch') {
-      const batchId = requireToolString(args.batchId, 'batchId', 'kind=batch 需要 batchId')
-      const asOf = optionalToolDate(args.asOf, 'asOf')
-      if (asOf === null) throw new CollaborationToolFailure('invalid-input', 'kind=batch 需要研究日 asOf')
-      if (!scope.securities.length) throw new CollaborationToolFailure('invalid-input', '请指定批次内的证券集合或引用')
-      return this.#core.read('import.research-batch', {
-        batchId, asOf, securityIds: scope.securities.map((security) => security.securityId),
-        offset: clampInteger(args.offset, 0, 0, 1_000_000),
-        limit: clampInteger(args.limit, 20, 1, 100),
-      })
-    }
     const securityIds = scope.securities.map(item => item.securityId)
     const allowed = new Set(securityIds)
     const filterIds: JsonObject = allowed.size ? { securityIds } : { research: true }
@@ -2347,12 +2384,12 @@ export class CollaborationAdapter implements CollaborationToolHost {
       .filter((row): row is Record<string, unknown> => row !== null)
   }
 
-  #assertInScope(allowed: ReadonlySet<string>, securityId: string): void {
+  #assertInScope(allowed: ReadonlySet<string>, securityId: string, canSupplement = true): void {
     if (allowed.has(securityId)) return
     throw new CollaborationToolFailure(
       'out-of-scope',
       `${securityId} 不在本次输入固定的范围内`,
-      '补充读取请显式指定 supplement=true，与原集合分开说明',
+      canSupplement ? '补充读取请显式指定 supplement=true，与原集合分开说明' : '请只使用当前范围内的证券',
     )
   }
 
@@ -2754,6 +2791,14 @@ function requireToolString(value: unknown, field: string, message: string): stri
     throw new CollaborationToolFailure('invalid-input', `${field} 必须是非空字符串：${message}`)
   }
   return value.trim()
+}
+
+function requireSecurityList(ids: string[]): string[] {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 500 || new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== 'string' || !isOutcomeSecurityId(id))) {
+    throw new CollaborationToolFailure('invalid-input', '请按原顺序列出 1 至 500 个不重复的证券身份')
+  }
+  return ids
 }
 
 /** 必需的业务日期参数：只收 `YYYY-MM-DD` 且真实存在。 */

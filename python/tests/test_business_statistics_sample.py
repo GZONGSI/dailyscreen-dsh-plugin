@@ -262,6 +262,44 @@ class RealSampleStatisticsTest(unittest.TestCase):
 
     # --- 断言 ---
 
+    def test_review_scope_and_cutoff_match_workbench_with_real_sources(self) -> None:
+        facts = self.build()
+        period = dict(start="2026-09-10", end="2026-09-12")
+        directory = self.core.read("stats.import.items", dict(**period, metric="batches"))
+        self.assertEqual(directory["total"], 3)
+        bid = directory["items"][0]["batchId"]
+        args = dict(batchId=bid, research=True, asOf=period["end"], limit=20)
+        page = self.core.read("import.research-batch", args)
+        stamp = page["snapshot"]
+        members = []
+        while True:
+            members.extend(page["items"])
+            if page["nextOffset"] is None:
+                break
+            page = self.core.read("import.research-batch", dict(**args, snapshot=stamp, offset=page["nextOffset"]))
+        rows = {r["securityId"]: r for r in members}
+        self.assertEqual((len(members), set(rows)), (41, facts["day1"]))
+        self.assertEqual({r["sourceCount"] for r in members}, {2})
+        self.assertEqual(rows[facts["dismissed"]]["firstAction"]["action"], "later")
+        self.assertEqual(rows[facts["reclassified"]]["firstDecision"]["state"], "dismissed")
+        self.assertEqual(rows[facts["reclassified"]]["classification"]["action"], "reclassified")
+        self.assertEqual([g["groupId"] for g in rows[facts["observed"]]["groups"]], [facts["group_a"]])
+        full = self.core.read("stats.classification.items", dict(**period, kind="states", limit=200))
+        self.assertEqual({s["securityId"]: s["state"] for s in full["items"] if s["securityId"] in rows},
+                         {sid: r["state"] for sid, r in rows.items()})
+        target = facts["observed"]
+        scoped = dict(**period, securityIds=[target], limit=1)
+        for endpoint, filters in (("stats.import.items", {"metric": "selections"}),
+                                  ("stats.classification.items", {"kind": "states"}),
+                                  ("stats.observation.items", {"kind": "members"})):
+            result = self.core.read(endpoint, dict(**scoped, **filters))
+            self.assertEqual([r["securityId"] for r in result["items"]], [target])
+        batches = self.core.read("stats.import.items", dict(**scoped, metric="batches", offset=1))
+        self.assertEqual(batches["items"][0]["recognizedCount"], 41)
+        self.assertEqual(batches["items"][0]["scopeCount"], 1)
+        history = self.core.read("stats.security.history", dict(**period, securityIds=[target], securityId=target))
+        self.assertTrue({"import", "classification", "observation"} <= {e["kind"] for e in history["items"]})
+
     def test_import_totals_and_daily_buckets_match_real_receipts(self) -> None:
         facts = self.build()
         view = self.stats("2026-09-10", "2026-09-12")

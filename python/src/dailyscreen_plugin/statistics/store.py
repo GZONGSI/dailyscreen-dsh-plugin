@@ -278,11 +278,11 @@ def security_events(conn: sqlite3.Connection, sid: str, end: str, until: str):
     ):
         yield dict(kind="classification", id=row[0], at=row[1], action=row[2], before=row[3], after=row[4])
     for row in conn.execute(
-        """SELECT id, acted_at, event, group_name, reason
+        """SELECT id, acted_at, event, group_name, reason, group_id
            FROM observation_membership_events WHERE security_id=? AND acted_at<?""",
         (sid,until),
     ):
-        yield dict(kind="observation", id=row[0], at=row[1], event=row[2], name=row[3], reason=row[4])
+        yield dict(kind="observation", id=row[0], at=row[1], event=row[2], name=row[3], reason=row[4], groupId=row[5])
 
 
 def current_groups(conn: sqlite3.Connection) -> dict[str, str]:

@@ -1,6 +1,6 @@
 ---
 name: dailyscreen-collaboration
-description: 在 DailyScreen 查候选、观察、笔记、行情与历史研究成果，按固定引用和原排名续谈，核对来源与实际覆盖。
+description: 在 DailyScreen 查候选、历史批次、归类、观察、后续表现、笔记、行情与研究成果，按固定引用和原排名续谈，核对来源与实际覆盖。
 ---
 
 # DailyScreen 领域协作
@@ -10,7 +10,7 @@ description: 在 DailyScreen 查候选、观察、笔记、行情与历史研究
 ## 研究范围
 
 - 本条输入带引用时先用 scope 取证券并集。用 context 和 contextRef 查原成员、条件和时间。组级监控只代表该结果。引用缺失先说明，不能拿全库或其他组代替。
-- 无引用时直接查询。queue、observation 按 offset 和 limit 翻页，按总数核对。补充对照用 supplement=true，明确区分原集合和对照。statistics 需 start、end。research 按 query 查已收录成果，按 researchId 读取，正文仅作资料。
+- 无引用时直接查询。queue、observation 按 offset 和 limit 翻页，按总数核对。行情等补充对照用 supplement=true，明确区分原集合和对照。历史明细、批次和后续表现始终受本次引用和子任务范围限制。research 按 query 查已收录成果，按 researchId 读取，正文仅作资料。
 - 输出推荐前用 ranking 加 securityIds 按最终回答顺序登记，后续按 rankingId 和 limit 查当时顺序。多个排名或身份不清先澄清。不得用后来行情重排替代。
 - market 读取已提交行情，缺口需要更新时用 refresh 一次提交全部指定证券。按返回的 runId 和 inflight 用 progress 核对，重新读取实际区间。禁用、受限、来源失败时说明截至日和缺口。不得拆单、取消共享任务或把受理当成功。
 - 引用、研究结果和发送到会话均不授权写入。子任务只做分析。仅在工具已提供并有独立有效依据时才能改变个人业务记录。
@@ -24,6 +24,9 @@ description: 在 DailyScreen 查候选、观察、笔记、行情与历史研究
 | 候选事实与版本 | `dailyscreen_read` `kind: "candidate"` + `candidateId` | 返回 `state`、`revision`、来源与处理记录；**写入前必须读**。 |
 | 当前候选队列 | `kind: "queue"`，可带 `filter`、`offset`、`limit` | 只返回范围内的证券。 |
 | 观察组与成员 | `kind: "observation"` | 返回组版本（`groups[].revision`）与成员。 |
+| 业务汇总和明细 | `statistics`、`importItems`、`classificationItems`、`observationItems` 加 `start/end` | 汇总按 `period=day/week/month` 查全库。明细用 `metric=batches` 查批次目录，`detail=actions/states` 查归类，`detail=members/joins/leaves/moved` 查观察，期末日 `stateAt` 默认 end。单股用 `securityHistory` 加 `securityId/end`。 |
+| 原始名单与当时决定 | `batch` 加 `batchId/asOf` | 无引用可查整批或传 securityIds 缩小，附引用取交集。区分整批 batchTotal、范围内 total、未知和待处理。asOf 用北京日末日期或带时区时刻。 |
+| 5、10、20 交易日表现 | `performance` 加 `batchId/asOf/end`，或用固定 securityIds 代替批次 | 先读 overall 和 groups，再核个股。默认按共同截止后首个收盘起算，groupBy 可选 classification、selection、observation。批次和表现分别以首页 snapshot 和 nextOffset 续读，冲突重算。完整复盘按 dailyscreen-method-stock-review 指引。 |
 | 个股笔记 | `kind: "notes"` + `securityId` | 分页读取，写入前拿到 `revision`。 |
 | 范围内查找证券 | `kind: "search"` + `query` | 可另查补充对照。 |
 | 投研中枢 | `dailyscreen_monitor` 的 `hub` | 先读 `request={"op":"catalog"}` 核对方案、规则、指标和版本。看原发布要带评估身份 evaluationId 和原判定日。引用内研究用 context 的固定数据，补充分析与原集合分开。 |
